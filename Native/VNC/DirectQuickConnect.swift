@@ -6,6 +6,7 @@ struct DirectQuickConnectRequest {
     let mac: DirectMacRecordV1
     let connection: DirectMacConnection
     let saveMac: Bool
+    var highPerformance = false
 }
 
 struct DirectQuickConnectDraft: Equatable {
@@ -100,6 +101,15 @@ struct DirectQuickConnectView: View {
                             .accessibilityValue(draft.effectiveConnection(in: library.macs).title)
                             .disabled(checkingPurchases).accessibilityIdentifier("quick-connect-options")
                     }
+                    #if MACCOMPANION_HIGH_PERFORMANCE_INTERNAL
+                    if draft.record != nil {
+                        Button("Connect with High Performance", systemImage: "bolt.display") {
+                            submit(draft, highPerformance: true)
+                        }
+                        .disabled(checkingPurchases)
+                        .accessibilityIdentifier("quick-connect-high-performance")
+                    }
+                    #endif
                 } header: { Text("Quick Connect") }
                 if checkingPurchases {
                     Section {
@@ -169,8 +179,11 @@ struct DirectQuickConnectView: View {
             .onDisappear { library.discovery.stop() }
             .onChange(of: options?.id) { _, value in if value == nil { panel.compact() } }
     }
-    private func submit(_ value: DirectQuickConnectDraft) {
-        guard !checkingPurchases, let request = value.request(in: library.macs) else { return }
+    private func submit(_ value: DirectQuickConnectDraft, highPerformance: Bool = false) {
+        guard !checkingPurchases, var request = value.request(in: library.macs) else { return }
+        if highPerformance {
+            request = .init(mac: request.mac, connection: .desktop, saveMac: request.saveMac, highPerformance: true)
+        }
         hostFocused = false; connect(request)
     }
 }

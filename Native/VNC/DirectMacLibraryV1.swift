@@ -643,7 +643,9 @@ struct DirectMacLibraryRootV1: View {
                 if let selection = session {
                     #if MACCOMPANION_HIGH_PERFORMANCE_INTERNAL
                     if selection.highPerformance {
-                        DirectHighPerformanceView(mac: selection.mac) { endSession(selection) }
+                        DirectHighPerformanceView(mac: selection.mac, connectionEstablished: { _ = saveConnectedMac(selection) }) {
+                            endSession(selection)
+                        }
                     } else {
                         standardSession(selection)
                     }
@@ -783,14 +785,14 @@ struct DirectMacLibraryRootV1: View {
         case .connect(let proposal):
             guard library.readable, session == nil else { return true }
             if let current = library.macs.first(where: { $0.id == proposal.mac.id }) {
-                return performIfResolved(.open(current, proposal.connection, true))
+                return performIfResolved(.open(current, proposal.connection, true, highPerformance: proposal.highPerformance))
             }
             if pro.canAddMac(count: library.macs.count) {
                 library.discovery.stop(); quickConnect = false
                 CompanionVNCPlayInterfaceFeedback("open")
                 DirectTemporaryMacCleanup.shared.begin(proposal.mac.id)
                 session = DirectMacSessionSelection(mac: proposal.mac, connection: proposal.connection,
-                    saveAfterConnect: proposal.saveMac, temporary: true)
+                    saveAfterConnect: proposal.saveMac, temporary: true, highPerformance: proposal.highPerformance)
                 return true
             }
             guard pro.ready else { return false }

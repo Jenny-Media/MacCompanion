@@ -6,6 +6,7 @@ import rootshellVNC
 
 struct DirectHighPerformanceView: View {
     let mac: DirectMacRecordV1
+    let connectionEstablished: () -> Void
     let exit: () -> Void
     @Environment(\.scenePhase) private var scenePhase
     @State private var appLock = DirectAppLockV1.shared
@@ -90,6 +91,11 @@ struct DirectHighPerformanceView: View {
         .onChange(of: connection.session?.connectionState) { _, state in
             if state == .disconnected, connection.session != nil {
                 connection.stop(notice: "Screen Sharing disconnected.")
+            }
+        }
+        .onChange(of: connection.session?.hasProtectedHighPerformanceFrame) { _, ready in
+            if ready == true, scenePhase == .active, appLock.canResumeRemoteSession {
+                connectionEstablished()
             }
         }
         .onChange(of: connection.session == nil) { _, stopped in
@@ -202,7 +208,7 @@ struct DirectHighPerformanceView: View {
             guard CompanionVNCLocalEndpoint(address.ai_addr, Int(address.ai_addrlen)) else { continue }
             var name = [CChar](repeating: 0, count: Int(NI_MAXHOST))
             if getnameinfo(address.ai_addr, address.ai_addrlen, &name, socklen_t(name.count), nil, 0, NI_NUMERICHOST) == 0,
-               let numeric = String(validatingUTF8: name) {
+               let numeric = String(validating: name.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self) {
                 return numeric
             }
         }

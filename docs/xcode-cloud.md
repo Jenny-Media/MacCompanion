@@ -82,7 +82,8 @@ The internal beta branch activates `MACCOMPANION_HIGH_PERFORMANCE_INTERNAL`
 in the cloud iOS app. Build this branch using the internal-only archive
 distribution option. In My Macs, choose the Mac’s menu and select
 **High Performance**. Select a private address and enter the Screen Sharing
-account to test. See the [transport profile](../spec/capability-protocol/v0/direct-high-performance-beta.md).
+account to test. For a new Mac, enter an address in Add Mac and choose
+**Connect with High Performance**. See the [transport profile](../spec/capability-protocol/v0/direct-high-performance-beta.md).
 
 This branch adds the MIT-licensed rootshellVNC engine at the exact upstream
 revision and per-file digests recorded in the direct-client dependency policy.

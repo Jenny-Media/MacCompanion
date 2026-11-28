@@ -1,6 +1,6 @@
 # Direct High Performance Screen Sharing for Internal TestFlight
 
-On iPhone and iPad, an explicit action on a saved Mac opens a separate
+On iPhone and iPad, an explicit action on a saved Mac or in Quick Connect opens a separate
 connection using the Mac’s built-in Screen Sharing service. An eligible
 Apple-silicon Mac must be reachable on the local network or a private route
 that carries Apple’s UDP media. This path opens no SSH connection. Existing
@@ -9,8 +9,10 @@ their own admission and transport.
 
 ## Admission and teardown
 
-- Use the app lock and saved-Mac access rules. The viewer selects one saved
+- Use the app lock and existing Mac access rules. The viewer selects one configured
   address and enters a Screen Sharing account name and password for the attempt.
+  Quick Connect can save the Mac after verified video, using the existing
+  user-selected Save to My Macs option.
   Never read or write the SSH or saved Desktop credentials for this mode. Resolve
   the selected address before dialing, accept only addresses permitted by the
   existing private endpoint policy, and use that exact numeric destination for
