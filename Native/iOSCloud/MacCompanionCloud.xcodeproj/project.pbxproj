@@ -409,7 +409,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.1.4;
+				MARKETING_VERSION = 1.1.5;
 				PRODUCT_BUNDLE_IDENTIFIER = "media.jenny.maccompanion.ios.session-status";
 				PRODUCT_NAME = MacCompanionSessionActivity;
 				SDKROOT = iphoneos;
@@ -499,7 +499,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.1.4;
+				MARKETING_VERSION = 1.1.5;
 				PRODUCT_BUNDLE_IDENTIFIER = "media.jenny.maccompanion.ios.session-status";
 				PRODUCT_NAME = MacCompanionSessionActivity;
 				SDKROOT = iphoneos;
@@ -544,7 +544,7 @@
 					"$(inherited)",
 					"$(SRCROOT)/.cloud/libvncclient",
 				);
-				MARKETING_VERSION = 1.1.4;
+				MARKETING_VERSION = 1.1.5;
 				ONLY_ACTIVE_ARCH = YES;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
@@ -597,7 +597,7 @@
 					"$(inherited)",
 					"$(SRCROOT)/.cloud/libvncclient",
 				);
-				MARKETING_VERSION = 1.1.4;
+				MARKETING_VERSION = 1.1.5;
 				ONLY_ACTIVE_ARCH = YES;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
