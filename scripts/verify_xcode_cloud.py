@@ -47,17 +47,19 @@ class CloudProjectTests(unittest.TestCase):
                                            ['$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)']})
         app = spec['targets']['MacCompanionIOS']
         self.assertEqual(app['settings']['base']['SWIFT_ACTIVE_COMPILATION_CONDITIONS'],
-                         '$(inherited) MACCOMPANION_VNC_DEVELOPMENT')
+                         '$(inherited) MACCOMPANION_VNC_DEVELOPMENT MACCOMPANION_HIGH_PERFORMANCE_INTERNAL')
         self.assertNotIn('DEBUG', json.dumps(app['settings']['configs']['Release']))
         self.assertEqual(spec['schemes']['MacCompanionIOS']['archive']['config'], 'Release')
         info = plistlib.loads((CLOUD / 'DirectScreenSharing-Info.plist').read_bytes())
-        self.assertIs(info['ITSAppUsesNonExemptEncryption'], False)
+        self.assertNotIn('ITSAppUsesNonExemptEncryption', info)
         self.assertTrue(info['NSSupportsLiveActivities'])
 
     def test_packages_match_normal_pins(self):
         lock = CLOUD / 'MacCompanionCloud.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved'
         actual = {p['identity']: p for p in json.loads(lock.read_text())['pins']}
         expected = {p['identity']: p for p in json.loads((ROOT / 'Native/Terminal/Package.resolved').read_text())['pins']}
+        policy = json.loads((ROOT / 'spec/dependency-policy/v0/direct-client-development.json').read_text())
+        expected.update((p['identity'], p) for p in policy['xcodeCloud']['additionalPins'])
         # Xcode can omit the unused historical ColorizeSwift pin on iOS.
         self.assertLessEqual(set(expected) - set(actual), {'colorizeswift'})
         self.assertEqual(actual, {k: expected[k] for k in actual})
@@ -65,6 +67,7 @@ class CloudProjectTests(unittest.TestCase):
         terminal = json.loads((ROOT / 'Native/Terminal/source-lock.json').read_text())
         self.assertEqual(spec['packages']['SwiftTerm']['revision'], terminal['SwiftTerm']['revision'])
         self.assertEqual(spec['packages']['Citadel']['path'], '../../Native/Dependencies/Citadel')
+        self.assertEqual(spec['packages']['RootshelLVNC']['path'], '../Dependencies/RootshelLVNC')
 
     def test_modified_openssl_archive_rejected_before_compilation(self):
         with tempfile.TemporaryDirectory() as folder:

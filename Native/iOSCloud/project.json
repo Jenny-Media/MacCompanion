@@ -32,6 +32,9 @@
     "SwiftTerm": {
       "url": "https://github.com/migueldeicaza/SwiftTerm.git",
       "revision": "5d14406844143538cd8f8851d2d8a67c1fe443e5"
+    },
+    "RootshelLVNC": {
+      "path": "../Dependencies/RootshelLVNC"
     }
   },
   "targets": {
@@ -49,7 +52,7 @@
           "SUPPORTS_MACCATALYST": false,
           "PRODUCT_NAME": "Mac Companion",
           "TARGETED_DEVICE_FAMILY": "1,2",
-          "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "$(inherited) MACCOMPANION_VNC_DEVELOPMENT",
+          "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "$(inherited) MACCOMPANION_VNC_DEVELOPMENT MACCOMPANION_HIGH_PERFORMANCE_INTERNAL",
           "SWIFT_OBJC_BRIDGING_HEADER": "$(SRCROOT)/../../Native/VNC/MacCompanionVNC-Bridging-Header.h",
           "CLANG_ENABLE_OBJC_ARC": "YES",
           "ENABLE_DEBUG_DYLIB": "NO",
@@ -78,7 +81,7 @@
         },
         "configs": {
           "Debug": {
-            "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "$(inherited) DEBUG MACCOMPANION_VNC_DEVELOPMENT"
+            "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "$(inherited) DEBUG MACCOMPANION_VNC_DEVELOPMENT MACCOMPANION_HIGH_PERFORMANCE_INTERNAL"
           },
           "Release": {
             "SWIFT_OPTIMIZATION_LEVEL": "-O",
@@ -138,6 +141,10 @@
         },
         {
           "package": "SwiftTerm"
+        },
+        {
+          "package": "RootshelLVNC",
+          "product": "rootshellVNC"
         },
         {
           "framework": ".cloud/libvncclient/libvncclient.a",

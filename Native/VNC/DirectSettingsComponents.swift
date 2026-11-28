@@ -22,6 +22,7 @@ struct DirectMacLibraryRow: View {
     let canChooseFreeMac: Bool
     let open: (DirectMacLaunchAction) -> Void
     let browseFiles: () -> Void
+    let openHighPerformance: (() -> Void)?
     let edit: () -> Void
     let remove: () -> Void
     let chooseFreeMac: () -> Void
@@ -31,10 +32,12 @@ struct DirectMacLibraryRow: View {
 
     init(mac: DirectMacRecordV1, reordering: Bool, canChooseFreeMac: Bool,
          open: @escaping (DirectMacLaunchAction) -> Void, browseFiles: @escaping () -> Void,
-         edit: @escaping () -> Void, remove: @escaping () -> Void, chooseFreeMac: @escaping () -> Void) {
+         edit: @escaping () -> Void, remove: @escaping () -> Void, chooseFreeMac: @escaping () -> Void,
+         openHighPerformance: (() -> Void)? = nil) {
         self.mac = mac; self.reordering = reordering; self.canChooseFreeMac = canChooseFreeMac
         self.open = open; self.browseFiles = browseFiles; self.edit = edit
         self.remove = remove; self.chooseFreeMac = chooseFreeMac
+        self.openHighPerformance = openHighPerformance
         _desktopSize = AppStorage(wrappedValue: 2, VNCSessionPreferences.desktopSizeKey(mac.id))
         _displayShortcutData = AppStorage(VNCSessionPreferences.displayShortcutsKey(mac.id))
     }
@@ -57,6 +60,10 @@ struct DirectMacLibraryRow: View {
                     Section("Connect") {
                         ForEach([DirectMacLaunchAction.mirror, .virtual, .terminal, .trackpad]) { action in
                             Button(action.title, systemImage: action.symbol) { open(action) }
+                        }
+                        if let openHighPerformance {
+                            Button("High Performance", systemImage: "bolt.display", action: openHighPerformance)
+                                .accessibilityIdentifier("mac-high-performance-" + mac.id.uuidString)
                         }
                     }
                     Button("Browse Files", systemImage: "folder", action: browseFiles)

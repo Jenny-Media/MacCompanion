@@ -7,6 +7,7 @@
 #import "CompanionVNCAdaptiveLayout.h"
 
 #import "CompanionVNCDirectConnection.h"
+#import "CompanionVNCDirectEndpoint.h"
 
 #import "CompanionVNCTextReview.h"
 #import "CompanionVNCKeyboard.h"

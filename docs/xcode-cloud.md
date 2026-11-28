@@ -76,6 +76,24 @@ The cloud lockfile may omit the unused historical ColorizeSwift pin; every
 remaining pin must equal the normal direct-client lockfile. Other checked-in
 projects retain their existing closed dependency policy.
 
+## Direct High Performance internal branch
+
+The internal beta branch activates `MACCOMPANION_HIGH_PERFORMANCE_INTERNAL`
+in the cloud iOS app. Build this branch using the internal-only archive
+distribution option. In My Macs, choose the Mac’s menu and select
+**High Performance**. Select a private address and enter the Screen Sharing
+account to test. See the [transport profile](../spec/capability-protocol/v0/direct-high-performance-beta.md).
+
+This branch adds the MIT-licensed rootshellVNC engine at the exact upstream
+revision and per-file digests recorded in the direct-client dependency policy.
+Its two additional cloud-only SwiftPM pins are checked by the existing pre-
+and post-build provenance checks. The engine’s package uses the app’s existing
+BigInt and SwiftNIO versions. Local adaptations force Apple SRP, gate input and
+presentation on protected media, and suppress fallback for the new mode.
+
+The beta omits the prior export-compliance plist answer so App Store Connect
+can evaluate the additional Apple Screen Sharing protocol implementation.
+
 Do not commit the local signing config, native binaries, provisioning profiles,
 account tokens, build evidence, screenshots, or Xcode user state. The dependency
 workspaces preserve previous generations; this workflow does not clean caches.

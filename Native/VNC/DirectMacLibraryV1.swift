@@ -402,6 +402,7 @@ struct DirectMacSessionSelection: Identifiable {
     var temporary = false
     #if os(iOS)
     var displayMode: DirectDesktopLaunchMode?
+    var highPerformance = false
     #endif
 }
 
@@ -416,7 +417,7 @@ struct DirectMacLibraryRootV1: View {
     private let accessTimeout: Duration
     private enum LibraryAction {
         case edit(DirectMacRecordV1?)
-        case open(DirectMacRecordV1, DirectMacConnection, Bool, displayMode: DirectDesktopLaunchMode? = nil)
+        case open(DirectMacRecordV1, DirectMacConnection, Bool, displayMode: DirectDesktopLaunchMode? = nil, highPerformance: Bool = false)
         case connect(DirectQuickConnectRequest)
     }
     private struct PendingAccess { let id = UUID(); let action: LibraryAction }
@@ -517,7 +518,8 @@ struct DirectMacLibraryRootV1: View {
                                     request(.open(mac, connection, true, displayMode: action.displayMode))
                                 }, browseFiles: { files = mac },
                                 edit: { edit(mac) }, remove: { removing = mac },
-                                chooseFreeMac: { pro.chooseFreeMac(mac.id) })
+                                chooseFreeMac: { pro.chooseFreeMac(mac.id) },
+                                openHighPerformance: highPerformanceAction(mac))
                         }.onMove { offsets, destination in
                             guard search.isEmpty else { return }
                             if let first = library.macs.first { _ = pro.canUseMac(first.id, among: library.macs.map(\.id)) }
@@ -606,7 +608,7 @@ struct DirectMacLibraryRootV1: View {
             .onChange(of: library.macs.map(\.id)) { _, ids in
                 updateTemporaryCleanup()
                 guard let pending = pendingAccess else { return }
-                if case .open(let mac, _, _, _) = pending.action, !ids.contains(mac.id) { cancelAccess() }
+                if case .open(let mac, _, _, _, _) = pending.action, !ids.contains(mac.id) { cancelAccess() }
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
@@ -639,19 +641,15 @@ struct DirectMacLibraryRootV1: View {
                     }
                 }
                 if let selection = session {
-                    switch selection.connection {
-                    case .terminal:
-                        DirectTerminalView(mac: selection.mac, macLibrary: library, autoConnect: selection.autoConnect,
-                            connectionPanel: connectionPanel, loginRetentionAllowed: !selection.temporary || selection.saveAfterConnect,
-                            connectionEstablished: { saveConnectedMac(selection) }, exit: { endSession(selection) })
-                    case .desktop, .trackpad:
-                        DirectDesktopSessionView(mac: selection.mac, inputOnly: selection.connection.inputOnly,
-                            autoConnect: selection.autoConnect, displayMode: selection.displayMode,
-                            connectionMacNames: library.macs.map(\.name), libraryURL: library.storageURL,
-                            connectionPanel: connectionPanel, loginRetentionAllowed: !selection.temporary || selection.saveAfterConnect,
-                            connectionEstablished: { saveConnectedMac(selection) }, showMacs: { endSession(selection) })
-                            .ignoresSafeArea(.container, edges: .bottom)
+                    #if MACCOMPANION_HIGH_PERFORMANCE_INTERNAL
+                    if selection.highPerformance {
+                        DirectHighPerformanceView(mac: selection.mac) { endSession(selection) }
+                    } else {
+                        standardSession(selection)
                     }
+                    #else
+                    standardSession(selection)
+                    #endif
                 }
             }
             .accessibilityElement(children: .contain)
@@ -676,6 +674,31 @@ struct DirectMacLibraryRootV1: View {
             if library.readable { change.ids.forEach { library.localChange?($0) } }
         }
     }
+
+    @ViewBuilder private func standardSession(_ selection: DirectMacSessionSelection) -> some View {
+        switch selection.connection {
+        case .terminal:
+            DirectTerminalView(mac: selection.mac, macLibrary: library, autoConnect: selection.autoConnect,
+                connectionPanel: connectionPanel, loginRetentionAllowed: !selection.temporary || selection.saveAfterConnect,
+                connectionEstablished: { saveConnectedMac(selection) }, exit: { endSession(selection) })
+        case .desktop, .trackpad:
+            DirectDesktopSessionView(mac: selection.mac, inputOnly: selection.connection.inputOnly,
+                autoConnect: selection.autoConnect, displayMode: selection.displayMode,
+                connectionMacNames: library.macs.map(\.name), libraryURL: library.storageURL,
+                connectionPanel: connectionPanel, loginRetentionAllowed: !selection.temporary || selection.saveAfterConnect,
+                connectionEstablished: { saveConnectedMac(selection) }, showMacs: { endSession(selection) })
+                .ignoresSafeArea(.container, edges: .bottom)
+        }
+    }
+
+    private func highPerformanceAction(_ mac: DirectMacRecordV1) -> (() -> Void)? {
+        #if MACCOMPANION_HIGH_PERFORMANCE_INTERNAL
+        { request(.open(mac, .desktop, false, highPerformance: true)) }
+        #else
+        nil
+        #endif
+    }
+
     private func beginQuickConnect() { searchFocused = false; quickConnect = true }
     private func cancelQuickConnect() { quickConnect = false; library.discovery.stop(); cancelAccess(); deferredRoute = nil }
     private func saveConnectedMac(_ selection: DirectMacSessionSelection) -> Bool {
@@ -772,13 +795,13 @@ struct DirectMacLibraryRootV1: View {
             }
             guard pro.ready else { return false }
             connectionPanel.presentSecondary(UIHostingController(rootView: DirectProView().directAppearance()))
-        case .open(let mac, let connection, let autoConnect, let displayMode):
+        case .open(let mac, let connection, let autoConnect, let displayMode, let highPerformance):
             guard let current = library.macs.first(where: { $0.id == mac.id }) else { return true }
             if pro.canUseMac(mac.id, among: library.macs.map(\.id)) {
                 CompanionVNCPlayInterfaceFeedback("open")
                 quickConnect = false; library.discovery.stop()
                 session = DirectMacSessionSelection(mac: current, connection: connection, autoConnect: autoConnect,
-                    displayMode: displayMode); return true
+                    displayMode: displayMode, highPerformance: highPerformance); return true
             }
             guard pro.ready else { return false }
             if quickConnect { connectionPanel.presentSecondary(UIHostingController(rootView: DirectProView().directAppearance())) }

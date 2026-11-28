@@ -844,6 +844,12 @@
       "kind": "directScreenSharing.trackpadVolume.v0.1",
       "expect": "valid",
       "canonicalSHA256": "2c517aa8703bdf5dbb8876aad29eec375d52501695d081dbaea58bdaf94c27d7"
+    },
+    {
+      "path": "direct-high-performance-beta-v1.json",
+      "kind": "directHighPerformanceBeta.v1",
+      "expect": "valid",
+      "canonicalSHA256": "aed7f1bfa82bdaa0a5ae9d09df93bde0c34764701097478535b21e1b6c3b39a3"
     }
   ]
 }

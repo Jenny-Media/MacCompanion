@@ -10,6 +10,7 @@
 		449D479C4EACA1035CDEEF9B /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 84F991F3486DABE707853C3E /* PrivacyInfo.xcprivacy */; };
 		61E28789613BB33B3E4C1A08 /* OpenSSL.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 37F896E129FE774AC51B736C /* OpenSSL.framework */; };
 		67A634D5C16D906742CAB2E3 /* OpenSSL.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 37F896E129FE774AC51B736C /* OpenSSL.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		67BB3D3E51A638F8EE145DFE /* rootshellVNC in Frameworks */ = {isa = PBXBuildFile; productRef = 7C17115AEECDE42C6571E7E1 /* rootshellVNC */; };
 		7841D6B1537BBC64BB062545 /* libvncclient.a in Frameworks */ = {isa = PBXBuildFile; fileRef = D0D28E1346E6D72833B0EBFC /* libvncclient.a */; };
 		9887690D3F7791B15FC6AE96 /* MacCompanionSessionActivity.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = AFF0EEFDEAC3997FD7A99764 /* MacCompanionSessionActivity.appex */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		9C23329ED57775B4DAF684F2 /* Citadel in Frameworks */ = {isa = PBXBuildFile; productRef = 5B4CA65B01C4D6E6E7A0B12D /* Citadel */; };
@@ -56,6 +57,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		12BC0A3008E19423E3B54C72 /* RootshelLVNC */ = {isa = PBXFileReference; lastKnownFileType = folder; name = RootshelLVNC; path = ../Dependencies/RootshelLVNC; sourceTree = SOURCE_ROOT; };
 		209F0D6585AEE37253C970CD /* Citadel */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Citadel; path = ../Dependencies/Citadel; sourceTree = SOURCE_ROOT; };
 		37F896E129FE774AC51B736C /* OpenSSL.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = OpenSSL.framework; path = .cloud/dependencies/OpenSSL.framework; sourceTree = "<group>"; };
 		4B0B7353435FB4FC8C7BA334 /* LibVNCClient-COPYING.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "LibVNCClient-COPYING.txt"; sourceTree = "<group>"; };
@@ -161,6 +163,7 @@
 				B67FDBDF70E6482969445029 /* VisionKit.framework in Frameworks */,
 				9C23329ED57775B4DAF684F2 /* Citadel in Frameworks */,
 				D850C48B54F8D34904CE7230 /* SwiftTerm in Frameworks */,
+				67BB3D3E51A638F8EE145DFE /* rootshellVNC in Frameworks */,
 				7841D6B1537BBC64BB062545 /* libvncclient.a in Frameworks */,
 				61E28789613BB33B3E4C1A08 /* OpenSSL.framework in Frameworks */,
 			);
@@ -182,6 +185,7 @@
 			isa = PBXGroup;
 			children = (
 				209F0D6585AEE37253C970CD /* Citadel */,
+				12BC0A3008E19423E3B54C72 /* RootshelLVNC */,
 			);
 			name = Packages;
 			sourceTree = "<group>";
@@ -268,6 +272,7 @@
 			packageProductDependencies = (
 				5B4CA65B01C4D6E6E7A0B12D /* Citadel */,
 				4B2765218988052053DD1463 /* SwiftTerm */,
+				7C17115AEECDE42C6571E7E1 /* rootshellVNC */,
 			);
 			productName = MacCompanionIOS;
 			productReference = 8C893BFDE8D26AA5EDEE81CB /* MacCompanionIOS.app */;
@@ -326,6 +331,7 @@
 			packageReferences = (
 				75F375852C136941A1D87127 /* XCRemoteSwiftPackageReference "SwiftTerm" */,
 				F5729B9FF2B7C46A104DCF56 /* XCLocalSwiftPackageReference "../../Native/Dependencies/Citadel" */,
+				C82EAEDB7793BF7286E65174 /* XCLocalSwiftPackageReference "../Dependencies/RootshelLVNC" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 866F7B9DF7C326C32FFA9582 /* Products */;
@@ -550,7 +556,7 @@
 				SKIP_INSTALL = NO;
 				SUPPORTS_MACCATALYST = NO;
 				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DEBUG MACCOMPANION_VNC_DEVELOPMENT";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DEBUG MACCOMPANION_VNC_DEVELOPMENT MACCOMPANION_HIGH_PERFORMANCE_INTERNAL";
 				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/../../Native/VNC/MacCompanionVNC-Bridging-Header.h";
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -603,7 +609,7 @@
 				SKIP_INSTALL = NO;
 				SUPPORTS_MACCATALYST = NO;
 				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) MACCOMPANION_VNC_DEVELOPMENT";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) MACCOMPANION_VNC_DEVELOPMENT MACCOMPANION_HIGH_PERFORMANCE_INTERNAL";
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/../../Native/VNC/MacCompanionVNC-Bridging-Header.h";
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
@@ -712,6 +718,10 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
+		C82EAEDB7793BF7286E65174 /* XCLocalSwiftPackageReference "../Dependencies/RootshelLVNC" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../Dependencies/RootshelLVNC;
+		};
 		F5729B9FF2B7C46A104DCF56 /* XCLocalSwiftPackageReference "../../Native/Dependencies/Citadel" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = ../../Native/Dependencies/Citadel;
@@ -738,6 +748,10 @@
 		5B4CA65B01C4D6E6E7A0B12D /* Citadel */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = Citadel;
+		};
+		7C17115AEECDE42C6571E7E1 /* rootshellVNC */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = rootshellVNC;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

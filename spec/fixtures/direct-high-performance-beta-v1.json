@@ -1,0 +1,75 @@
+{
+  "profile": "maccompanion.direct-high-performance-beta.v1",
+  "cases": [
+    {
+      "name": "ready",
+      "appleRFB": true,
+      "securityType": 36,
+      "serverProof": true,
+      "protectedControl": true,
+      "media": "decodedSRTP",
+      "foreground": true,
+      "ready": true
+    },
+    {
+      "name": "wrong security type",
+      "appleRFB": true,
+      "securityType": 33,
+      "serverProof": false,
+      "protectedControl": false,
+      "media": "none",
+      "foreground": true,
+      "ready": false
+    },
+    {
+      "name": "invalid server proof",
+      "appleRFB": true,
+      "securityType": 36,
+      "serverProof": false,
+      "protectedControl": false,
+      "media": "none",
+      "foreground": true,
+      "ready": false
+    },
+    {
+      "name": "plaintext control",
+      "appleRFB": true,
+      "securityType": 36,
+      "serverProof": true,
+      "protectedControl": false,
+      "media": "none",
+      "foreground": true,
+      "ready": false
+    },
+    {
+      "name": "raw UDP",
+      "appleRFB": true,
+      "securityType": 36,
+      "serverProof": true,
+      "protectedControl": true,
+      "media": "raw",
+      "foreground": true,
+      "ready": false
+    },
+    {
+      "name": "no decoded frame",
+      "appleRFB": true,
+      "securityType": 36,
+      "serverProof": true,
+      "protectedControl": true,
+      "media": "none",
+      "foreground": true,
+      "ready": false
+    },
+    {
+      "name": "background",
+      "appleRFB": true,
+      "securityType": 36,
+      "serverProof": true,
+      "protectedControl": true,
+      "media": "decodedSRTP",
+      "foreground": false,
+      "ready": false
+    }
+  ]
+}
