@@ -99,6 +99,93 @@ import Security
         }
     }
 
+    func testEditAfterFailedRemoteJournalUsesItsObservedClockAcrossRestart() async throws {
+        for restart in [false, true] {
+            let fixture = try Fixture()
+            defer { fixture.clean() }
+            fixture.start()
+            let id = UUID()
+            XCTAssertTrue(fixture.library.save(id: id, name: "Original", address: "original.invalid"))
+            fixture.cloud.setEnabled(true)
+            try await wait { !fixture.cloud.busy }
+            var remote = try XCTUnwrap(fixture.transport.versions().first)
+            remote.writer = UUID(); remote.revision = 10; remote.mac?.name = "Peer change"
+            try fixture.transport.write(JSONEncoder().encode(remote), account: remote.account)
+            try fixture.blockJournal()
+            fixture.cloud.refresh()
+            try await wait { !fixture.cloud.busy }
+            XCTAssertNotNil(fixture.cloud.recovery)
+            XCTAssertEqual(fixture.library.macs.first?.name, "Original")
+            XCTAssertTrue(fixture.library.save(id: id, name: "After the fetch", address: "new.invalid"))
+            if restart { fixture.start() }
+            // A later transport read need not contain the previously observed records.
+            try fixture.transport.removeAll()
+            try fixture.unblockJournal()
+            fixture.cloud.retry()
+            try await wait { !fixture.cloud.busy }
+            XCTAssertNil(fixture.cloud.recovery)
+            let local = try XCTUnwrap(fixture.transport.versions().first)
+            XCTAssertEqual(local.revision, 11)
+            XCTAssertEqual(local.mac?.name, "After the fetch")
+            // Reintroducing that peer version cannot revert the recovered edit.
+            try fixture.transport.write(JSONEncoder().encode(remote), account: remote.account)
+            fixture.cloud.refresh()
+            try await wait { !fixture.cloud.busy }
+            XCTAssertEqual(fixture.library.macs.first?.name, "After the fetch")
+        }
+    }
+
+    func testUnmarkedLegacyRowsWaitForValidRemoteHistoryBeforeSeeding() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        fixture.start()
+        let orphan = try DirectMacRecordV1.normalized(name: "Imported before upgrade", address: "old.invalid")
+        let localOnly = try DirectMacRecordV1.normalized(name: "Local before upgrade", address: "local.invalid")
+        let unrelated = DirectCloudVersion(id: UUID(), writer: UUID(), revision: 10, mac: nil, preferences: nil)
+        struct OldJournal: Encodable { var schema = 1; let versions: [DirectCloudVersion] }
+        try fixture.library.applyCloud([orphan, localOnly])
+        let journal = try JSONEncoder().encode(OldJournal(versions: [unrelated]))
+        try journal.write(to: fixture.journal)
+        fixture.start()
+        XCTAssertEqual(try Data(contentsOf: fixture.journal), journal)
+        try fixture.transport.write(Data("unreadable".utf8), account: "broken")
+        fixture.cloud.setEnabled(true)
+        try await wait { !fixture.cloud.busy }
+        XCTAssertNotNil(fixture.cloud.recovery)
+        XCTAssertEqual(try Data(contentsOf: fixture.journal), journal)
+        try fixture.transport.removeAll()
+        let deletion = DirectCloudVersion(id: orphan.id, writer: UUID(), revision: 2, mac: nil, preferences: nil)
+        try fixture.transport.write(JSONEncoder().encode(deletion), account: deletion.account)
+        fixture.cloud.retry()
+        try await wait { !fixture.cloud.busy }
+        XCTAssertNil(fixture.cloud.recovery)
+        XCTAssertEqual(fixture.library.macs, [localOnly])
+        let versions = try fixture.transport.versions()
+        XCTAssertEqual(versions.filter { $0.id == orphan.id }, [deletion])
+        let seed = try XCTUnwrap(versions.first { $0.id == localOnly.id })
+        XCTAssertEqual(seed.writer, fixture.writer)
+        XCTAssertEqual(seed.revision, 11)
+    }
+
+    func testOfflineEditRetainsItsClockWhenFirstSeeingANewerPeer() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        fixture.start()
+        let id = UUID()
+        XCTAssertTrue(fixture.library.save(id: id, name: "Original", address: "original.invalid"))
+        fixture.cloud.setEnabled(true)
+        try await wait { !fixture.cloud.busy }
+        fixture.cloud.setEnabled(false)
+        XCTAssertTrue(fixture.library.save(id: id, name: "Offline edit", address: "offline.invalid"))
+        var peer = try XCTUnwrap(fixture.transport.versions().first)
+        peer.writer = UUID(); peer.revision = 10; peer.mac?.name = "Newer peer"
+        try fixture.transport.write(JSONEncoder().encode(peer), account: peer.account)
+        fixture.cloud.setEnabled(true)
+        try await wait { !fixture.cloud.busy }
+        XCTAssertEqual(fixture.library.macs.first?.name, "Newer peer")
+        XCTAssertEqual(try fixture.transport.versions().first { $0.writer == fixture.writer }?.revision, 2)
+    }
+
     func testReadAlreadyInFlightCannotRevertEditWithUnwritableJournal() async throws {
         let fixture = try Fixture()
         defer { fixture.clean() }

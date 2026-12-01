@@ -152,6 +152,8 @@ enum DirectCloudSyncIssue: Equatable { case storage, capacity }
     private let injectedWriter: UUID?
     var recovery: DirectRecoveryNotice?
     private var versions: [DirectCloudVersion] = []
+    // A validated fetch that could not be committed must still precede subsequent local edits.
+    private var unpersistedFetch: [DirectCloudVersion]?
     private var readable = true
     private weak var library: DirectMacLibraryV1?
     private var applying = false
@@ -193,13 +195,7 @@ enum DirectCloudSyncIssue: Equatable { case storage, capacity }
         injectedWriter = writerID; writer = resolvedWriter; syncIdentityReadable = identityReadable
         enabled = defaults.bool(forKey: Self.enabledKey)
         do {
-            if FileManager.default.fileExists(atPath: self.url.path) {
-                let file = try FileHandle(forReadingFrom: self.url); defer { try? file.close() }
-                let data = try file.read(upToCount: 2_097_153) ?? Data(); guard data.count <= 2_097_152 else { throw DirectCloudError.invalid }
-                let journal = try JSONDecoder().decode(Journal.self, from: data)
-                guard journal.schema == 1 else { throw DirectCloudError.invalid }
-                versions = try DirectCloudVersion.merge([], journal.versions)
-            }
+            versions = try Self.readJournal(at: self.url)
         } catch { readable = false; recovery = .make(.cloudUnavailable, message: "Sync history couldn’t be read. Existing history and local Macs are kept. Retry when device storage is available.") }
         if !identityReadable { readable = false; recovery = .make(.cloudUnavailable, message: "This device’s sync identity couldn’t be read. Existing data is kept. Retry when device storage is available.") }
         #if os(iOS)
@@ -223,14 +219,7 @@ enum DirectCloudSyncIssue: Equatable { case storage, capacity }
                 else if let bytes = try TerminalSecretStore.read(identity, kind: "sync-writer") {
                     guard let text = String(data: bytes, encoding: .utf8), let id = UUID(uuidString: text) else { throw DirectCloudError.storage }; resolved = id
                 } else { try TerminalSecretStore.write(Data(resolved.uuidString.utf8), id: identity, kind: "sync-writer") }
-                var restored: [DirectCloudVersion] = []
-                if FileManager.default.fileExists(atPath: url.path) {
-                    let file = try FileHandle(forReadingFrom: url); defer { try? file.close() }
-                    let data = try file.read(upToCount: 2_097_153) ?? Data(); guard data.count <= 2_097_152 else { throw DirectCloudError.invalid }
-                    let journal = try JSONDecoder().decode(Journal.self, from: data)
-                    guard journal.schema == 1 else { throw DirectCloudError.invalid }
-                    restored = try DirectCloudVersion.merge([], journal.versions)
-                }
+                let restored = try Self.readJournal(at: url)
                 writer = resolved; versions = restored; readable = true; syncIdentityReadable = true
             } catch { recovery = .make(.cloudUnavailable, message: "Sync data is still unavailable. Local Macs and the existing history are kept."); return }
         }
@@ -299,7 +288,7 @@ enum DirectCloudSyncIssue: Equatable { case storage, capacity }
             // Observer order must not make a stale cached list authoritative.
             library.reload()
             guard library.readable else { throw DirectCloudError.storage }
-            var next = versions
+            var next = try knownVersions()
             for id in ids.sorted(by: { $0.uuidString < $1.uuidString }) {
                 let mac = library.macs.first { $0.id == id }
                 guard mac != nil || next.contains(where: { $0.id == id }) else { continue }
@@ -330,12 +319,52 @@ enum DirectCloudSyncIssue: Equatable { case storage, capacity }
         guard DirectAppLockV1.shared.canAccess else { throw DirectCloudError.locked }
     }
     #endif
-    private func persist(_ values: [DirectCloudVersion]) throws {
+    private static func readJournal(at url: URL) throws -> [DirectCloudVersion] {
+        do {
+            let file = try FileHandle(forReadingFrom: url); defer { try? file.close() }
+            let data = try file.read(upToCount: 2_097_153) ?? Data()
+            guard data.count <= 2_097_152 else { throw DirectCloudError.invalid }
+            let journal = try JSONDecoder().decode(Journal.self, from: data)
+            guard journal.schema == 1 else { throw DirectCloudError.invalid }
+            return try DirectCloudVersion.merge([], journal.versions)
+        } catch where Self.fileIsMissing(error) && !FileManager.default.fileExists(atPath: url.path) { return [] }
+    }
+    private static func fileIsMissing(_ error: Error) -> Bool {
+        let value = error as NSError
+        return value.domain == NSCocoaErrorDomain &&
+            [NSFileNoSuchFileError, NSFileReadNoSuchFileError].contains(value.code)
+    }
+
+    // The library may remain writable when its separate journal directory is unavailable.
+    // This protected recovery file contains only validated records, and only on failure.
+    private var pendingFetchURL: URL? { library?.storageURL.appendingPathExtension("pending-cloud-fetch") }
+    private func knownVersions() throws -> [DirectCloudVersion] {
+        if unpersistedFetch == nil, let pendingFetchURL { unpersistedFetch = try Self.readJournal(at: pendingFetchURL) }
+        guard let unpersistedFetch, !unpersistedFetch.isEmpty else { return versions }
+        return try DirectCloudVersion.merge(versions, unpersistedFetch)
+    }
+    private func writeJournal(_ values: [DirectCloudVersion], to target: URL) throws {
+        let data = try JSONEncoder().encode(Journal(versions: values))
+        guard data.count <= 2_097_152 else { throw DirectCloudError.invalid }
+        try DirectClientPlatformV1.write(data, to: target)
+    }
+    private func persist(_ values: [DirectCloudVersion], observed: [DirectCloudVersion]? = nil) throws {
         guard readable else { throw DirectCloudError.storage }
         let checked = try DirectCloudVersion.merge([], values)
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try DirectClientPlatformV1.write(JSONEncoder().encode(Journal(versions: checked)), to: url)
+        do { try writeJournal(checked, to: url) }
+        catch {
+            if let observed { unpersistedFetch = observed }
+            if let unpersistedFetch, !unpersistedFetch.isEmpty, let pendingFetchURL {
+                try writeJournal(unpersistedFetch, to: pendingFetchURL)
+            }
+            throw error
+        }
         versions = checked
+        if unpersistedFetch?.isEmpty != true, let pendingFetchURL {
+            do { try FileManager.default.removeItem(at: pendingFetchURL) }
+            catch where Self.fileIsMissing(error) { }
+        }
+        unpersistedFetch = []
     }
     private func preferencesChanged(_ id: UUID) {
         #if os(iOS)
@@ -355,26 +384,26 @@ enum DirectCloudSyncIssue: Equatable { case storage, capacity }
         Set((defaults.stringArray(forKey: Self.pendingPreferencesKey) ?? []).compactMap(UUID.init(uuidString:)))
     }
 
-    /// Drain committed local edits before allowing cloud winners to replace local data.
-    /// Seeding legacy files considers every writer, including tombstones.
+    /// Stamp explicit local changes against the history the device has already observed.
+    /// A later fetch retains the ordinary revision/writer ordering for concurrent offline edits.
     private func prepareLocalChanges(_ library: DirectMacLibraryV1) -> Bool {
-        let winners = DirectCloudVersion.winners(versions)
-        let missing = library.macs.lazy.map(\.id).filter { winners[$0] == nil }
-        let preferences = pendingPreferenceChanges
-        let changes = library.pendingCloudChanges.union(preferences.intersection(library.macs.map(\.id))).union(missing)
-        guard !changes.isEmpty || !preferences.isEmpty else { return true }
         do {
-            var next = versions
+            var next = try knownVersions()
+            let winners = DirectCloudVersion.winners(next)
+            let preferences = pendingPreferenceChanges
+            let changes = library.pendingCloudChanges.union(preferences.intersection(library.macs.map(\.id)))
+            let hasPendingFetch = unpersistedFetch?.isEmpty == false
+            guard !changes.isEmpty || !preferences.isEmpty || hasPendingFetch else { return true }
             for id in changes.sorted(by: { $0.uuidString < $1.uuidString }) {
                 let mac = library.macs.first { $0.id == id }
                 let settings = mac.map { DirectCloudPreferences(mac: $0.id) }
                 // A crash after journal commit but before acknowledgment replays the same intent.
-                if winners[id]?.mac == mac, winners[id]?.preferences == settings { continue }
+                if let winner = winners[id], winner.mac == mac, winner.preferences == settings { continue }
                 let value = DirectCloudVersion(id: id, writer: writer, revision: (next.map(\.revision).max() ?? 0) + 1,
                     mac: mac, preferences: settings)
                 next = try DirectCloudVersion.merge(next.filter { $0.account != value.account }, [value])
             }
-            if next != versions { try persist(next) }
+            if next != versions || hasPendingFetch { try persist(next) }
             try library.finishCloudChanges()
             if !preferences.isEmpty { defaults.removeObject(forKey: Self.pendingPreferencesKey) }
             return true
@@ -405,14 +434,23 @@ enum DirectCloudSyncIssue: Equatable { case storage, capacity }
                 let remote = try data.map { try JSONDecoder().decode(DirectCloudVersion.self, from: $0) }
                 // A local save can commit (and its journal write can fail) while the read is in flight.
                 guard library.readable, prepareLocalChanges(library) else { return }
-                let merged = try DirectCloudVersion.merge(versions, remote)
+                let observed = try DirectCloudVersion.merge(versions, remote)
                 let fetched = Dictionary(uniqueKeysWithValues: remote.map { ($0.account, $0) })
-                let winners = DirectCloudVersion.winners(merged)
-                var next = library.macs.filter { winners[$0.id] == nil }
-                next += winners.values.compactMap(\.mac)
+                let remoteWinners = DirectCloudVersion.winners(observed)
+                // Old releases could import a Mac without journaling its writer.
+                // Seed an unmarked local row only after a valid fetch also has no history for it.
+                let missing = library.macs.filter { remoteWinners[$0.id] == nil }
+                let next = remoteWinners.values.compactMap(\.mac) + missing
                 guard next.count <= 64 else { throw DirectCloudError.invalid }
-                // Persist ancestry before importing, so an interrupted import cannot look like a new Mac.
-                if merged != versions { try persist(merged) }
+                var revision = observed.map(\.revision).max() ?? 0
+                let seeds = missing.map { mac in
+                    revision += 1
+                    return DirectCloudVersion(id: mac.id, writer: writer, revision: revision, mac: mac, preferences: .init(mac: mac.id))
+                }
+                let merged = try DirectCloudVersion.merge(observed, seeds)
+                let winners = DirectCloudVersion.winners(merged)
+                // Keep fetched ancestry independently of speculative migration seeds.
+                if merged != versions { try persist(merged, observed: observed != versions ? observed : nil) }
                 applying = true
                 do {
                     defer { applying = false }
