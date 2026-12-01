@@ -380,7 +380,7 @@ import Security
         XCTAssertFalse(restartedCloud.busy); XCTAssertNil(restartedCloud.recovery)
         XCTAssertEqual(restartedLibrary.macs, restored)
         let snapshot = try XCTUnwrap(DirectMacLibraryV1.readFile(at: restartedLibrary.storageURL))
-        XCTAssertEqual(snapshot.macs, restored); XCTAssertNil(snapshot.pendingRestoreRemovals)
+        XCTAssertEqual(snapshot.macs, restored); XCTAssertNil(snapshot.syncChanges[legacy.id])
         let versions = try transport.read().map { try JSONDecoder().decode(DirectCloudVersion.self, from: $0) }
         let deletion = try XCTUnwrap(DirectCloudVersion.winners(versions)[legacy.id])
         XCTAssertNil(deletion.mac); XCTAssertEqual(deletion.writer, writer); XCTAssertEqual(deletion.revision, 91)
@@ -410,9 +410,49 @@ import Security
             }
             let snapshot = try XCTUnwrap(DirectMacLibraryV1.readFile(at: target.library.storageURL))
             XCTAssertEqual(snapshot.macs, [legacy])
-            XCTAssertFalse(snapshot.pendingRestoreRemovals?.contains(legacy.id) == true)
-            if failCommit { XCTAssertNil(snapshot.pendingRestoreRemovals) }
+            XCTAssertNotEqual(snapshot.syncChanges[legacy.id]?.kind, .restoreRemoval)
+            if failCommit { XCTAssertTrue(snapshot.syncChanges.isEmpty) }
         }
+    }
+
+    func testFailedRestorePreviousDoesNotRemoveMacSeenInFailedFetch() async throws {
+        let target = try BackupFixture(name: "Previously Saved")
+        defer { target.clean() }
+        let old = try writeUnmarkedLibrary(target)
+        var empty = try target.service.makeBackup()
+        empty.macs.removeAll()
+        await target.service.restore(empty)
+        XCTAssertNil(target.service.problem)
+        // An earlier restore has settled. The old Mac exists only in the recovery copy.
+        try DirectLocalBackupStore.finishReconciliation(in: target.recoveryDirectory)
+        try JSONEncoder().encode(DirectMacLibraryV1.Snapshot(macs: [])).write(to: target.library.storageURL)
+        target.library.reload()
+
+        let suite = UUID().uuidString, defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let url = target.directory.appending(path: "cloud.json"), transport = BackupMemoryTransport()
+        let peer = DirectCloudVersion(id: old.id, writer: UUID(), revision: 8, mac: old, preferences: .init(mac: old.id))
+        struct Journal: Encodable { let schema = 1; let versions: [DirectCloudVersion] }
+        let sidecar = target.library.storageURL.appendingPathExtension("pending-cloud-fetch")
+        try JSONEncoder().encode(Journal(versions: [peer])).write(to: sidecar)
+        try transport.write(JSONEncoder().encode(peer), account: peer.account)
+        let cloud = DirectCloudSyncV1(defaults: defaults, url: url, transport: transport, writerID: UUID(),
+                                     localBackupDirectory: target.recoveryDirectory)
+        cloud.attach(target.library)
+        XCTAssertTrue(target.library.macs.isEmpty)
+
+        target.failCommit = true
+        await target.service.restorePrevious()
+        XCTAssertNotNil(target.service.problem)
+        XCTAssertTrue(target.library.macs.isEmpty)
+        XCTAssertTrue(target.library.cloudChanges.isEmpty)
+        XCTAssertNil(try DirectLocalBackupStore.reconciliationIDs(in: target.recoveryDirectory))
+        cloud.setEnabled(true)
+        for _ in 0..<200 where cloud.busy { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(cloud.busy)
+        XCTAssertNil(cloud.recovery)
+        XCTAssertEqual(target.library.macs, [old])
+        XCTAssertEqual(try transport.read().map { try JSONDecoder().decode(DirectCloudVersion.self, from: $0) }, [peer])
     }
 
     private func writeUnmarkedLibrary(_ target: BackupFixture) throws -> DirectMacRecordV1 {
@@ -755,7 +795,6 @@ import Security
             let backup = try source.service.makeBackup()
             await target.service.restore(backup)
             XCTAssertNil(target.service.problem)
-            let before = target.raw, previous = try Data(contentsOf: target.previous)
             let suite = "backup-removal-" + UUID().uuidString, writer = UUID()
             let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
             defer {
@@ -773,6 +812,7 @@ import Security
             let cloud = DirectCloudSyncV1(defaults: defaults, url: cloudURL, transport: transports[0], writerID: writer,
                 keyboardTransport: transports[1], savedControlsTransport: transports[2], localBackupDirectory: target.recoveryDirectory)
             cloud.attach(target.library)
+            let before = target.raw, previous = try Data(contentsOf: target.previous)
             let service = DirectLocalBackupStore(library: target.library, stores: target.stores, directory: target.recoveryDirectory,
                 pauseSync: { try await cloud.pauseForLocalRestore() }, applyPreferences: { _, _ in })
             cloud.removeCloudCopies()
@@ -796,16 +836,7 @@ import Security
             }
             XCTAssertFalse(cloud.busy); XCTAssertFalse(cloud.enabled)
             XCTAssertEqual(cloud.recovery?.reason, fails ? .cloudRemoval : nil)
-            if fails {
-                XCTAssertEqual(target.raw, before)
-            } else {
-                // Completed cloud deletion clears the outstanding sync receipt only.
-                let beforeMacs = try XCTUnwrap(before[0]), afterMacs = try XCTUnwrap(target.raw[0])
-                var expected = try XCTUnwrap(JSONSerialization.jsonObject(with: beforeMacs) as? [String: Any])
-                XCTAssertNotNil(expected.removeValue(forKey: "pendingRestoreRemovals"))
-                XCTAssertEqual(try JSONSerialization.jsonObject(with: afterMacs) as? NSDictionary, expected as NSDictionary)
-                XCTAssertEqual(Array(target.raw.dropFirst()), Array(before.dropFirst()))
-            }
+            XCTAssertEqual(target.raw, before)
             // Admission recovers after either success or a partial failure.
             await service.restore(backup)
             XCTAssertNil(service.problem)
@@ -818,7 +849,7 @@ import Security
             cloud.setEnabled(false)
         }
     }
-    func testCloudDeletionRechecksTheLibraryBeforeClearingRestoreRemovals() async throws {
+    func testCloudDeletionRechecksTheLibraryAndKeepsUnknownRestoreRemovals() async throws {
         enum Change: CaseIterable { case malformed, replaced, missing }
         for change in Change.allCases {
             let target = try BackupFixture(name: "Legacy Mac")
@@ -867,8 +898,18 @@ import Security
             case .replaced:
                 XCTAssertNil(cloud.recovery)
                 let snapshot = try XCTUnwrap(DirectMacLibraryV1.readFile(at: url))
-                XCTAssertEqual(snapshot.macs, [newer]); XCTAssertEqual(snapshot.pendingCloudChanges, [newer.id])
-                XCTAssertEqual(snapshot.pendingRestoreRemovals, [newerRemoval])
+                XCTAssertEqual(snapshot.macs, [newer])
+                XCTAssertEqual(Set(snapshot.syncChanges.keys), [old.id, newerRemoval])
+                let returningPeer = DirectCloudVersion(id: old.id, writer: UUID(), revision: 8, mac: old, preferences: .init(mac: old.id))
+                try transport.write(JSONEncoder().encode(returningPeer), account: returningPeer.account)
+                cloud.setEnabled(true)
+                for _ in 0..<200 where cloud.busy { try await Task.sleep(for: .milliseconds(10)) }
+                XCTAssertFalse(cloud.busy); XCTAssertNil(cloud.recovery)
+                let versions = try transport.read().map { try JSONDecoder().decode(DirectCloudVersion.self, from: $0) }
+                let removal = try XCTUnwrap(DirectCloudVersion.winners(versions)[old.id])
+                XCTAssertNil(removal.mac); XCTAssertEqual(removal.revision, 9)
+                XCTAssertEqual(target.library.macs, [newer])
+                XCTAssertEqual(target.library.pendingRestoreRemovals, [newerRemoval])
             }
         }
     }

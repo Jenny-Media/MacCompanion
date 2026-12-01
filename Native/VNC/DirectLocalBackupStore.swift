@@ -129,6 +129,7 @@ import Observation
     private struct SyncReconciliation: Codable {
         var ids: Set<UUID>
         var receipt: UUID?
+        var changesInLibrary: Bool?
     }
     private static func reconciliationURL(_ directory: URL) -> URL { directory.appending(path: "sync-reconciliation.json") }
     static func reconciliationIDs(in directory: URL, files: FileStorage = .init()) throws -> Set<UUID>? {
@@ -141,16 +142,16 @@ import Observation
         guard value.ids.count <= 8192 else { throw Failure.storage }
         return value
     }
-    static func reconciliation(in directory: URL) throws -> (ids: Set<UUID>, receipt: UUID)? {
+    static func reconciliation(in directory: URL) throws -> (ids: Set<UUID>, receipt: UUID, changesInLibrary: Bool)? {
         let files = FileStorage()
         guard var marker = try readReconciliation(in: directory, files: files) else { return nil }
-        if let receipt = marker.receipt { return (marker.ids, receipt) }
+        if let receipt = marker.receipt { return (marker.ids, receipt, marker.changesInLibrary == true) }
         // Older markers need a durable identity before their journal write can be replayed.
         guard DirectAppLockV1.shared.canAccess else { throw Failure.locked }
         let receipt = UUID()
         marker.receipt = receipt
         try files.write(JSONEncoder().encode(marker), reconciliationURL(directory))
-        return (marker.ids, receipt)
+        return (marker.ids, receipt, marker.changesInLibrary == true)
     }
     static func finishReconciliation(in directory: URL) throws {
         try FileStorage().remove(reconciliationURL(directory))
@@ -158,10 +159,14 @@ import Observation
     private func stageReconciliation(_ ids: Set<UUID>) throws {
         var combined = ids
         if let data = try files.read(Self.reconciliationURL(directory), 512 * 1024) {
-            combined.formUnion(try JSONDecoder().decode(SyncReconciliation.self, from: data).ids)
+            let existing = try JSONDecoder().decode(SyncReconciliation.self, from: data)
+            // Leave outstanding legacy replay intact. The new transaction's
+            // changes are recorded by its library write.
+            guard existing.changesInLibrary == true else { return }
+            combined.formUnion(existing.ids)
         }
         guard combined.count <= 8192 else { throw Failure.storage }
-        try files.write(JSONEncoder().encode(SyncReconciliation(ids: combined, receipt: UUID())), Self.reconciliationURL(directory))
+        try files.write(JSONEncoder().encode(SyncReconciliation(ids: combined, receipt: UUID(), changesInLibrary: true)), Self.reconciliationURL(directory))
     }
 
     init(library: DirectMacLibraryV1? = nil,

@@ -223,6 +223,184 @@ import Security
         }
     }
 
+    func testPartialAcknowledgmentDoesNotRestampAnAlreadyJournaledEdit() throws {
+        struct Journal: Decodable { let versions: [DirectCloudVersion] }
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        fixture.start()
+        let id = UUID()
+        defer { VNCSessionPreferences.clear(id) }
+        XCTAssertTrue(fixture.library.save(id: id, name: "Original", address: "original.invalid"))
+        try fixture.blockJournal()
+        XCTAssertTrue(fixture.library.save(id: id, name: "Edited", addresses: ["edited.invalid"], requiresExisting: true))
+        VNCSessionPreferences.setSpeed(2, mac: id)
+        let key = "direct-cloud-pending-library-preferences-v1"
+        let pending = try XCTUnwrap(fixture.defaults.dictionary(forKey: key) as? [String: String])
+        try fixture.unblockJournal()
+        fixture.cloud.retry()
+        XCTAssertNil(fixture.cloud.recovery)
+        XCTAssertTrue(fixture.library.cloudChanges.isEmpty)
+        let committed = try Data(contentsOf: fixture.journal)
+        let value = try XCTUnwrap(JSONDecoder().decode(Journal.self, from: committed).versions.first)
+        XCTAssertEqual(value.revision, 2)
+        XCTAssertEqual(value.preferences?.speed, 2)
+
+        // Exit after the library acknowledgment and before clearing the preference token.
+        fixture.defaults.set(pending, forKey: key)
+        fixture.start()
+        XCTAssertNil(fixture.cloud.recovery)
+        XCTAssertNil(fixture.defaults.dictionary(forKey: key))
+        XCTAssertEqual(try Data(contentsOf: fixture.journal), committed)
+    }
+
+    func testPendingRestoreRemovalAfterTwoLibraryFailures() async throws {
+        struct Journal: Decodable { let versions: [DirectCloudVersion] }
+        let writer = try XCTUnwrap(UUID(uuidString: "fedcba98-0000-4000-8000-000000000002"))
+        let peer = try XCTUnwrap(UUID(uuidString: "12345678-0000-4000-8000-000000000001"))
+        let fixture = try Fixture(writer: writer)
+        defer { fixture.clean() }
+        let mac = try DirectMacRecordV1.normalized(id: UUID(), name: "Original", addresses: ["peer.invalid"], port: 5900, sshPort: 22)
+        let libraryURL = fixture.directory.appending(path: "library.json")
+        let heldURL = fixture.directory.appending(path: "held-library.json")
+        try FileManager.default.createDirectory(at: fixture.directory, withIntermediateDirectories: true)
+        let restoredLibrary = DirectMacLibraryV1.Snapshot(macs: [], pendingRestoreRemovals: [mac.id])
+        try JSONEncoder().encode(restoredLibrary).write(to: libraryURL)
+        fixture.start()
+
+        var peerVersion = DirectCloudVersion(id: mac.id, writer: peer, revision: 1, mac: mac, preferences: .init(mac: mac.id))
+        try fixture.transport.write(JSONEncoder().encode(peerVersion), account: peerVersion.account)
+        try FileManager.default.moveItem(at: libraryURL, to: heldURL)
+        try FileManager.default.createDirectory(at: libraryURL, withIntermediateDirectories: false)
+        fixture.cloud.setEnabled(true)
+        try await wait { !fixture.cloud.busy }
+        XCTAssertNotNil(fixture.cloud.recovery)
+        let first = try JSONDecoder().decode(Journal.self, from: Data(contentsOf: fixture.journal))
+        XCTAssertEqual(DirectCloudVersion.winners(first.versions)[mac.id]?.revision, 2)
+        XCTAssertNil(DirectCloudVersion.winners(first.versions)[mac.id]?.mac)
+        XCTAssertEqual(fixture.library.pendingRestoreRemovals, [mac.id])
+
+        peerVersion.revision = 3
+        peerVersion.mac?.name = "Newer Peer Edit"
+        try fixture.transport.write(JSONEncoder().encode(peerVersion), account: peerVersion.account)
+        fixture.cloud.retry()
+        try await wait { !fixture.cloud.busy }
+        XCTAssertNotNil(fixture.cloud.recovery)
+        let second = try JSONDecoder().decode(Journal.self, from: Data(contentsOf: fixture.journal))
+        XCTAssertEqual(DirectCloudVersion.winners(second.versions)[mac.id], DirectCloudVersion.winners(first.versions)[mac.id])
+        XCTAssertEqual(fixture.library.pendingRestoreRemovals, [mac.id])
+
+        try FileManager.default.removeItem(at: libraryURL)
+        try FileManager.default.moveItem(at: heldURL, to: libraryURL)
+        fixture.start()
+        try await wait { !fixture.cloud.busy }
+        XCTAssertNil(fixture.cloud.recovery)
+        let final = try JSONDecoder().decode(Journal.self, from: Data(contentsOf: fixture.journal))
+        XCTAssertEqual(DirectCloudVersion.winners(final.versions)[mac.id], peerVersion)
+        XCTAssertEqual(fixture.library.macs.first?.name, "Newer Peer Edit")
+    }
+
+    func testUnchangedLegacySaveWaitsForRemoteHistory() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        let legacy = try DirectMacRecordV1.normalized(id: UUID(), name: "Legacy", addresses: ["legacy.invalid"], port: 5900, sshPort: 22)
+        let other = DirectCloudVersion(id: UUID(), writer: fixture.writer, revision: 5, mac: nil, preferences: nil)
+        struct Journal: Codable { var schema = 1; let versions: [DirectCloudVersion] }
+        try FileManager.default.createDirectory(at: fixture.directory, withIntermediateDirectories: true)
+        try JSONEncoder().encode(Journal(versions: [other])).write(to: fixture.journal)
+        try JSONEncoder().encode(DirectMacLibraryV1.Snapshot(macs: [legacy])).write(to: fixture.directory.appending(path: "library.json"))
+        fixture.start()
+        let peerRemoval = DirectCloudVersion(id: legacy.id, writer: UUID(), revision: 2, mac: nil, preferences: nil)
+        try fixture.transport.write(JSONEncoder().encode(peerRemoval), account: peerRemoval.account)
+        XCTAssertTrue(fixture.library.save(id: legacy.id, name: legacy.name, addresses: legacy.addresses, requiresExisting: true))
+        XCTAssertEqual(fixture.library.macs, [legacy], "The saved fields were unchanged")
+        fixture.cloud.setEnabled(true)
+        try await wait { !fixture.cloud.busy }
+        XCTAssertNil(fixture.cloud.recovery)
+        let winner = DirectCloudVersion.winners(try fixture.transport.versions())[legacy.id]
+        XCTAssertEqual(winner, peerRemoval)
+        XCTAssertTrue(fixture.library.macs.isEmpty)
+    }
+
+    func testCloudDeletionKeepsObservedClockForUnjournaledEdit() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanRemovalJournals(); fixture.clean() }
+        fixture.start()
+        let id = UUID()
+        XCTAssertTrue(fixture.library.save(id: id, name: "Original", address: "original.invalid"))
+        let original = try XCTUnwrap(fixture.library.macs.first)
+        let updated = try DirectMacRecordV1.normalized(id: id, name: "Peer Edit", addresses: ["peer.invalid"], port: 5900, sshPort: 22)
+        let peerVersion = DirectCloudVersion(id: id, writer: UUID(), revision: 8, mac: updated, preferences: .init(mac: id))
+        try fixture.transport.write(JSONEncoder().encode(peerVersion), account: peerVersion.account)
+
+        try fixture.blockJournal()
+        fixture.cloud.setEnabled(true)
+        try await wait { !fixture.cloud.busy }
+        XCTAssertNotNil(fixture.cloud.recovery)
+        XCTAssertEqual(fixture.library.macs, [original])
+        let sidecar = fixture.library.storageURL.appendingPathExtension("pending-cloud-fetch")
+        let observation = try Data(contentsOf: sidecar)
+        XCTAssertTrue(fixture.library.save(id: id, name: "Local Edit", addresses: ["local.invalid"], requiresExisting: true))
+        XCTAssertEqual(fixture.library.cloudChanges[id]?.kind, .edit)
+
+        fixture.cloud.removeCloudCopies()
+        try await wait { !fixture.cloud.busy }
+        XCTAssertEqual(fixture.cloud.recovery?.reason, .cloudRemoval)
+        XCTAssertTrue(try fixture.transport.versions().isEmpty)
+        XCTAssertEqual(try Data(contentsOf: sidecar), observation)
+        XCTAssertEqual(fixture.library.cloudChanges[id]?.kind, .edit)
+
+        try fixture.unblockJournal()
+        fixture.cloud.removeCloudCopies()
+        try await wait { !fixture.cloud.busy }
+        XCTAssertNil(fixture.cloud.recovery)
+        XCTAssertTrue(try fixture.transport.versions().isEmpty)
+        // Model interruption after the reset journal write but before sidecar cleanup.
+        try observation.write(to: sidecar)
+        fixture.start()
+        struct Journal: Decodable { let versions: [DirectCloudVersion] }
+        let reset = try JSONDecoder().decode(Journal.self, from: Data(contentsOf: fixture.journal))
+        XCTAssertEqual(reset.versions.map(\.revision), [9])
+        try fixture.transport.write(JSONEncoder().encode(peerVersion), account: peerVersion.account)
+        fixture.cloud.setEnabled(true)
+        try await wait { !fixture.cloud.busy }
+        XCTAssertNil(fixture.cloud.recovery)
+        let winner = DirectCloudVersion.winners(try fixture.transport.versions())[id]
+        XCTAssertEqual(winner?.revision, 9)
+        XCTAssertEqual(fixture.library.macs.first?.name, "Local Edit")
+    }
+
+    func testRestoredJournalSubmitsUnpublishedMacUnderNewWriter() async throws {
+        let source = try Fixture()
+        let target = try Fixture()
+        defer { source.clean(); target.clean() }
+        source.start()
+        let id = UUID()
+        XCTAssertTrue(source.library.save(id: id, name: "Offline Mac", address: "offline.invalid"))
+        let saved = try XCTUnwrap(source.library.macs.first)
+        let removedID = UUID()
+        XCTAssertTrue(source.library.save(id: removedID, name: "Removed Mac", address: "removed.invalid"))
+        source.library.remove(try XCTUnwrap(source.library.macs.first { $0.id == removedID }))
+        XCTAssertTrue(try source.transport.versions().isEmpty)
+        try FileManager.default.createDirectory(at: target.directory, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: source.journal, to: target.journal)
+        try FileManager.default.copyItem(at: source.library.storageURL, to: target.directory.appending(path: "library.json"))
+        target.start()
+        target.cloud.setEnabled(true)
+        try await wait { !target.cloud.busy }
+        XCTAssertNil(target.cloud.recovery)
+        XCTAssertEqual(target.library.macs, [saved])
+        let versions = try target.transport.versions()
+        let winner = DirectCloudVersion.winners(versions)[id]
+        XCTAssertEqual(winner?.writer, target.writer)
+        XCTAssertEqual(winner?.revision, 1)
+        XCTAssertEqual(winner?.mac, saved)
+        let deletion = try XCTUnwrap(DirectCloudVersion.winners(versions)[removedID])
+        XCTAssertEqual(deletion.writer, target.writer)
+        XCTAssertEqual(deletion.revision, 3)
+        XCTAssertNil(deletion.mac)
+        XCTAssertTrue(versions.allSatisfy { $0.writer == target.writer })
+    }
+
     func testUnpublishedEditSurvivesCloudDeletionAndRestart() async throws {
         let transport = SyncTransport()
         let editor = try Fixture(writer: XCTUnwrap(UUID(uuidString: "fedcba98-0000-4000-8000-000000000002")), transport: transport)

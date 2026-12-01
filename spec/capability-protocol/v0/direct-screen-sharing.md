@@ -963,6 +963,13 @@ unversioned Mac, including a change to its synced preferences, or an explicit
 removal MUST use revision 2 or higher so it supersedes an unchanged migration
 record from any writer. Equal revisions retain their device UUID tie-break.
 
+Assign a revision once for each committed local sync change. A retry uses the
+recorded change and its revision. The local commit and its acknowledgment may
+fail independently of iCloud submission. Deleting cloud copies retains pending
+local edits and removals and the history needed to journal them, including
+restore removals whose history has yet to appear. A restored device submits
+unpublished changes under its own writer ID with their recorded revisions.
+
 An iOS backup restore pauses sync. After commit or rollback, reconcile the
 affected IDs against the library on disk. For a removed Mac with locally known
 sync history, journal a tombstone above the locally known revisions before the
