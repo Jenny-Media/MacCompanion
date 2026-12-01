@@ -9,6 +9,21 @@ import UIKit
 @preconcurrency import NIO
 @preconcurrency import NIOSSH
 
+/// The POSIX parent socket owns the app's foreground/background read policy.
+/// An SSH child can request a parent read explicitly even while auto-read is off.
+final class TerminalSocketReadGate: ChannelOutboundHandler, Sendable {
+    typealias OutboundIn = ByteBuffer
+
+    func read(context: ChannelHandlerContext) {
+        do {
+            guard let options = context.channel.syncOptions else { throw ChannelError.operationUnsupported }
+            if try options.getOption(ChannelOptions.autoRead) { context.read() }
+        } catch {
+            context.fireErrorCaught(error)
+        }
+    }
+}
+
 final class TerminalSocketOwner: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
@@ -492,7 +507,9 @@ private enum TerminalPTY {
         // The server can send its banner as soon as this socket is registered.
         // Keep it queued until Citadel has installed its SSH parser.
         let channel = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
-            .channelOption(ChannelOptions.autoRead, value: false).withConnectedSocket(fd).get()
+            .channelOption(ChannelOptions.autoRead, value: false)
+            .channelInitializer { $0.pipeline.addHandler(TerminalSocketReadGate(), position: .first) }
+            .withConnectedSocket(fd).get()
         guard generation == id, !Task.isCancelled else { try? await channel.close(); throw CancellationError() }
         self.channel = channel
         let validator = TerminalHostValidator { [weak self] key in
@@ -942,6 +959,7 @@ private enum TerminalPTY {
             defer { if self.generation == id && self.lifecycle.pauseID == token { self.resumeWork = nil } }
             guard let channel = self.channel, channel.isActive else { self.stop(); self.present(.terminalEnded); return }
             do {
+                // The POSIX parent re-arms the socket when auto-read changes to true.
                 try await channel.setOption(ChannelOptions.autoRead, value: true).get()
                 guard self.generation == id, self.lifecycle.pauseID == token else { return }
                 guard DirectAppLockV1.shared.canAccess, DirectClientPlatformV1.sessionAvailable else {

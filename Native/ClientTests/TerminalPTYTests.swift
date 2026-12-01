@@ -3,6 +3,11 @@ import NIO
 import NIOConcurrencyHelpers
 @preconcurrency import NIOSSH
 @preconcurrency @testable import Citadel
+#if os(iOS)
+@testable import Mac_Companion
+#else
+@testable import MacCompanion
+#endif
 
 /// The test owns both ends of a real loopback SSH connection. Nothing replies
 /// automatically: each test controls the PTY and shell decisions separately.
@@ -154,6 +159,75 @@ final class TerminalPTYTests: XCTestCase {
             XCTAssertLessThan(started.duration(to: .now), .seconds(2))
             do { try await sender.value; XCTFail("Stalled writes must retire when the child closes") } catch { }
             XCTAssertTrue(client.isConnected)
+        }
+    }
+
+    func testBackgroundPauseSurvivesChildLowWaterReadAndForegroundDeliversEveryByte() async throws {
+        try await withPTYPeer { client, peer in
+            let parent = client.session.channel
+            try await parent.pipeline.addHandler(TerminalSocketReadGate(), position: .first).get()
+            let renderer = parent.eventLoop.makePromise(of: Void.self)
+            let reader = NIOLockedValueBox<Channel?>(nil)
+            let consumed = NIOLockedValueBox(0)
+            let shell = Task {
+                var result = Data()
+                let status = try await client.withPTY(terminalRequest()) { output, writer in
+                    reader.withLockedValue { $0 = writer.channel }
+                    try await renderer.futureResult.get()
+                    for try await item in output {
+                        guard case .stdout(let bytes) = item else { XCTFail("Expected stdout"); continue }
+                        result.append(contentsOf: bytes.readableBytesView)
+                        consumed.withLockedValue { $0 += bytes.readableBytes }
+                    }
+                }
+                XCTAssertEqual(status, 0)
+                return result
+            }
+            var released = false
+            defer { if !released { renderer.succeed(()) }; shell.cancel() }
+            try await waitForPTY { peer.requests.withLockedValue { $0 == [.pty] } }
+            try await peer.reply()
+            try await waitForPTY { peer.requests.withLockedValue { $0 == [.pty, .shell] } }
+            try await peer.reply()
+            let remote = try XCTUnwrap(peer.child.withLockedValue { $0 })
+            let chunkBytes = 8192, chunks = 512
+            let sender = Task {
+                for index in 0..<chunks {
+                    let data = ByteBuffer(repeating: UInt8(truncatingIfNeeded: index), count: chunkBytes)
+                    try await remote.writeAndFlush(SSHChannelData(type: .channel, data: .byteBuffer(data))).get()
+                }
+                try await remote.triggerUserOutboundEvent(SSHChannelRequestEvent.ExitStatus(exitStatus: 0)).get()
+                try await remote.close().get()
+            }
+
+            try await waitForPTY {
+                guard let child = reader.withLockedValue({ $0 }) else { return false }
+                return try await !child.getOption(ChannelOptions.autoRead).get()
+            }
+            // Enter background with a full child queue. As the renderer drains
+            // admitted data, NIOSSH re-enables child reads and calls parent.read().
+            try await parent.setOption(ChannelOptions.autoRead, value: false).get()
+            released = true
+            renderer.succeed(())
+            let child = try XCTUnwrap(reader.withLockedValue { $0 })
+            try await waitForPTY {
+                guard consumed.withLockedValue({ $0 }) >= InteractivePTY.highWatermark else { return false }
+                return try await child.getOption(ChannelOptions.autoRead).get()
+            }
+            try await Task.sleep(for: .milliseconds(100))
+            let backgroundBytes = consumed.withLockedValue { $0 }
+            XCTAssertLessThanOrEqual(backgroundBytes, InteractivePTY.highWatermark + 2 * 128 * 1024)
+            parent.read()
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertEqual(consumed.withLockedValue { $0 }, backgroundBytes)
+            XCTAssertTrue(remote.isActive)
+
+            try await parent.setOption(ChannelOptions.autoRead, value: true).get()
+            try await sender.value
+            let result = try await shell.value
+            var expected = Data(capacity: chunks * chunkBytes)
+            for index in 0..<chunks { expected.append(Data(repeating: UInt8(truncatingIfNeeded: index), count: chunkBytes)) }
+            XCTAssertEqual(result, expected)
         }
     }
 
