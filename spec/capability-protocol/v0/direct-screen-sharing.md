@@ -958,16 +958,26 @@ Each device writes its own bounded record versions, ordered by logical revision 
 
 When migrating an unchanged Mac with no local sync history, first read valid
 remote history. If that Mac has no observed version, its initial revision is 1
-regardless of the revisions of other Macs. An explicit removal starts at
-revision 2 or higher so it supersedes an unchanged import from any writer.
-Existing equal-revision records retain their device UUID tie-break.
+regardless of the revisions of other Macs. An explicit edit to an existing
+unversioned Mac, including a change to its synced preferences, or an explicit
+removal MUST use revision 2 or higher so it supersedes an unchanged migration
+record from any writer. Equal revisions retain their device UUID tie-break.
 
-A committed iOS backup restore MUST retain the IDs of Macs it removed, including
-Macs with no prior local sync history. When sync resumes, reconcile those
-removals against the peer versions before applying the cloud library. Keep
-enough durable state to retry failed reconciliation across restarts. A rolled
-back restore reconciles the recovered library and never publishes a removal
-based solely on a transient replacement.
+An iOS backup restore pauses sync. After commit or rollback, reconcile the
+affected IDs against the library on disk. For a removed Mac with locally known
+sync history, journal a tombstone above the locally known revisions before the
+next cloud read. When sync resumes, a live peer version that outranks this
+tombstone by revision and writer restores the Mac, even if the peer wrote it
+before the backup restore. After rollback, use the recovered library and never
+publish a removal based solely on the temporary replacement.
+
+For a Mac removed by a committed restore with no locally known version, retain
+its ID durably across restarts. A cloud read that omits the Mac leaves the
+removal pending. When sync first observes a version for that Mac, a winning
+tombstone satisfies the removal. If the winning version is live, journal a
+tombstone above the observed revisions before applying the merged library.
+On failure, retain enough state to retry. Once the tombstone is journaled, a
+retry MUST preserve normal ordering for subsequent peer edits.
 
 OpenSSH import and encrypted export accept bcrypt rounds 1 through 128 and salt lengths 1 through 64 after bounded preflight. All padding bytes must match the OpenSSH ascending sequence, allowing a complete cipher block of padding.
 

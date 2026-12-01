@@ -399,10 +399,14 @@ enum DirectCloudSyncIssue: Equatable { case storage, capacity }
             for id in changes.sorted(by: { $0.uuidString < $1.uuidString }) {
                 let mac = library.macs.first { $0.id == id }
                 let settings = mac.map { DirectCloudPreferences(mac: $0.id) }
+                // An edit to an existing Mac or its preferences, like a removal,
+                // follows an unchanged revision-one copy even after a sync reset.
+                let followsInitialVersion = mac == nil || library.pendingCloudEdits.contains(id) || preferences.contains(id)
+                let minimumRevision: Int64 = followsInitialVersion ? 2 : 1
                 // A crash after journal commit but before acknowledgment replays the same intent.
-                if let winner = winners[id], winner.mac == mac, winner.preferences == settings { continue }
-                // An explicit removal also follows an unseen revision-one migration seed.
-                let revision = max((next.map(\.revision).max() ?? 0) + 1, mac == nil ? 2 : 1)
+                if let winner = winners[id], winner.revision >= minimumRevision,
+                   winner.mac == mac, winner.preferences == settings { continue }
+                let revision = max((next.map(\.revision).max() ?? 0) + 1, minimumRevision)
                 let value = DirectCloudVersion(id: id, writer: writer, revision: revision,
                     mac: mac, preferences: settings)
                 next = try DirectCloudVersion.merge(next.filter { $0.account != value.account }, [value])

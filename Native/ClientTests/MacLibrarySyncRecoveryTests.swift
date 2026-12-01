@@ -223,6 +223,62 @@ import Security
         }
     }
 
+    func testOfflineEditAfterCloudDeletionBeatsUnchangedPeerInEitherWriterOrder() async throws {
+        let low = try XCTUnwrap(UUID(uuidString: "12345678-0000-4000-8000-000000000001"))
+        let high = try XCTUnwrap(UUID(uuidString: "fedcba98-0000-4000-8000-000000000002"))
+        for (editingWriter, peerWriter) in [(low, high), (high, low)] {
+            for restartBeforeJournalReplay in [false, true] {
+                let transport = SyncTransport()
+                let editor = try Fixture(writer: editingWriter, transport: transport)
+                let peer = try Fixture(writer: peerWriter, transport: transport)
+                defer { editor.cleanRemovalJournals(); editor.clean(); peer.clean() }
+                let id = UUID()
+                peer.start()
+                XCTAssertTrue(peer.library.save(id: id, name: "Original", address: "original.invalid"))
+                peer.cloud.setEnabled(true)
+                try await wait { !peer.cloud.busy }
+                let original = try XCTUnwrap(transport.versions().first)
+                XCTAssertEqual(original.writer, peerWriter)
+                XCTAssertEqual(original.revision, 1)
+                peer.cloud.setEnabled(false)
+
+                editor.start()
+                editor.cloud.setEnabled(true)
+                try await wait { !editor.cloud.busy }
+                XCTAssertEqual(editor.library.macs, peer.library.macs)
+                editor.cloud.removeCloudCopies()
+                try await wait { !editor.cloud.busy }
+                XCTAssertNil(editor.cloud.recovery)
+                XCTAssertFalse(editor.cloud.enabled)
+                XCTAssertTrue(try transport.versions().isEmpty)
+
+                if restartBeforeJournalReplay { try editor.blockJournal() }
+                XCTAssertTrue(editor.library.save(id: id, name: "Edited", addresses: ["edited.invalid"], requiresExisting: true))
+                let edited = try XCTUnwrap(editor.library.macs.first)
+                if restartBeforeJournalReplay {
+                    XCTAssertNotNil(editor.cloud.recovery)
+                    try editor.unblockJournal()
+                    editor.start()
+                }
+                peer.cloud.setEnabled(true)
+                try await wait { !peer.cloud.busy }
+                XCTAssertEqual(try transport.versions(), [original])
+                editor.cloud.setEnabled(true)
+                try await wait { !editor.cloud.busy }
+                peer.cloud.refresh()
+                try await wait { !peer.cloud.busy }
+
+                let winner = try XCTUnwrap(DirectCloudVersion.winners(transport.versions())[id])
+                XCTAssertEqual(winner.writer, editingWriter)
+                XCTAssertGreaterThan(winner.revision, original.revision)
+                XCTAssertEqual(winner.mac?.name, "Edited")
+                XCTAssertEqual(winner.mac?.addresses, ["edited.invalid"])
+                XCTAssertEqual(editor.library.macs, [edited])
+                XCTAssertEqual(peer.library.macs, [edited])
+            }
+        }
+    }
+
     func testOfflineEditRetainsItsClockWhenFirstSeeingANewerPeer() async throws {
         let fixture = try Fixture()
         defer { fixture.clean() }
@@ -267,18 +323,7 @@ import Security
 
     func testDeletionWaitsForWriteAdmittedBeforeDisabling() async throws {
         let fixture = try Fixture()
-        defer { fixture.clean() }
-        #if os(iOS)
-        // Deletion also resets the two device-local control journals for this synthetic writer.
-        defer {
-            for kind in ["keyboard-cloud-journal-v1", "saved-controls-cloud-journal-v1"] {
-                SecItemDelete([kSecClass as String: kSecClassGenericPassword,
-                    kSecAttrService as String: "media.jenny.maccompanion.ssh-\(kind).v1",
-                    kSecAttrAccount as String: fixture.writer.uuidString.lowercased(),
-                    kSecAttrSynchronizable as String: false] as CFDictionary)
-            }
-        }
-        #endif
+        defer { fixture.cleanRemovalJournals(); fixture.clean() }
         fixture.start()
         XCTAssertTrue(fixture.library.save(id: UUID(), name: "Saved", address: "saved.invalid"))
         fixture.transport.blockNext(.write)
@@ -331,14 +376,15 @@ import Security
     let suite = UUID().uuidString
     let defaults: UserDefaults
     let writer: UUID
-    let transport = SyncTransport()
+    let transport: SyncTransport
     var cloud: DirectCloudSyncV1!
     var library: DirectMacLibraryV1!
     var journal: URL { directory.appending(path: "journal.json") }
     var originalJournal: URL { directory.appending(path: "saved-journal.json") }
 
-    init(writer: UUID = UUID()) throws {
+    init(writer: UUID = UUID(), transport: SyncTransport = SyncTransport()) throws {
         self.writer = writer
+        self.transport = transport
         defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
     }
     func start(apply: @escaping @MainActor (DirectCloudPreferences, UUID) -> Void = { $0.apply(mac: $1) }) {
@@ -355,6 +401,17 @@ import Security
     func unblockJournal() throws {
         try FileManager.default.removeItem(at: journal)
         try FileManager.default.moveItem(at: originalJournal, to: journal)
+    }
+    func cleanRemovalJournals() {
+        #if os(iOS)
+        // Cloud deletion resets these device-local journals for the synthetic writer.
+        for kind in ["keyboard-cloud-journal-v1", "saved-controls-cloud-journal-v1"] {
+            SecItemDelete([kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: "media.jenny.maccompanion.ssh-\(kind).v1",
+                kSecAttrAccount as String: writer.uuidString.lowercased(),
+                kSecAttrSynchronizable as String: false] as CFDictionary)
+        }
+        #endif
     }
     func clean() {
         transport.release()
