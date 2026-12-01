@@ -398,26 +398,6 @@ private enum TerminalPTY {
                     stop(); installedKey = installation.id; present(.setupVerified, stage: "Key-only login verified; preference saved")
                     return
                 }
-                var savedFileReference = false
-                #if os(macOS)
-                if keyFileID != nil, key != nil {
-                    if let keyFileSelection { try MacSSHKeyFileStore.rememberAccount(username, selection: keyFileSelection) }
-                    // Even if its association changed, never import a disk key
-                    // through the legacy named-key retention path below.
-                    savedFileReference = true
-                }
-                #endif
-                if !savedFileReference {
-                    #if os(iOS)
-                    if connectionEstablished == nil, let owner = accessLease {
-                        if key != nil { try DirectMacAccessStore.retainKeyAccount(username, macID: mac.id, keyID: authenticatedKeyID, owner: owner) }
-                        else if remember { try DirectMacAccessStore.retain(.init(username: username, password: password), macID: mac.id, ssh: true, owner: owner) }
-                    }
-                    #else
-                    if var key { key.username = username; try TerminalSecretStore.saveKey(key, id: mac.id) }
-                    else if remember { try TerminalSecretStore.save(.init(username: username, password: password), id: mac.id) }
-                    #endif
-                }
                 #if os(iOS)
                 self.connectionProgress.advance(to: .startingSession)
                 #endif
@@ -426,18 +406,28 @@ private enum TerminalPTY {
                 let exitStatus = try await TerminalPTY.run(client: client, columns: requestedColumns, rows: requestedRows, ready: { writer in
                     guard self.generation == id, DirectAppLockV1.shared.canAccess, DirectClientPlatformV1.sessionAvailable else { throw CancellationError() }
                     #if os(iOS)
-                    if let establish = self.connectionEstablished {
-                        let canRetain = establish()
-                        if !canRetain && self.saveMacRequested {
-                            self.textSendNotice = .macSaveFailed(loginRequested: remember)
-                        }
-                        if canRetain, let owner = self.accessLease {
-                            if key != nil { try DirectMacAccessStore.retainKeyAccount(username, macID: self.mac.id, keyID: self.authenticatedKeyID, owner: owner) }
-                            else if remember { try DirectMacAccessStore.retain(.init(username: username, password: password), macID: self.mac.id, ssh: true, owner: owner) }
-                        }
+                    let canRetain = self.connectionEstablished?() ?? true
+                    if !canRetain && self.saveMacRequested {
+                        self.textSendNotice = .macSaveFailed(loginRequested: remember)
+                    }
+                    if canRetain, let owner = self.accessLease {
+                        if key != nil { try DirectMacAccessStore.retainKeyAccount(username, macID: self.mac.id, keyID: self.authenticatedKeyID, owner: owner) }
+                        else if remember { try DirectMacAccessStore.retain(.init(username: username, password: password), macID: self.mac.id, ssh: true, owner: owner) }
                     }
                     self.prepareTerminal?(id)
                     guard self.generation == id, DirectAppLockV1.shared.canAccess, DirectClientPlatformV1.sessionAvailable else { throw CancellationError() }
+                    #else
+                    #if os(macOS)
+                    let fileBackedKey = keyFileID != nil && key != nil
+                    if let keyFileSelection { try MacSSHKeyFileStore.rememberAccount(username, selection: keyFileSelection) }
+                    #else
+                    let fileBackedKey = false
+                    #endif
+                    // A file-backed key stays on disk even if its association changed during login.
+                    if !fileBackedKey {
+                        if var key { key.username = username; try TerminalSecretStore.saveKey(key, id: self.mac.id) }
+                        else if remember { try TerminalSecretStore.save(.init(username: username, password: password), id: self.mac.id) }
+                    }
                     #endif
                     self.activeEndpoint = endpoint
                     self.writer = writer; self.connected = true; self.connecting = false; self.status = "Connected"; self.phase = "Shell open"; self.recovery = nil
