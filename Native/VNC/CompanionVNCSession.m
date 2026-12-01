@@ -1,6 +1,6 @@
 #import "CompanionVNCSession.h"
 #import "CompanionVNCDesktopSize.h"
-#import "CompanionVNCFramebufferBounds.h"
+#import "CompanionVNCFrameSnapshot.h"
 #import "CompanionVNCCoverage.h"
 #import "CompanionVNCKeyboard.h"
 #import "CompanionVNCCursor.h"
@@ -126,6 +126,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCInputAdmission) {
     void (^_pauseCompletion)(void);
     NSString *_username, *_password;
     uint8_t *_pixels;
+    CompanionVNCFrameSnapshot _frameSnapshot;
     NSUInteger _connections, _updates, _resizes, _inputs, _viewChanges, _presentedFrames;
     NSInteger _generation;
     int _socket;
@@ -181,6 +182,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCInputAdmission) {
     double _pendingCursorReceivedAt;
     NSUInteger _serverMessages, _bufferedReadDispatches, _readServiceEvents;
     double _serverMessageTotalMS, _serverMessageMaxMS, _cursorQueueMaxMS;
+    uint64_t _frameSnapshotCopiedBytes;
     NSUInteger _workerCPUSamples, _interactiveMessages, _pixelMessages, _cursorOnlyMessages;
     NSUInteger _unreadBytesLatest, _unreadBytesMax, _interactiveUnreadBytesMax;
     double _workerCPUTotalMS, _workerCPUMaxMS, _interactiveWallMS, _interactiveCPUMS, _interactiveMessageMaxMS;
@@ -454,7 +456,7 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
     return YES;
 }
 
-- (void)dealloc { free(_pixels); CompanionVNCCoverageFree(&_coverage); }
+- (void)dealloc { CompanionVNCFrameSnapshotReset(&_frameSnapshot); free(_pixels); CompanionVNCCoverageFree(&_coverage); }
 - (instancetype)init {
     if ((self = [super init])) {
         _lock = [NSLock new]; _events = [NSMutableArray new]; _heldKeys = [NSMutableSet new]; _desktopSwitchSamples = [NSMutableArray new];
@@ -923,6 +925,8 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
             healthy = [self requestPendingDesktopLayout:client]; if (!healthy) break;
             if (completion) dispatch_async(dispatch_get_main_queue(), completion);
             if (reviewCompletion) dispatch_async(dispatch_get_main_queue(), reviewCompletion);
+            if ((paused || inputOnly) && self->_frameSnapshot.provider)
+                CompanionVNCFrameSnapshotReset(&self->_frameSnapshot);
             if (paused) {
                 // No polling, decoding, or update requests while hidden. Stop/resume wake the owner.
                 dispatch_semaphore_wait(self->_wake, DISPATCH_TIME_FOREVER); continue;
@@ -1389,6 +1393,7 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
     if (_desktopResizeAwaiting || _desktopResizePending) { _desktopResizeOutcome = 3; _desktopResizeAwaiting = NO; _desktopResizePending = NO; [self recordDesktopSwitchLocked:NSProcessInfo.processInfo.systemUptime]; }
     [_lock unlock];
     [self registerSocket:-1];
+    CompanionVNCFrameSnapshotReset(&_frameSnapshot);
     free(_pixels); _pixels = NULL; CompanionVNCCoverageFree(&_coverage); _username = nil; _password = nil;
     _cursorImage = nil; _cursorPositionKnown = NO; _cursorPositionDirty = NO; _cursorDirty = NO;
     [_appleCursorCache removeAllObjects]; [_appleCursorOrder removeAllObjects]; _appleCursorBytes = 0;
@@ -1414,6 +1419,7 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
 }
 - (BOOL)admitInputOnlyGeometry:(rfbClient *)client {
     if (!CompanionVNCInputGeometryValid(client->width, client->height)) { protocolFailure = 9; return NO; }
+    CompanionVNCFrameSnapshotReset(&_frameSnapshot);
     free(_pixels); _pixels = NULL; client->frameBuffer = NULL; CompanionVNCCoverageFree(&_coverage);
     [_lock lock];
     [self retirePointerInteractionLocked]; [self retireNativeGesturesLocked];
@@ -1463,6 +1469,7 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
         [self retireNativeGesturesLocked]; [_events removeAllObjects]; _queuedPointerMask = 0;
     }
     [_lock unlock];
+    CompanionVNCFrameSnapshotReset(&_frameSnapshot);
     // Metadata may reset a cold input-only baseline; it must not allocate pixels or maps.
     if (self.inputOnly && !client->frameBuffer) {
         CompanionVNCCoverageFree(&_coverage); [self applyCoverageLayout:client]; return YES;
@@ -1491,6 +1498,7 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
         return;
     }
     if (_metadataCallback) { _metadataCallback = NO; return; }
+    CompanionVNCFrameMarkRect(&_frameSnapshot, x, y, width, height);
     size_t before = _coverage.received;
     if (!CompanionVNCCoverageReady(&_coverage)) CompanionVNCCoverageRect(&_coverage, x, y, width, height, false);
     [_lock lock];
@@ -1790,6 +1798,7 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
         @"interactiveMessageMaxMS": @(_interactiveMessageMaxMS), @"unreadBytesLatest": @(_unreadBytesLatest), @"unreadBytesMax": @(_unreadBytesMax),
         @"interactiveUnreadBytesMax": @(_interactiveUnreadBytesMax), @"pixelMessages": @(_pixelMessages), @"pixelMessageMaxMS": @(_pixelMessageMaxMS),
         @"cursorOnlyMessages": @(_cursorOnlyMessages), @"cursorOnlyMessageMaxMS": @(_cursorOnlyMessageMaxMS),
+        @"frameSnapshotCopiedBytes": @(_frameSnapshotCopiedBytes),
         @"frameCopyTotalMS": @(_frameCopyTotalMS), @"frameCopyMaxMS": @(_frameCopyMaxMS), @"frameMainQueueMaxMS": @(_frameMainQueueMaxMS),
         @"frameCallbackMaxMS": @(_frameCallbackMaxMS), @"localPointerInteractionActive": @(_localPointerInteractionActive)};
 }
@@ -1856,15 +1865,22 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
     _dirty = NO; _lastFrame = now;
     double copyStarted = NSProcessInfo.processInfo.systemUptime, cpuAtFreshPixels = WorkerCPUTimeMS();
     CompanionVNCSwitchReadSnapshot readAtFreshPixels = [self switchReadSnapshot];
-    NSData *copy = [NSData dataWithBytes:client->frameBuffer length:(NSUInteger)client->width * client->height * 4];
-    CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)copy);
+    size_t copiedBytes;
+    CGDataProviderRef provider = CompanionVNCFrameUpdate(&_frameSnapshot, client->frameBuffer,
+        client->width, client->height, &copiedBytes);
+    if (!provider) {
+        _dirty = YES;
+        [_lock lock]; if (generation == _generation) _framePending = NO; [_lock unlock];
+        return;
+    }
     CGColorSpaceRef colors = CGColorSpaceCreateDeviceRGB();
     CGImageRef image = CGImageCreate(client->width, client->height, 8, 32, client->width * 4, colors,
         (CGBitmapInfo)kCGBitmapByteOrder32Little | (CGBitmapInfo)kCGImageAlphaNoneSkipFirst, provider, NULL, NO, kCGRenderingIntentDefault);
     CompanionVNCImage *frame = image ? PlatformImage(image) : nil;
-    if (image) CGImageRelease(image); CGColorSpaceRelease(colors); CGDataProviderRelease(provider);
+    if (image) CGImageRelease(image); CGColorSpaceRelease(colors);
+    if (!frame) _dirty = YES;
     double queuedAt = NSProcessInfo.processInfo.systemUptime, copyMS = (queuedAt - copyStarted) * 1000;
-    [_lock lock]; _frameCopyTotalMS += copyMS; _frameCopyMaxMS = MAX(_frameCopyMaxMS, copyMS);
+    [_lock lock]; _frameSnapshotCopiedBytes += copiedBytes; _frameCopyTotalMS += copyMS; _frameCopyMaxMS = MAX(_frameCopyMaxMS, copyMS);
     [_lock unlock];
     dispatch_async(dispatch_get_main_queue(), ^{
         double deliveredAt = NSProcessInfo.processInfo.systemUptime;
