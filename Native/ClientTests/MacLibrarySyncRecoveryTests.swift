@@ -164,7 +164,63 @@ import Security
         XCTAssertEqual(versions.filter { $0.id == orphan.id }, [deletion])
         let seed = try XCTUnwrap(versions.first { $0.id == localOnly.id })
         XCTAssertEqual(seed.writer, fixture.writer)
-        XCTAssertEqual(seed.revision, 11)
+        XCTAssertEqual(seed.revision, 1)
+    }
+
+    func testMigrationSeedCannotDefeatALatePeerDeletionButAnActualEditCan() async throws {
+        let deletingDevice = try Fixture(), importingDevice = try Fixture()
+        defer { deletingDevice.clean(); importingDevice.clean() }
+        deletingDevice.start()
+        XCTAssertTrue(deletingDevice.library.save(id: UUID(), name: "Legacy Mac", address: "legacy.invalid"))
+        let mac = try XCTUnwrap(deletingDevice.library.macs.first)
+        deletingDevice.cloud.setEnabled(true)
+        try await wait { !deletingDevice.cloud.busy }
+        deletingDevice.library.remove(mac)
+        try await wait { !deletingDevice.cloud.busy }
+        let deletion = try XCTUnwrap(deletingDevice.transport.versions().first { $0.id == mac.id })
+        XCTAssertNil(deletion.mac); XCTAssertEqual(deletion.revision, 2)
+
+        importingDevice.start()
+        try importingDevice.library.applyCloud([mac])
+        let unrelated = DirectCloudVersion(id: UUID(), writer: UUID(), revision: 10, mac: nil, preferences: nil)
+        try importingDevice.transport.write(JSONEncoder().encode(unrelated), account: unrelated.account)
+        importingDevice.cloud.setEnabled(true)
+        try await wait { !importingDevice.cloud.busy }
+        let seed = try XCTUnwrap(importingDevice.transport.versions().first { $0.id == mac.id })
+        XCTAssertEqual(seed.revision, 1)
+        try deletingDevice.transport.write(JSONEncoder().encode(seed), account: seed.account)
+        deletingDevice.cloud.refresh()
+        try await wait { !deletingDevice.cloud.busy }
+        XCTAssertTrue(deletingDevice.library.macs.isEmpty)
+        try importingDevice.transport.write(JSONEncoder().encode(deletion), account: deletion.account)
+        importingDevice.start()
+        try await wait { !importingDevice.cloud.busy }
+        XCTAssertNil(importingDevice.cloud.recovery); XCTAssertTrue(importingDevice.library.macs.isEmpty)
+
+        XCTAssertTrue(importingDevice.library.save(id: mac.id, name: "Explicitly saved", address: "new.invalid"))
+        try await wait { !importingDevice.cloud.busy }
+        let edit = try XCTUnwrap(DirectCloudVersion.winners(importingDevice.transport.versions())[mac.id])
+        XCTAssertEqual(edit.revision, 11); XCTAssertEqual(edit.mac?.name, "Explicitly saved")
+    }
+
+    func testRemovingUnmarkedMacBeforeFirstFetchBeatsEitherRevisionOneSeed() async throws {
+        let low = try XCTUnwrap(UUID(uuidString: "11111111-1111-4111-8111-111111111111"))
+        let high = try XCTUnwrap(UUID(uuidString: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"))
+        for (local, peer) in [(low, high), (high, low)] {
+            let fixture = try Fixture(writer: local)
+            defer { fixture.clean() }
+            fixture.start()
+            let old = try DirectMacRecordV1.normalized(name: "Unmarked Mac", address: "legacy.invalid")
+            try fixture.library.applyCloud([old])
+            fixture.library.remove(old)
+            let seed = DirectCloudVersion(id: old.id, writer: peer, revision: 1, mac: old, preferences: .init(mac: old.id))
+            try fixture.transport.write(JSONEncoder().encode(seed), account: seed.account)
+            fixture.cloud.setEnabled(true)
+            try await wait { !fixture.cloud.busy }
+            XCTAssertNil(fixture.cloud.recovery); XCTAssertTrue(fixture.library.macs.isEmpty)
+            let deletion = try XCTUnwrap(DirectCloudVersion.winners(fixture.transport.versions())[old.id])
+            XCTAssertEqual(deletion.writer, local); XCTAssertEqual(deletion.revision, 2); XCTAssertNil(deletion.mac)
+        }
     }
 
     func testOfflineEditRetainsItsClockWhenFirstSeeingANewerPeer() async throws {

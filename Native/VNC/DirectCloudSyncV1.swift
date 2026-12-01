@@ -289,14 +289,16 @@ enum DirectCloudSyncIssue: Equatable { case storage, capacity }
             library.reload()
             guard library.readable else { throw DirectCloudError.storage }
             var next = try knownVersions()
+            let knownIDs = Set(next.map(\.id))
             for id in ids.sorted(by: { $0.uuidString < $1.uuidString }) {
                 let mac = library.macs.first { $0.id == id }
-                guard mac != nil || next.contains(where: { $0.id == id }) else { continue }
+                guard mac != nil || knownIDs.contains(id) else { continue }
                 let value = DirectCloudVersion(id: id, writer: writer, revision: (next.map(\.revision).max() ?? 0) + 1,
                     mac: mac, preferences: mac.map { DirectCloudPreferences(mac: $0.id) })
                 next = try DirectCloudVersion.merge(next.filter { $0.account != value.account }, [value])
             }
             try persist(next)
+            try library.finishRestoreRemovals(ids.intersection(knownIDs))
             try DirectLocalBackupStore.finishReconciliation(in: localBackupDirectory)
             return true
         } catch {
@@ -399,7 +401,9 @@ enum DirectCloudSyncIssue: Equatable { case storage, capacity }
                 let settings = mac.map { DirectCloudPreferences(mac: $0.id) }
                 // A crash after journal commit but before acknowledgment replays the same intent.
                 if let winner = winners[id], winner.mac == mac, winner.preferences == settings { continue }
-                let value = DirectCloudVersion(id: id, writer: writer, revision: (next.map(\.revision).max() ?? 0) + 1,
+                // An explicit removal also follows an unseen revision-one migration seed.
+                let revision = max((next.map(\.revision).max() ?? 0) + 1, mac == nil ? 2 : 1)
+                let value = DirectCloudVersion(id: id, writer: writer, revision: revision,
                     mac: mac, preferences: settings)
                 next = try DirectCloudVersion.merge(next.filter { $0.account != value.account }, [value])
             }
@@ -440,21 +444,33 @@ enum DirectCloudSyncIssue: Equatable { case storage, capacity }
                 // Old releases could import a Mac without journaling its writer.
                 // Seed an unmarked local row only after a valid fetch also has no history for it.
                 let missing = library.macs.filter { remoteWinners[$0.id] == nil }
-                let next = remoteWinners.values.compactMap(\.mac) + missing
-                guard next.count <= 64 else { throw DirectCloudError.invalid }
-                var revision = observed.map(\.revision).max() ?? 0
                 let seeds = missing.map { mac in
-                    revision += 1
-                    return DirectCloudVersion(id: mac.id, writer: writer, revision: revision, mac: mac, preferences: .init(mac: mac.id))
+                    // Migration is an initial value for this Mac, not a new user edit.
+                    DirectCloudVersion(id: mac.id, writer: writer, revision: 1, mac: mac, preferences: .init(mac: mac.id))
                 }
-                let merged = try DirectCloudVersion.merge(observed, seeds)
+                // A partial Keychain read cannot settle a restore removal with unknown ancestry.
+                // Resolve it once this Mac is observed, before applying the merged library.
+                let resolved = library.pendingRestoreRemovals.intersection(remoteWinners.keys)
+                var revision = observed.map(\.revision).max() ?? 0
+                var removals: [DirectCloudVersion] = []
+                let previousWinners = resolved.isEmpty ? [:] : DirectCloudVersion.winners(versions)
+                for id in resolved.sorted(by: { $0.uuidString < $1.uuidString }) where remoteWinners[id]?.mac != nil {
+                    // If the prior journal commit succeeded but the library acknowledgment failed,
+                    // keep normal ordering for genuine edits made after that tombstone.
+                    if let previous = previousWinners[id], previous.mac == nil { continue }
+                    revision += 1
+                    removals.append(DirectCloudVersion(id: id, writer: writer, revision: revision, mac: nil, preferences: nil))
+                }
+                let merged = try DirectCloudVersion.merge(observed, seeds + removals)
                 let winners = DirectCloudVersion.winners(merged)
+                let next = winners.values.compactMap(\.mac)
+                guard next.count <= 64 else { throw DirectCloudError.invalid }
                 // Keep fetched ancestry independently of speculative migration seeds.
                 if merged != versions { try persist(merged, observed: observed != versions ? observed : nil) }
                 applying = true
                 do {
                     defer { applying = false }
-                    try library.applyCloud(next.sorted { $0.id.uuidString < $1.id.uuidString })
+                    try library.applyCloud(next.sorted { $0.id.uuidString < $1.id.uuidString }, resolvingRestoreRemovals: resolved)
                     for value in winners.values {
                         if let preferences = value.preferences, preferences != DirectCloudPreferences(mac: value.id) {
                             applyPreferences(preferences, value.id)
@@ -477,6 +493,7 @@ enum DirectCloudSyncIssue: Equatable { case storage, capacity }
         guard !busy, !removingCloudCopies, DirectAppLockV1.shared.canAccess else { return }
         let prior = refreshTask
         setEnabled(false)
+        let restoreRemovals = library?.pendingRestoreRemovals ?? []
         removingCloudCopies = true; busy = true; let transport = self.transport
         Task {
             defer { removingCloudCopies = false; busy = false }
@@ -515,7 +532,17 @@ enum DirectCloudSyncIssue: Equatable { case storage, capacity }
             #endif
             // Keep the Mac clocks/tombstones if that service could not be
             // removed. Losing them would let a later refresh revive old records.
-            if removedMacs { do { try persist([]) } catch { failed = true } }
+            if removedMacs {
+                do {
+                    try persist([])
+                    if !restoreRemovals.isEmpty, let library {
+                        // Another owner may have changed the file while cloud deletion was in flight.
+                        library.reload()
+                        guard library.readable else { throw DirectCloudError.storage }
+                        try library.finishRestoreRemovals(restoreRemovals)
+                    }
+                } catch { failed = true }
+            }
             if failed { recovery = .make(.cloudRemoval) }
             else {
                 recovery = nil; status = "Deletion requested. Sync is off; your local Macs are kept. Other devices may take a moment to update."

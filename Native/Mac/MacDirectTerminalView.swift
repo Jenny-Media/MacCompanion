@@ -167,7 +167,7 @@ struct MacDirectTerminalView: View {
         .onReceive(NotificationCenter.default.publisher(for: VNCSessionPreferences.actionsChanged)) { _ in loadControls() }
         .onChange(of: session.connected) { _, connected in
             if connected {
-                draft.authenticationSucceeded(loginAttempt, retention: draft.method == .password && remember ? .saved : .notRequested)
+                draft.authenticationSucceeded(loginAttempt, retention: session.savedPasswordForConnection ? .saved : .notRequested)
                 loginAttempt = nil; keyPassphrase = ""
             } else {
                 draft.passwordSessionEnded()

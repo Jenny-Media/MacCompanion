@@ -169,8 +169,10 @@ enum DesktopCredentialStoreV1 {
         var macs: [DirectMacRecordV1]
         // Written atomically with edits and removals. Older files have no pending changes.
         var pendingCloudChanges: Set<UUID>?
+        var pendingRestoreRemovals: Set<UUID>?
     }
     private(set) var pendingCloudChanges: Set<UUID> = []
+    private(set) var pendingRestoreRemovals: Set<UUID> = []
     private(set) var macs: [DirectMacRecordV1] = []
     private(set) var readable = true
     private(set) var loading = false
@@ -212,6 +214,9 @@ enum DesktopCredentialStoreV1 {
         var file = try JSONDecoder().decode(Snapshot.self, from: data)
         guard (1...5).contains(file.version), file.macs.count <= 64,
               Set(file.macs.map(\.id)).count == file.macs.count else { throw DirectMacRecordV1.LibraryFailure.invalid }
+        if let removed = file.pendingRestoreRemovals {
+            guard removed.count <= 8192, removed.isDisjoint(with: file.macs.map(\.id)) else { throw DirectMacRecordV1.LibraryFailure.invalid }
+        }
         for mac in file.macs { _ = try mac.validated() }
         if file.version < 5 { file.macs.sort(by: Self.alphabetical) }
         return file
@@ -219,6 +224,7 @@ enum DesktopCredentialStoreV1 {
     private func publishRead(_ file: Snapshot?) {
         macs = file?.macs ?? []
         pendingCloudChanges = file?.pendingCloudChanges ?? []
+        pendingRestoreRemovals = file?.pendingRestoreRemovals ?? []
         readable = true; recovery = nil; loading = false
     }
     private func readFailed() {
@@ -359,16 +365,20 @@ enum DesktopCredentialStoreV1 {
         // The backup transaction already stages every current and restored ID
         // for reconciliation. Keep any older, unrelated pending removals.
         let covered = Set(macs.map(\.id)).union(next.map(\.id))
-        try write(next, pending: pendingCloudChanges.subtracting(covered))
+        // A legacy import may have no journal entry. Keep its removal with the
+        // replacement file so interrupted transactions roll both back together.
+        try write(next, pending: pendingCloudChanges.subtracting(covered),
+                  restoreRemovals: pendingRestoreRemovals.union(macs.map(\.id)))
     }
     #endif
-    func applyCloud(_ next: [DirectMacRecordV1]) throws {
+    func applyCloud(_ next: [DirectMacRecordV1], resolvingRestoreRemovals resolved: Set<UUID> = []) throws {
         guard readable, next.count <= 64, Set(next.map(\.id)).count == next.count else { throw DirectCloudError.invalid }
         try next.forEach { _ = try $0.validated() }
         let records = Dictionary(uniqueKeysWithValues: next.map { ($0.id, $0) })
         let existingIDs = Set(macs.map(\.id))
         let ordered = macs.compactMap { records[$0.id] } + next.filter { !existingIDs.contains($0.id) }.sorted(by: Self.alphabetical)
-        if ordered != macs { try write(ordered) }
+        let remaining = pendingRestoreRemovals.subtracting(resolved)
+        if ordered != macs || remaining != pendingRestoreRemovals { try write(ordered, restoreRemovals: remaining) }
     }
     nonisolated private static func alphabetical(_ lhs: DirectMacRecordV1, _ rhs: DirectMacRecordV1) -> Bool {
         let comparison = lhs.name.localizedStandardCompare(rhs.name)
@@ -386,12 +396,21 @@ enum DesktopCredentialStoreV1 {
     func finishCloudChanges() throws {
         if !pendingCloudChanges.isEmpty { try write(macs, pending: []) }
     }
-    private func write(_ next: [DirectMacRecordV1], pending: Set<UUID>? = nil) throws {
+    func finishRestoreRemovals(_ ids: Set<UUID>) throws {
+        let remaining = pendingRestoreRemovals.subtracting(ids)
+        if remaining != pendingRestoreRemovals { try write(macs, restoreRemovals: remaining) }
+    }
+    private func write(_ next: [DirectMacRecordV1], pending: Set<UUID>? = nil, restoreRemovals: Set<UUID>? = nil) throws {
         let changes = pending ?? pendingCloudChanges
+        // Restoring previous data or explicitly saving this ID again supersedes its removal.
+        let removals = (restoreRemovals ?? pendingRestoreRemovals).subtracting(next.map(\.id))
+        guard removals.count <= 8192 else { throw DirectMacRecordV1.LibraryFailure.invalid }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try DirectClientPlatformV1.write(JSONEncoder().encode(Snapshot(macs: next, pendingCloudChanges: changes.isEmpty ? nil : changes)), to: url)
+        let snapshot = Snapshot(macs: next, pendingCloudChanges: changes.isEmpty ? nil : changes,
+                                pendingRestoreRemovals: removals.isEmpty ? nil : removals)
+        try DirectClientPlatformV1.write(JSONEncoder().encode(snapshot), to: url)
         let removedIDs = Set(macs.map(\.id)).subtracting(next.map(\.id))
-        pendingCloudChanges = changes; macs = next; failure = nil
+        pendingCloudChanges = changes; pendingRestoreRemovals = removals; macs = next; failure = nil
         if !removedIDs.isEmpty {
             NotificationCenter.default.post(name: Self.removed, object: Removal(libraryURL: url.standardizedFileURL, ids: removedIDs))
         }

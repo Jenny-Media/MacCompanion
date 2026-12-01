@@ -13,7 +13,7 @@ import NIOConcurrencyHelpers
 /// automatically: each test controls the PTY and shell decisions separately.
 private final class TerminalPTYPeer: ChannelInboundHandler, Sendable {
     typealias InboundIn = SSHChannelData
-    enum Request { case environment, pty, shell }
+    enum Request: String, Decodable { case environment, pty, shell }
     let requests = NIOLockedValueBox<[Request]>([])
     let child = NIOLockedValueBox<Channel?>(nil)
 
@@ -24,7 +24,9 @@ private final class TerminalPTYPeer: ChannelInboundHandler, Sendable {
         case let event as SSHChannelRequestEvent.PseudoTerminalRequest:
             XCTAssertTrue(event.wantReply)
             requests.withLockedValue { $0.append(.pty) }
-        case is SSHChannelRequestEvent.ShellRequest: requests.withLockedValue { $0.append(.shell) }
+        case let event as SSHChannelRequestEvent.ShellRequest:
+            XCTAssertTrue(event.wantReply)
+            requests.withLockedValue { $0.append(.shell) }
         default: context.fireUserInboundEventTriggered(event)
         }
     }
@@ -43,7 +45,8 @@ private func waitForPTY(_ condition: () async throws -> Bool) async throws {
     }
 }
 
-private func withPTYPeer(_ body: (SSHClient, TerminalPTYPeer) async throws -> Void) async throws {
+private func withPTYPeer(watchdogTimeout: TimeAmount = .seconds(8),
+                         _ body: (SSHClient, TerminalPTYPeer) async throws -> Void) async throws {
     let peer = TerminalPTYPeer(), probe = FilesDirectoryTestProbe()
     let server = try await filesDirectoryTestServer(probe: probe, initializeChild: { $0.pipeline.addHandler(peer) })
     do {
@@ -52,7 +55,7 @@ private func withPTYPeer(_ body: (SSHClient, TerminalPTYPeer) async throws -> Vo
             authenticationMethod: { .passwordBased(username: "synthetic", password: "synthetic-only") },
             hostKeyValidator: .acceptAnything()))
         let transport = client.session.channel
-        let watchdog = transport.eventLoop.scheduleTask(in: .seconds(8)) { transport.close(promise: nil) }
+        let watchdog = transport.eventLoop.scheduleTask(in: watchdogTimeout) { transport.close(promise: nil) }
         defer { watchdog.cancel() }
         do { try await body(client, peer) }
         catch { try? await client.close(); throw error }
@@ -72,6 +75,55 @@ private func terminalRequest() -> SSHChannelRequestEvent.PseudoTerminalRequest {
 }
 
 final class TerminalPTYTests: XCTestCase {
+    func testIndexedInteractiveSetupCases() async throws {
+        struct Profile: Decodable {
+            struct Setup: Decodable {
+                struct Case: Decodable {
+                    enum Reply: String, Decodable { case accept, refuse, silence, cancel }
+                    enum Outcome: String, Decodable { case ready, refused, timedOut, cancelled }
+                    let replies: [Reply]
+                    let outcome: Outcome
+                }
+                let deadlineSeconds: Int64
+                let requestOrder: [TerminalPTYPeer.Request]
+                let cases: [Case]
+            }
+            let terminalSetup: Setup
+        }
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "direct-screen-sharing-v1", withExtension: "json"))
+        let setup = try JSONDecoder().decode(Profile.self, from: Data(contentsOf: url)).terminalSetup
+        for scenario in setup.cases {
+            try await withPTYPeer(watchdogTimeout: .seconds(setup.deadlineSeconds + 5)) { client, peer in
+                let ready = NIOLockedValueBox(false)
+                let task = Task { try await client.withPTY(terminalRequest()) { _, _ in ready.withLockedValue { $0 = true } } }
+                defer { task.cancel() }
+                for (index, reply) in scenario.replies.enumerated() {
+                    try await waitForPTY { peer.requests.withLockedValue { $0.count > index } }
+                    XCTAssertEqual(peer.requests.withLockedValue { $0 }, Array(setup.requestOrder.prefix(index + 1)))
+                    XCTAssertFalse(ready.withLockedValue { $0 })
+                    switch reply {
+                    case .accept: try await peer.reply()
+                    case .refuse: try await peer.reply(accept: false)
+                    case .silence: break
+                    case .cancel: task.cancel()
+                    }
+                }
+                let outcome: Profile.Setup.Case.Outcome
+                do {
+                    _ = try await task.value
+                    outcome = .ready
+                } catch CitadelError.channelFailure { outcome = .refused }
+                catch ChannelError.connectTimeout(let timeout) {
+                    XCTAssertEqual(timeout, .seconds(setup.deadlineSeconds))
+                    outcome = .timedOut
+                } catch is CancellationError { outcome = .cancelled }
+                XCTAssertEqual(outcome, scenario.outcome)
+                XCTAssertEqual(ready.withLockedValue { $0 }, scenario.outcome == .ready)
+                try await waitForPTY { peer.child.withLockedValue { $0?.isActive == false } }
+            }
+        }
+    }
+
     func testReadinessRequiresEnvironmentPTYAndShellReplies() async throws {
         try await withPTYPeer { client, peer in
             let ready = NIOLockedValueBox(false)

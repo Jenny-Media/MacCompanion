@@ -193,6 +193,9 @@ private enum TerminalPTY {
     #if os(iOS)
     let connectionProgress = DirectConnectionProgressState()
     #endif
+    #if os(macOS)
+    private(set) var savedPasswordForConnection = false
+    #endif
     var connecting = false
     var connected = false
     private(set) var attemptingAddress: String? {
@@ -341,13 +344,19 @@ private enum TerminalPTY {
         } else { authentication = { .passwordBased(username: username, password: password) } }
         #if os(macOS)
         let keyFileSelection: MacSSHKeyFileStore.LoginSelection?
+        let namedKeySelection: TerminalNamedKey?
+        let passwordSave: TerminalSecretStore.PendingPasswordSave?
         do {
-            if installation == nil, let keyFileID, let key {
-                keyFileSelection = try MacSSHKeyFileStore.loginSelection(fileID: keyFileID, macID: mac.id, fingerprint: key.fingerprint)
-            } else { keyFileSelection = nil }
-        } catch { present(.savedDataUnavailable, message: "The selected SSH key couldn’t be read. Existing keys are kept."); return }
+            keyFileSelection = try keyFileID.flatMap { fileID in
+                guard installation == nil, let key else { return nil }
+                return try MacSSHKeyFileStore.loginSelection(fileID: fileID, macID: mac.id, fingerprint: key.fingerprint)
+            }
+            let selected = installation == nil && keyFileID == nil && key != nil ? try TerminalKeyLibraryStore.selected(mac.id) : nil
+            namedKeySelection = selected?.key.seed == key?.seed ? selected : nil
+            passwordSave = installation == nil && key == nil && remember ? try TerminalSecretStore.pendingPasswordSave(mac.id) : nil
+        } catch { present(.savedDataUnavailable); return }
         #endif
-        #if os(iOS)
+        #if os(iOS) || os(macOS)
         do {
             if installation == nil && key == nil && !remember { try TerminalSecretStore.forgetLogin(mac.id) }
         } catch { present(.savedDataUnavailable, message: "Disconnect this Mac before changing its saved login."); return }
@@ -371,7 +380,7 @@ private enum TerminalPTY {
         let addresses = mac.addresses, port = mac.sshPort
         work = Task {
             do {
-                #if !os(iOS)
+                #if os(visionOS)
                 if installation == nil && key == nil && !remember { try TerminalSecretStore.forgetLogin(mac.id) }
                 #endif
                 let (client, endpoint) = try await dial(addresses: addresses, port: port, authentication: authentication, owner: owner, id: id)
@@ -431,24 +440,23 @@ private enum TerminalPTY {
                     }
                     self.prepareTerminal?(id)
                     guard self.generation == id, DirectAppLockV1.shared.canAccess, DirectClientPlatformV1.sessionAvailable else { throw CancellationError() }
-                    #else
-                    #if os(macOS)
-                    let fileBackedKey = keyFileID != nil && key != nil
-                    if let keyFileSelection { try MacSSHKeyFileStore.rememberAccount(username, selection: keyFileSelection) }
-                    #else
-                    let fileBackedKey = false
-                    #endif
-                    // A file-backed key stays on disk even if its association changed during login.
-                    if !fileBackedKey {
-                        if var key { key.username = username; try TerminalSecretStore.saveKey(key, id: self.mac.id) }
-                        else if remember { try TerminalSecretStore.save(.init(username: username, password: password), id: self.mac.id) }
+                    #elseif os(macOS)
+                    if let keyFileSelection {
+                        try MacSSHKeyFileStore.rememberAccount(username, selection: keyFileSelection)
+                    } else if let namedKeySelection {
+                        try TerminalKeyLibraryStore.rememberAccount(username, macID: self.mac.id, selection: namedKeySelection)
+                    } else if let passwordSave {
+                        self.savedPasswordForConnection = try passwordSave.save(.init(username: username, password: password))
                     }
+                    #else
+                    if var key { key.username = username; try TerminalSecretStore.saveKey(key, id: self.mac.id) }
+                    else if remember { try TerminalSecretStore.save(.init(username: username, password: password), id: self.mac.id) }
                     #endif
                     self.activeEndpoint = endpoint
                     self.writer = writer; self.connected = true; self.connecting = false; self.status = "Connected"; self.phase = "Shell open"; self.recovery = nil
-                    #if os(iOS)
-                    // Surface preparation can resize after the PTY request.
-                    // Queue that latest grid ahead of newly admitted typing.
+                    #if os(iOS) || os(macOS)
+                    // The surface may have resized while the shell was opening.
+                    // Queue its latest grid ahead of newly admitted typing.
                     if self.columns != requestedColumns || self.rows != requestedRows {
                         self.resize(columns: self.columns, rows: self.rows)
                     }
@@ -826,6 +834,9 @@ private enum TerminalPTY {
         socketOwner?.cancel(); socketOwner = nil
         let client = self.client, channel = self.channel; self.client = nil; self.channel = nil; writer = nil
         attemptingAddress = nil
+        #if os(macOS)
+        savedPasswordForConnection = false
+        #endif
         activeEndpoint = nil; connected = false; connecting = false; completedNormally = false; queuedBytes = 0
         #if os(iOS)
         let lease = accessLease; accessLease = nil
