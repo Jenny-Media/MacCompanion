@@ -4,6 +4,7 @@
 #import <netinet/tcp.h>
 #import <fcntl.h>
 #import <poll.h>
+#import <math.h>
 #import <unistd.h>
 #import <errno.h>
 
@@ -32,8 +33,12 @@ static int ConnectAddress(NSString *host, NSInteger port, double phaseBudget, do
     [resultLock lock]; NSArray *candidates = addresses; [resultLock unlock];
     deadline = MIN(totalDeadline, NSProcessInfo.processInfo.systemUptime + phaseBudget);
     if (!candidates.count) *failure = 10; else *failure = 11;
-    for (NSData *data in candidates) {
-        if (cancelled() || NSProcessInfo.processInfo.systemUptime >= deadline) return -1;
+    for (NSUInteger i = 0; i < candidates.count; i++) {
+        double now = NSProcessInfo.processInfo.systemUptime;
+        if (cancelled() || now >= deadline) return -1;
+        // A timeout on one interface must leave time for its DNS siblings.
+        double attemptDeadline = now + (deadline - now) / (candidates.count - i);
+        NSData *data = candidates[i];
         const struct sockaddr *address = data.bytes;
         int fd = socket(address->sa_family, SOCK_STREAM, IPPROTO_TCP);
         if (fd < 0) continue;
@@ -43,9 +48,11 @@ static int ConnectAddress(NSString *host, NSInteger port, double phaseBudget, do
         if (!registerSocket(fd)) { close(fd); return -1; }
         BOOL connected = connect(fd, address, (socklen_t)data.length) == 0;
         if (!connected && errno == EINPROGRESS) {
-            while (!cancelled() && NSProcessInfo.processInfo.systemUptime < deadline) {
+            while (!cancelled()) {
+                double remaining = attemptDeadline - NSProcessInfo.processInfo.systemUptime;
+                if (remaining <= 0) break;
                 struct pollfd p = {.fd = fd, .events = POLLOUT};
-                int ready = poll(&p, 1, 100);
+                int ready = poll(&p, 1, (int)ceil(MIN(remaining * 1000, 100.0)));
                 if (ready < 0 && errno == EINTR) continue;
                 if (ready != 0) {
                     int error = 0; socklen_t size = sizeof(error);

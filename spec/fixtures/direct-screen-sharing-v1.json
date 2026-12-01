@@ -3845,5 +3845,56 @@
         "orphan"
       ]
     }
+  ],
+  "resolvedAddressFallbackCases": [
+    {
+      "responses": [
+        "timeout",
+        "connected"
+      ],
+      "attempts": 2,
+      "connected": true
+    },
+    {
+      "responses": [
+        "refused",
+        "connected"
+      ],
+      "attempts": 2,
+      "connected": true
+    },
+    {
+      "responses": [
+        "connected",
+        "timeout"
+      ],
+      "attempts": 1,
+      "connected": true
+    },
+    {
+      "responses": [
+        "timeout",
+        "timeout",
+        "connected"
+      ],
+      "attempts": 3,
+      "connected": true
+    },
+    {
+      "responses": [
+        "timeout",
+        "timeout"
+      ],
+      "attempts": 2,
+      "connected": false
+    },
+    {
+      "responses": [
+        "cancel",
+        "connected"
+      ],
+      "attempts": 1,
+      "connected": false
+    }
   ]
 }

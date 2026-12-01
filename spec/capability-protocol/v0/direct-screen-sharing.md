@@ -26,7 +26,10 @@ unicast (requiring an interface scope for link-local). IPv4-mapped IPv6 follows
 the IPv4 rules. Reject unspecified, multicast, limited broadcast and public addresses.
 For one address, resolver wait and TCP connection each have at most eight seconds.
 For multiple addresses each phase has at most two seconds, with a sixteen-second
-total connection budget. Try configured addresses in order only until TCP succeeds.
+total connection budget. Within one hostname's TCP phase, try validated numeric
+addresses in resolver order. Divide the remaining time among the remaining addresses
+so a silent first answer leaves time for the next. Try configured addresses in
+order only until TCP succeeds.
 Authentication/protocol failures do not advance to another address or retry credentials.
 Only explicitly saved addresses are eligible; no inferred alternate hosts are added.
 All waits are cancellable. Stop/background cancels a pending handshake; a new connection
