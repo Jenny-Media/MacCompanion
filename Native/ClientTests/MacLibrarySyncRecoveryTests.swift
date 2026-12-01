@@ -1,0 +1,258 @@
+#if os(iOS) || os(macOS)
+import Foundation
+import XCTest
+#if os(iOS)
+import Security
+@testable import Mac_Companion
+#else
+@testable import MacCompanion
+#endif
+
+@MainActor final class MacLibrarySyncRecoveryTests: XCTestCase {
+    private func wait(for condition: () -> Bool) async throws {
+        for _ in 0..<500 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("Timed out waiting for the sync coordinator")
+        throw POSIXError(.ETIMEDOUT)
+    }
+
+    func testImportedMacStaysDeletedAcrossColdStartAndJournalRecovery() async throws {
+        let low = try XCTUnwrap(UUID(uuidString: "11111111-1111-4111-8111-111111111111"))
+        let high = try XCTUnwrap(UUID(uuidString: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"))
+        for (local, peer) in [(low, high), (high, low)] {
+            for journalUnavailable in [false, true] {
+                let fixture = try Fixture(writer: local)
+                defer { fixture.clean() }
+                let mac = try DirectMacRecordV1.normalized(name: "Imported", address: "peer.invalid")
+                var remote = DirectCloudVersion(id: mac.id, writer: peer, revision: 1, mac: mac, preferences: .init(mac: mac.id))
+                try fixture.transport.write(JSONEncoder().encode(remote), account: remote.account)
+                fixture.start()
+                fixture.cloud.setEnabled(true)
+                try await wait { !fixture.cloud.busy }
+                XCTAssertEqual(fixture.library.macs, [mac])
+                remote.revision = 2; remote.mac = nil; remote.preferences = nil
+                try fixture.transport.write(JSONEncoder().encode(remote), account: remote.account)
+                if journalUnavailable { try fixture.blockJournal() }
+                fixture.start()
+                if journalUnavailable {
+                    XCTAssertNotNil(fixture.cloud.recovery)
+                    XCTAssertEqual(fixture.library.macs, [mac])
+                    try fixture.unblockJournal()
+                    fixture.cloud.retry()
+                }
+                try await wait { !fixture.cloud.busy }
+                XCTAssertNil(fixture.cloud.recovery)
+                XCTAssertTrue(fixture.library.macs.isEmpty)
+                XCTAssertEqual(try fixture.transport.versions(), [remote])
+            }
+        }
+    }
+
+    func testCommittedEditsRemovalsAndPreferencesSurviveJournalFailure() async throws {
+        enum Edit: CaseIterable { case rename, remove, preferences }
+        for edit in Edit.allCases {
+            for restart in [false, true] {
+                let fixture = try Fixture()
+                defer { fixture.clean() }
+                fixture.start()
+                let id = UUID()
+                defer { VNCSessionPreferences.clear(id) }
+                XCTAssertTrue(fixture.library.save(id: id, name: "Original", address: "old.invalid"))
+                fixture.cloud.setEnabled(true)
+                try await wait { !fixture.cloud.busy }
+                try fixture.blockJournal()
+                switch edit {
+                case .rename:
+                    XCTAssertTrue(fixture.library.save(id: id, name: "Edited", address: "new.invalid"))
+                case .remove:
+                    fixture.library.remove(try XCTUnwrap(fixture.library.macs.first))
+                case .preferences:
+                    VNCSessionPreferences.setSpeed(2.75, mac: id)
+                }
+                XCTAssertNotNil(fixture.cloud.recovery)
+                let records = fixture.library.macs
+                fixture.cloud.refresh()
+                try await wait { !fixture.cloud.busy }
+                XCTAssertEqual(fixture.library.macs, records)
+                if restart { fixture.start(); XCTAssertNotNil(fixture.cloud.recovery) }
+                try fixture.unblockJournal()
+                fixture.cloud.retry()
+                try await wait { !fixture.cloud.busy }
+                XCTAssertNil(fixture.cloud.recovery)
+                let winner = try XCTUnwrap(DirectCloudVersion.winners(fixture.transport.versions())[id])
+                XCTAssertEqual(winner.revision, 2)
+                XCTAssertEqual(fixture.library.macs, records)
+                XCTAssertEqual(winner.mac, records.first)
+                switch edit {
+                case .rename:
+                    XCTAssertEqual(winner.mac?.name, "Edited")
+                    XCTAssertEqual(winner.mac?.addresses, ["new.invalid"])
+                case .remove:
+                    XCTAssertNil(winner.mac)
+                case .preferences:
+                    XCTAssertEqual(winner.preferences?.speed, 2.75)
+                    XCTAssertEqual(VNCSessionPreferences.speed(id), 2.75)
+                }
+            }
+        }
+    }
+
+    func testReadAlreadyInFlightCannotRevertEditWithUnwritableJournal() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        fixture.start()
+        let id = UUID()
+        XCTAssertTrue(fixture.library.save(id: id, name: "Original", address: "old.invalid"))
+        fixture.cloud.setEnabled(true)
+        try await wait { !fixture.cloud.busy }
+        fixture.transport.blockNext(.read)
+        fixture.cloud.refresh()
+        try await wait { fixture.transport.blocked }
+        try fixture.blockJournal()
+        XCTAssertTrue(fixture.library.save(id: id, name: "New", address: "new.invalid"))
+        fixture.transport.release()
+        try await wait { !fixture.cloud.busy }
+        XCTAssertNotNil(fixture.cloud.recovery)
+        XCTAssertEqual(fixture.library.macs.first?.name, "New")
+        try fixture.unblockJournal()
+        fixture.cloud.retry()
+        try await wait { !fixture.cloud.busy }
+        XCTAssertEqual(try fixture.transport.versions().first?.mac?.name, "New")
+    }
+
+    func testDeletionWaitsForWriteAdmittedBeforeDisabling() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        #if os(iOS)
+        // Deletion also resets the two device-local control journals for this synthetic writer.
+        defer {
+            for kind in ["keyboard-cloud-journal-v1", "saved-controls-cloud-journal-v1"] {
+                SecItemDelete([kSecClass as String: kSecClassGenericPassword,
+                    kSecAttrService as String: "media.jenny.maccompanion.ssh-\(kind).v1",
+                    kSecAttrAccount as String: fixture.writer.uuidString.lowercased(),
+                    kSecAttrSynchronizable as String: false] as CFDictionary)
+            }
+        }
+        #endif
+        fixture.start()
+        XCTAssertTrue(fixture.library.save(id: UUID(), name: "Saved", address: "saved.invalid"))
+        fixture.transport.blockNext(.write)
+        fixture.cloud.setEnabled(true)
+        try await wait { fixture.transport.blocked }
+        fixture.cloud.setEnabled(false)
+        fixture.cloud.removeCloudCopies()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(fixture.cloud.busy)
+        XCTAssertEqual(fixture.transport.removals, 0)
+        fixture.transport.release()
+        try await wait { !fixture.cloud.busy }
+        XCTAssertNil(fixture.cloud.recovery)
+        XCTAssertTrue(try fixture.transport.versions().isEmpty)
+        XCTAssertEqual(fixture.library.macs.count, 1)
+    }
+
+    func testUnchangedRefreshSkipsWritesAndPreferencesButRepublishesMissingVersion() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        var applications = 0
+        fixture.start { preferences, id in applications += 1; preferences.apply(mac: id) }
+        let id = UUID()
+        defer { VNCSessionPreferences.clear(id) }
+        XCTAssertTrue(fixture.library.save(id: id, name: "Saved", address: "saved.invalid"))
+        fixture.cloud.setEnabled(true)
+        try await wait { !fixture.cloud.busy }
+        let writes = fixture.transport.writes
+        for _ in 0..<2 { fixture.cloud.refresh(); try await wait { !fixture.cloud.busy } }
+        XCTAssertEqual(fixture.transport.writes, writes)
+        XCTAssertEqual(applications, 0)
+        try fixture.transport.removeAll()
+        fixture.cloud.refresh()
+        try await wait { !fixture.cloud.busy }
+        XCTAssertEqual(fixture.transport.writes, writes + 1)
+        var changed = try XCTUnwrap(fixture.transport.versions().first)
+        changed.writer = UUID(); changed.revision += 1; changed.preferences?.speed = 2.5
+        try fixture.transport.write(JSONEncoder().encode(changed), account: changed.account)
+        fixture.cloud.refresh()
+        try await wait { !fixture.cloud.busy }
+        XCTAssertEqual(VNCSessionPreferences.speed(id), 2.5)
+        fixture.cloud.refresh()
+        try await wait { !fixture.cloud.busy }
+        XCTAssertEqual(applications, 1)
+    }
+}
+
+@MainActor private final class Fixture {
+    let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    let suite = UUID().uuidString
+    let defaults: UserDefaults
+    let writer: UUID
+    let transport = SyncTransport()
+    var cloud: DirectCloudSyncV1!
+    var library: DirectMacLibraryV1!
+    var journal: URL { directory.appending(path: "journal.json") }
+    var originalJournal: URL { directory.appending(path: "saved-journal.json") }
+
+    init(writer: UUID = UUID()) throws {
+        self.writer = writer
+        defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    }
+    func start(apply: @escaping @MainActor (DirectCloudPreferences, UUID) -> Void = { $0.apply(mac: $1) }) {
+        cloud = DirectCloudSyncV1(defaults: defaults, url: journal, transport: transport, writerID: writer,
+            keyboardTransport: SyncTransport(), savedControlsTransport: SyncTransport(),
+            localBackupDirectory: directory.appending(path: "backup"), applyPreferences: apply)
+        library = DirectMacLibraryV1(url: directory.appending(path: "library.json"), removeLogin: { _ in })
+        cloud.attach(library)
+    }
+    func blockJournal() throws {
+        try FileManager.default.moveItem(at: journal, to: originalJournal)
+        try FileManager.default.createDirectory(at: journal, withIntermediateDirectories: false)
+    }
+    func unblockJournal() throws {
+        try FileManager.default.removeItem(at: journal)
+        try FileManager.default.moveItem(at: originalJournal, to: journal)
+    }
+    func clean() {
+        transport.release()
+        defaults.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: directory)
+    }
+}
+
+private final class SyncTransport: DirectCloudTransport, @unchecked Sendable {
+    enum Operation { case read, write }
+    private let condition = NSCondition()
+    private var pending: Operation?
+    private var waiting = false
+    private var storage: [String: Data] = [:]
+    private var writeCount = 0
+    private var removalCount = 0
+    var blocked: Bool { condition.withLock { waiting } }
+    var writes: Int { condition.withLock { writeCount } }
+    var removals: Int { condition.withLock { removalCount } }
+    func blockNext(_ operation: Operation) { condition.withLock { pending = operation } }
+    func release() { condition.withLock { pending = nil; condition.broadcast() } }
+    private func waitIfBlocked(_ operation: Operation) throws {
+        let deadline = Date.now.addingTimeInterval(5)
+        while pending == operation {
+            waiting = true
+            if !condition.wait(until: deadline) { throw DirectCloudError.storage }
+        }
+        waiting = false
+    }
+    func read() throws -> [Data] {
+        try condition.withLock { try waitIfBlocked(.read); return Array(storage.values) }
+    }
+    func write(_ data: Data, account: String) throws {
+        try condition.withLock {
+            try waitIfBlocked(.write)
+            storage[account] = data; writeCount += 1
+        }
+    }
+    func versions() throws -> [DirectCloudVersion] {
+        try read().map { try JSONDecoder().decode(DirectCloudVersion.self, from: $0) }
+    }
+    func removeAll() throws { condition.withLock { storage = [:]; removalCount += 1 } }
+}
+#endif

@@ -418,9 +418,9 @@ private final class InitialLibraryReadGate: @unchecked Sendable {
         try seed([mac], at: url); let original = try Data(contentsOf: url)
         var credentialRemovals = 0
         let library = DirectMacLibraryV1(url: url, removeLogin: { _ in credentialRemovals += 1 }, loadInBackground: true,
-                                        readInitialRecords: { location in
+                                        readInitialFile: { location in
                                             XCTAssertFalse(Thread.isMainThread, "Disk read, decode and validation must leave the UI thread")
-                                            gate.hold(); return try DirectMacLibraryV1.readRecords(at: location)
+                                            gate.hold(); return try DirectMacLibraryV1.readFile(at: location)
                                         })
         XCTAssertTrue(library.loading); XCTAssertFalse(library.readable)
         let caller = Task { await library.loadInitial() }
@@ -442,7 +442,7 @@ private final class InitialLibraryReadGate: @unchecked Sendable {
         let alpha = try DirectMacRecordV1.normalized(name: "Alpha", address: "alpha.invalid")
         try seed([bravo, alpha], at: url, version: 4)
         let library = DirectMacLibraryV1(url: url, loadInBackground: true,
-                                        readInitialRecords: { gate.hold(); return try DirectMacLibraryV1.readRecords(at: $0) })
+                                        readInitialFile: { gate.hold(); return try DirectMacLibraryV1.readFile(at: $0) })
         let first = Task { await library.loadInitial() }, second = Task { await library.loadInitial() }
         try await arrived(gate); gate.release(); await first.value; await second.value
         XCTAssertEqual(gate.count, 1); XCTAssertEqual(library.macs, [alpha, bravo])
@@ -489,8 +489,8 @@ private final class InitialLibraryReadGate: @unchecked Sendable {
         let old = try DirectMacRecordV1.normalized(name: "Old", address: "old.invalid")
         let newer = try DirectMacRecordV1.normalized(name: "New", address: "new.invalid")
         try seed([old], at: url)
-        let library = DirectMacLibraryV1(url: url, loadInBackground: true, readInitialRecords: {
-            let snapshot = try DirectMacLibraryV1.readRecords(at: $0); gate.hold(); return snapshot
+        let library = DirectMacLibraryV1(url: url, loadInBackground: true, readInitialFile: {
+            let snapshot = try DirectMacLibraryV1.readFile(at: $0); gate.hold(); return snapshot
         })
         let stale = Task { await library.loadInitial() }; try await arrived(gate)
         try seed([newer], at: url); library.reload()
