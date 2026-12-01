@@ -15,6 +15,7 @@ typedef struct {
     const uint8_t *pixels;
     size_t bytes, dirtyChunks;
     int width, height;
+    int lastLeft, lastTop, lastRight, lastBottom;
     uint8_t dirty[CompanionVNCFramebufferMaximumBytes / CompanionVNCFrameChunkBytes];
 } CompanionVNCFrameSnapshot;
 
@@ -42,6 +43,10 @@ static inline void CompanionVNCFrameMarkRect(CompanionVNCFrameSnapshot *frame, i
         frame->dirtyChunks = chunks;
         return;
     }
+    // A tile background often encloses many subsequent fills. Its rows have
+    // already been marked until the snapshot is published or reset.
+    if (x >= frame->lastLeft && y >= frame->lastTop && x + w <= frame->lastRight && y + h <= frame->lastBottom) return;
+    frame->lastLeft = x; frame->lastTop = y; frame->lastRight = x + w; frame->lastBottom = y + h;
     size_t rowBytes = (size_t)frame->width * 4;
     size_t start = (size_t)y * rowBytes + (size_t)x * 4;
     if (w == frame->width) {

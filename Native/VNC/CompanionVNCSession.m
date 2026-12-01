@@ -127,6 +127,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCInputAdmission) {
     NSString *_username, *_password;
     uint8_t *_pixels;
     CompanionVNCFrameSnapshot _frameSnapshot;
+    GotFillRectProc _decoderFill;
+    GotBitmapProc _decoderBitmap;
+    GotCopyRectProc _decoderCopy;
     NSUInteger _connections, _updates, _resizes, _inputs, _viewChanges, _presentedFrames;
     NSInteger _generation;
     int _socket;
@@ -1201,6 +1204,26 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
     [_lock unlock];
     return yield;
 }
+// The decoder can issue several primitive writes for one completed update.
+// Preserve its implementations and include each destination in snapshot damage.
+// Only the completed update callback advances baseline coverage and readiness.
+// The socket worker retains the session for the entire decode; individual
+// tile callbacks can borrow its pointer without retaining it per fill.
+static void FrameFill(rfbClient *client, int x, int y, int w, int h, uint32_t color) {
+    __unsafe_unretained CompanionVNCSession *session = (__bridge CompanionVNCSession *)rfbClientGetClientData(client, &ownerTag);
+    CompanionVNCFrameMarkRect(&session->_frameSnapshot, x, y, w, h);
+    session->_decoderFill(client, x, y, w, h, color);
+}
+static void FrameBitmap(rfbClient *client, const uint8_t *pixels, int x, int y, int w, int h) {
+    __unsafe_unretained CompanionVNCSession *session = (__bridge CompanionVNCSession *)rfbClientGetClientData(client, &ownerTag);
+    CompanionVNCFrameMarkRect(&session->_frameSnapshot, x, y, w, h);
+    session->_decoderBitmap(client, pixels, x, y, w, h);
+}
+static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int destX, int destY) {
+    __unsafe_unretained CompanionVNCSession *session = (__bridge CompanionVNCSession *)rfbClientGetClientData(client, &ownerTag);
+    CompanionVNCFrameMarkRect(&session->_frameSnapshot, destX, destY, w, h);
+    session->_decoderCopy(client, srcX, srcY, w, h, destX, destY);
+}
 - (void)configureClient:(rfbClient *)client {
     _automaticUpdatesActive = NO; _automaticUpdatePending = YES; _desktopRefreshPending = NO;
     _automaticUpdateWidth = _automaticUpdateHeight = 0;
@@ -1212,6 +1235,10 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
     free(client->serverHost);
     client->serverHost = strdup("selected-desktop"); client->listenSpecified = TRUE;
     client->MallocFrameBuffer = Allocate; client->GotFrameBufferUpdate = Updated;
+    if (client->GotFillRect != FrameFill) {
+        _decoderFill = client->GotFillRect; _decoderBitmap = client->GotBitmap; _decoderCopy = client->GotCopyRect;
+        client->GotFillRect = FrameFill; client->GotBitmap = FrameBitmap; client->GotCopyRect = FrameCopy;
+    }
     client->GetCredential = Credential;
     client->GotCursorShape = CursorShape; client->HandleCursorPos = CursorPosition;
     client->appData.useRemoteCursor = TRUE;

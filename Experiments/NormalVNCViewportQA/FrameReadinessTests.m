@@ -352,6 +352,14 @@
     // Decode additional disjoint pixels before the queued baseline reaches UI.
     client->frameBuffer[0] = 0x43;
     client->frameBuffer[bytes - 4] = 0x75;
+    // Include every decoder write even when the completed update reports a
+    // disjoint rectangle. Use the configured primitives on local pixel data.
+    uint32_t pixel = 0x00112233;
+    client->GotFillRect(client, 20, 64, 2, 2, pixel);
+    client->GotBitmap(client, (const uint8_t *)&pixel, 20, 128, 1, 1);
+    client->GotCopyRect(client, 20, 64, 1, 1, 20, 192);
+    for (int y = 64; y <= 192; y += 64)
+        XCTAssertEqual(memcmp(client->frameBuffer + ((size_t)y * client->width + 20) * 4, &pixel, 4), 0);
     client->GotFrameBufferUpdate(client, 0, 0, 1, 1);
     client->GotFrameBufferUpdate(client, client->width - 1, client->height - 1, 1, 1);
     [session publishFrame:client];

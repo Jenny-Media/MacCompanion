@@ -39,6 +39,8 @@ int main(int argc, const char *argv[]) {
             provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)copy);
             copied = bytes;
         } else {
+            // A bitmap write and its completed update both report the destination.
+            CompanionVNCFrameMarkRect(&snapshot, dense ? 0 : x, dense ? 0 : y, dense ? width : 1, dense ? height : 1);
             CompanionVNCFrameMarkRect(&snapshot, dense ? 0 : x, dense ? 0 : y, dense ? width : 1, dense ? height : 1);
             provider = CompanionVNCFrameUpdate(&snapshot, pixels, width, height, &copied);
         }
