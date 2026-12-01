@@ -223,6 +223,49 @@ import Security
         }
     }
 
+    func testUnpublishedEditSurvivesCloudDeletionAndRestart() async throws {
+        let transport = SyncTransport()
+        let editor = try Fixture(writer: XCTUnwrap(UUID(uuidString: "fedcba98-0000-4000-8000-000000000002")), transport: transport)
+        let peer = try Fixture(writer: XCTUnwrap(UUID(uuidString: "12345678-0000-4000-8000-000000000001")), transport: transport)
+        defer { editor.cleanRemovalJournals(); editor.clean(); peer.clean() }
+        let id = UUID()
+        peer.start()
+        XCTAssertTrue(peer.library.save(id: id, name: "Original", address: "original.invalid"))
+        peer.cloud.setEnabled(true)
+        try await wait { !peer.cloud.busy }
+        let original = try XCTUnwrap(transport.versions().first)
+        XCTAssertEqual(original.revision, 1)
+        peer.cloud.setEnabled(false)
+
+        editor.start()
+        editor.cloud.setEnabled(true)
+        try await wait { !editor.cloud.busy }
+        editor.cloud.setEnabled(false)
+        XCTAssertTrue(editor.library.save(id: id, name: "Edited", addresses: ["edited.invalid"], requiresExisting: true))
+        let edited = try XCTUnwrap(editor.library.macs.first)
+        XCTAssertEqual(try transport.versions(), [original])
+
+        editor.cloud.removeCloudCopies()
+        try await wait { !editor.cloud.busy }
+        XCTAssertNil(editor.cloud.recovery)
+        XCTAssertTrue(try transport.versions().isEmpty)
+        XCTAssertEqual(editor.library.macs, [edited])
+
+        peer.cloud.setEnabled(true)
+        try await wait { !peer.cloud.busy }
+        XCTAssertEqual(try transport.versions(), [original])
+        editor.start()
+        editor.cloud.setEnabled(true)
+        try await wait { !editor.cloud.busy }
+
+        XCTAssertNil(editor.cloud.recovery)
+        XCTAssertEqual(editor.library.macs, [edited])
+        let winner = try XCTUnwrap(DirectCloudVersion.winners(transport.versions())[id])
+        XCTAssertEqual(winner.writer, editor.writer)
+        XCTAssertEqual(winner.revision, 2)
+        XCTAssertEqual(winner.mac, edited)
+    }
+
     func testOfflineEditAfterCloudDeletionBeatsUnchangedPeerInEitherWriterOrder() async throws {
         let low = try XCTUnwrap(UUID(uuidString: "12345678-0000-4000-8000-000000000001"))
         let high = try XCTUnwrap(UUID(uuidString: "fedcba98-0000-4000-8000-000000000002"))

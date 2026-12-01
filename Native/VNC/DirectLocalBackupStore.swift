@@ -126,14 +126,31 @@ import Observation
     static func persistStandardPreferences() throws {
         guard CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication) else { throw Failure.storage }
     }
-    private struct SyncReconciliation: Codable { var ids: Set<UUID> }
+    private struct SyncReconciliation: Codable {
+        var ids: Set<UUID>
+        var receipt: UUID?
+    }
     private static func reconciliationURL(_ directory: URL) -> URL { directory.appending(path: "sync-reconciliation.json") }
     static func reconciliationIDs(in directory: URL, files: FileStorage = .init()) throws -> Set<UUID>? {
+        try readReconciliation(in: directory, files: files)?.ids
+    }
+    private static func readReconciliation(in directory: URL, files: FileStorage) throws -> SyncReconciliation? {
         guard let data = try files.read(reconciliationURL(directory), 512 * 1024) else { return nil }
         guard !FileManager.default.fileExists(atPath: directory.appending(path: "pending.json").path) else { throw Failure.recoveryRequired }
         let value = try JSONDecoder().decode(SyncReconciliation.self, from: data)
         guard value.ids.count <= 8192 else { throw Failure.storage }
-        return value.ids
+        return value
+    }
+    static func reconciliation(in directory: URL) throws -> (ids: Set<UUID>, receipt: UUID)? {
+        let files = FileStorage()
+        guard var marker = try readReconciliation(in: directory, files: files) else { return nil }
+        if let receipt = marker.receipt { return (marker.ids, receipt) }
+        // Older markers need a durable identity before their journal write can be replayed.
+        guard DirectAppLockV1.shared.canAccess else { throw Failure.locked }
+        let receipt = UUID()
+        marker.receipt = receipt
+        try files.write(JSONEncoder().encode(marker), reconciliationURL(directory))
+        return (marker.ids, receipt)
     }
     static func finishReconciliation(in directory: URL) throws {
         try FileStorage().remove(reconciliationURL(directory))
@@ -144,7 +161,7 @@ import Observation
             combined.formUnion(try JSONDecoder().decode(SyncReconciliation.self, from: data).ids)
         }
         guard combined.count <= 8192 else { throw Failure.storage }
-        try files.write(JSONEncoder().encode(SyncReconciliation(ids: combined)), Self.reconciliationURL(directory))
+        try files.write(JSONEncoder().encode(SyncReconciliation(ids: combined, receipt: UUID())), Self.reconciliationURL(directory))
     }
 
     init(library: DirectMacLibraryV1? = nil,

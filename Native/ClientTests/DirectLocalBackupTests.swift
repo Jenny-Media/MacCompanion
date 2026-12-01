@@ -219,6 +219,55 @@ import Security
         XCTAssertEqual(restartedLibrary.macs, expected)
         XCTAssertEqual(try DirectMacLibraryV1.readRecords(at: restartedLibrary.storageURL), expected)
     }
+    func testRestartAfterRestoreJournalCommitKeepsOriginalRemovalRevision() async throws {
+        let target = try BackupFixture(name: "Removed Mac")
+        defer { target.clean() }
+        let suite = "backup-reconcile-ack-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let writer = try XCTUnwrap(UUID(uuidString: "fedcba98-0000-4000-8000-000000000002"))
+        let peer = try XCTUnwrap(UUID(uuidString: "12345678-0000-4000-8000-000000000001"))
+        let url = target.directory.appending(path: "cloud.json"), transport = BackupMemoryTransport()
+        func coordinator() -> DirectCloudSyncV1 {
+            DirectCloudSyncV1(defaults: defaults, url: url, transport: transport, writerID: writer,
+                              localBackupDirectory: target.recoveryDirectory)
+        }
+        var image: BackupPersistedImage?
+        target.afterCommit = { image = try BackupPersistedImage(target, cloudURL: url) }
+        do {
+            let cloud = coordinator()
+            cloud.attach(target.library)
+            var backup = try target.service.makeBackup()
+            backup.macs.removeAll()
+            await target.service.restore(backup)
+            XCTAssertNil(target.service.problem)
+            XCTAssertNil(cloud.recovery)
+            XCTAssertTrue(target.library.macs.isEmpty)
+        }
+
+        // Keep the successful journal commit and restore the still-unacknowledged files.
+        let committedJournal = try Data(contentsOf: url)
+        try XCTUnwrap(image).restore(target)
+        try committedJournal.write(to: url, options: .atomic)
+        var edited = target.original
+        edited.name = "Newer Peer Edit"
+        let peerVersion = DirectCloudVersion(id: edited.id, writer: peer, revision: 3, mac: edited, preferences: .init(mac: edited.id))
+        try transport.write(JSONEncoder().encode(peerVersion), account: peerVersion.account)
+
+        let restartedLibrary = DirectMacLibraryV1(url: target.library.storageURL, removeLogin: { _ in })
+        let restarted = coordinator()
+        restarted.attach(restartedLibrary)
+        XCTAssertNil(try DirectLocalBackupStore.reconciliationIDs(in: target.recoveryDirectory))
+        XCTAssertEqual(try Data(contentsOf: url), committedJournal)
+        restarted.setEnabled(true)
+        for _ in 0..<200 where restarted.busy { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(restarted.busy)
+        XCTAssertNil(restarted.recovery)
+        let versions = try transport.read().map { try JSONDecoder().decode(DirectCloudVersion.self, from: $0) }
+        XCTAssertEqual(versions.first { $0.writer == writer }?.revision, 2)
+        XCTAssertEqual(restartedLibrary.macs, [edited])
+    }
+
     func testFailedReconciliationKeepsIntentAndBlocksCloudUntilRetry() async throws {
         let source = try BackupFixture(name: "Backup Mac"), target = try BackupFixture(name: "Current Mac")
         defer { source.clean(); target.clean() }
