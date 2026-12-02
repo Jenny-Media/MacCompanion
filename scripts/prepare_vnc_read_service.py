@@ -121,6 +121,32 @@ CompanionVNCRecordSocketRead''', 1),
   if (n && client->buffered) CompanionVNCRecordPixelProgress(client);
   if (n <= client->buffered) {''', 1),
 ]
+
+# A readable socket can wake select early for every fragment of one ARD field.
+# Use elapsed idle time before authentication and preserve the desktop retry policy.
+TRANSFORMS['src/libvncclient/sockets.c'] += [
+    (b'static int\nCompanionVNCWaitForRead', b'''static rfbBool
+CompanionVNCReadTimedOut(rfbClient *client, int *retries, int waitUsecs, double *idleSince)
+{
+  if (CompanionVNCGetReadService(client))
+    return ++(*retries) > (client->readTimeout * 1000 * 1000 / waitUsecs);
+
+  struct timespec now;
+  if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return TRUE;
+  double seconds = (double)now.tv_sec + now.tv_nsec / 1e9;
+  if (*idleSince < 0) *idleSince = seconds;
+  return seconds - *idleSince >= client->readTimeout;
+}
+static int
+CompanionVNCWaitForRead''', 1),
+    (b'  int retries = 0;', b'  int retries = 0;\n  double idleSince = -1;', 1),
+    (b'++retries > (client->readTimeout * 1000 * 1000 / USECS_WAIT_PER_RETRY)',
+     b'CompanionVNCReadTimedOut(client, &retries, USECS_WAIT_PER_RETRY, &idleSince)', 2),
+    (b'      if (i > 0) CompanionVNCRecordSocketRead(client, (unsigned int)i);', b'''      if (i > 0) {
+        idleSince = -1;
+        CompanionVNCRecordSocketRead(client, (unsigned int)i);
+      }''', 2),
+]
 TRANSFORMS['src/libvncclient/rfbclient.c'] += [
     (b'      switch (rect.encoding) {\n\n      case rfbEncodingRaw:', b'''      switch (rect.encoding) {
       case rfbEncodingRaw:

@@ -1801,7 +1801,7 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
         [viewer stopViewer];
     }
 }
-- (void)testVirtualStartupProbeFallsBackToFullRefreshWhenMetadataIsMissing {
+- (void)testVirtualStartupKeepsOnePixelPullAfterFullRefreshWhenMetadataIsMissing {
     int pair[2]; XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
     CompanionVNCSession *session = [CompanionVNCSession new];
     rfbClient *client = rfbGetClient(8, 3, 4);
@@ -1823,12 +1823,18 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     double now = NSProcessInfo.processInfo.systemUptime;
     for (NSString *key in @[@"baselineStarted", @"lastFullRefresh", @"baselineLastProgress"]) [session setValue:@(now - 2) forKey:key];
     XCTAssertTrue([session maintainDesktopBaseline:client now:now]);
-    uint8_t bytes[10] = {0};
-    XCTAssertEqual(recv(pair[1], bytes, sizeof(bytes), MSG_DONTWAIT), 10);
-    XCTAssertEqual(bytes[0], 3); XCTAssertEqual(bytes[1], 0);
-    XCTAssertEqual(CompanionVNCBE16(bytes + 6), 3200); XCTAssertEqual(CompanionVNCBE16(bytes + 8), 1200);
     XCTAssertTrue([session configureDesktopUpdates:client]);
-    XCTAssertEqual(client->updateRect.w, 3200); XCTAssertEqual(client->updateRect.h, 1200);
+    XCTAssertTrue(SendIncrementalFramebufferUpdateRequest(client));
+    NSArray *requests = self.fixture[@"displayModeHandoffPolicy"][@"appleVirtualStartupFallbackRequests"];
+    XCTAssertEqual(requests.count, 2u);
+    for (NSDictionary *request in requests) {
+        uint8_t bytes[10] = {0};
+        XCTAssertEqual(recv(pair[1], bytes, sizeof(bytes), MSG_DONTWAIT), 10);
+        XCTAssertEqual(bytes[0], rfbFramebufferUpdateRequest);
+        XCTAssertEqual(bytes[1], [request[@"incremental"] boolValue]);
+        XCTAssertEqual(CompanionVNCBE16(bytes + 6), [request[@"width"] intValue]);
+        XCTAssertEqual(CompanionVNCBE16(bytes + 8), [request[@"height"] intValue]);
+    }
     XCTAssertFalse([session requestDesktopSizePresetForHandoff:1]);
     [session finish:@"Disconnected"]; rfbClientCleanup(client); close(pair[1]);
 }

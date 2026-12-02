@@ -323,6 +323,10 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
         && !_paused && !_stopping && !_reviewInputSuspended && !_interruptionInputSuspended
         && !_localPointerInteractionActive && !_desktopResizeAwaiting && !_desktopResizePending;
 }
+- (BOOL)probingInitialPhysicalGeometryLocked {
+    return [self canQueueDesktopResizeLocked] && _prioritizeVirtualDisplayHandoff && _displayHandoffInputBlocked
+        && !_baselinePresented && !_awaitingResumeFrame && !_overflow && !_desktopResizeRequests && !_desktopResizeVirtualLayout;
+}
 - (BOOL)desktopSizeAvailable {
     [_lock lock];
     BOOL available = [self canQueueDesktopResizeLocked] && _coverageLayoutValid && !_displayHandoffInputBlocked;
@@ -1283,9 +1287,11 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     BOOL switchBaseline = _appleGestureServer && _automaticUpdatesActive && (_desktopResizeAwaiting || _routinePullPausedForSwitch) && !_baselinePresented;
     if (switchBaseline) _routinePullPausedForSwitch = YES;
     BOOL suppress = _inputOnly || _paused || _desktopResizePending || (_desktopResizeAwaiting && !_desktopResizeLayoutSeen) || switchBaseline;
+    BOOL stalePhysicalLayout = [self probingInitialPhysicalGeometryLocked]
+        && (_coverageLayout.width != client->width || _coverageLayout.height != client->height);
     BOOL probeLayout = _prioritizeVirtualDisplayHandoff && _displayHandoffInputBlocked
         && (_established ? _appleGestureServer : appleGestureBanner)
-        && !_coverageLayoutValid && !_desktopResizeRequests && !_baselineRequestSent;
+        && (!_coverageLayoutValid || stalePhysicalLayout) && !_desktopResizeRequests;
     [_lock unlock];
     unsigned char *requests = &client->supportedMessages.client2server[rfbFramebufferUpdateRequest / 8];
     unsigned char bit = 1 << (rfbFramebufferUpdateRequest % 8);
@@ -1304,6 +1310,7 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     BOOL waitingForMatchingVirtual = _desktopResizeAwaiting && !_desktopResizeSelection && _virtualImageStarted == 0;
     BOOL virtualImage = [self virtualImagePendingLocked];
     BOOL wrongVirtualLayout = virtualImage && ![self framebufferMatchesRequestedDesktopLayoutLocked:client];
+    BOOL probeGeometry = _desktopRefreshPending && [self probingInitialPhysicalGeometryLocked];
     [_lock unlock];
     if (!allowed) return YES;
     BOOL needsPixels = !CompanionVNCCoverageReady(&_coverage) || wrongVirtualLayout;
@@ -1321,7 +1328,11 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     if (_desktopRefreshPending) {
         // A subscription rearm does not need another full copy of the same
         // incomplete baseline. Real reset/resize clears _baselineRequestSent.
-        if (_baselineRequestSent && !presented) { [_lock lock]; _coalescedFullRefreshes++; [_lock unlock]; }
+        if (probeGeometry) {
+            // A size announcement can consume the original probe without including Apple metadata.
+            client->supportedMessages.client2server[rfbFramebufferUpdateRequest / 8] |= 1 << (rfbFramebufferUpdateRequest % 8);
+            if (!SendFramebufferUpdateRequest(client, 0, 0, 1, 1, FALSE)) return NO;
+        } else if (_baselineRequestSent && !presented) { [_lock lock]; _coalescedFullRefreshes++; [_lock unlock]; }
         else { if (![self requestFullDesktop:client]) return NO; _lastFullRefresh = now; action = CompanionVNCBaselineWait; }
         _desktopRefreshPending = NO;
     }
@@ -1519,14 +1530,25 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     // authenticated allocation. Solicit the Apple layout before a full image.
     if (!_established && _prioritizeVirtualDisplayHandoff && appleGestureBanner)
         [self configureFramebufferRequests:client];
+    [_lock lock]; BOOL probeGeometry = [self probingInitialPhysicalGeometryLocked]; [_lock unlock];
+    if (probeGeometry) {
+        // LibVNCClient otherwise writes a full request for NewFBSize before
+        // returning to the owner. Re-arm the probe at the message boundary.
+        rfbRectangle probe = {0, 0, 1, 1}; rfbClientSetUpdateRect(client, &probe);
+        client->supportedMessages.client2server[rfbFramebufferUpdateRequest / 8] &= ~(1 << (rfbFramebufferUpdateRequest % 8));
+    }
     return TRUE;
 }
 - (BOOL)resetBaseline:(rfbClient *)client {
     // Retire input and presentation before changing coverage on the socket owner.
-    [_lock lock]; [self retirePointerInteractionLocked]; _fullRefreshRetries = 0; _baselinePresented = NO; _presentationEpoch++;
+    [_lock lock];
+    BOOL probeGeometry = [self probingInitialPhysicalGeometryLocked];
+    [self retirePointerInteractionLocked]; _fullRefreshRetries = 0; _baselinePresented = NO; _presentationEpoch++;
     if (_established && !_inputOnly) {
         _releaseInputRequested = _releaseInputRequested || _inputReady;
-        _inputReady = NO; _awaitingResumeFrame = YES;
+        // This fresh owner's independent handoff gate already blocks all user input.
+        // A startup geometry correction still allows a metadata-only resize request.
+        if (!probeGeometry) { _inputReady = NO; _awaitingResumeFrame = YES; }
 #if TARGET_OS_IOS
         [self cancelComposedTextLocked];
 #endif

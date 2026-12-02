@@ -82,15 +82,18 @@ Another connection can reset the host's idle exit timer; do not infer its source
 The independent native handoff gate blocks all user input while receiving frames.
 A fresh Virtual Display connection to a verified Apple Screen Sharing protocol
 requests a single pixel at the origin to solicit display metadata. Retain that
-rectangle for routine pulls while waiting for the first layout. The ordinary
-full refresh retry remains available if metadata never comes, and an already
-virtual desktop still receives its complete new image. Mirror and non-Apple
-connections use their normal initial update.
+rectangle for routine pulls while waiting for the first layout, including after
+an explicit full refresh retry. Each retry requests the whole canvas once.
+An already virtual desktop still receives its complete new image. Mirror and
+non-Apple connections use their normal initial update.
 On a fresh authenticated Apple owner, a Virtual Display handoff may issue its
 preset request as soon as validated physical display metadata matches the
-current framebuffer geometry. The owner yields at that message boundary for
-the foreground viewer, before subscribing to automatic updates of the old
-desktop or waiting for its pixels. All input, review, pause and stop guards
+current framebuffer geometry. If the server changes that geometry before the
+first image, use its new dimensions to validate the layout and keep user input
+blocked. A size announcement on its own solicits the layout with another
+single-pixel request. Once the matching layout arrives, the owner yields at that
+message boundary for the foreground viewer, before subscribing to automatic
+updates of the old desktop or waiting for its pixels. All input, review, pause and stop guards
 still apply. When the Mac already reports a virtual display, verification
 continues to require a complete fresh image matching that layout before the
 viewer accepts the mode or requests a different size. Generic resize APIs

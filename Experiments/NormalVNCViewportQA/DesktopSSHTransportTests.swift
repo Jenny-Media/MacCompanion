@@ -67,6 +67,21 @@ private final class DesktopSSHEcho: ChannelInboundHandler, @unchecked Sendable {
         context.writeAndFlush(data, promise: nil)
     }
 }
+private enum DesktopStartupSizeAnnouncement: CaseIterable {
+    case newFBSize, extendedDesktopSize
+
+    var update: [UInt8] {
+        // One size rectangle changing the initial desktop to 256 x 128.
+        let header: [UInt8] = [0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 128]
+        switch self {
+        case .newFBSize:
+            return header + [255, 255, 255, 33]
+        case .extendedDesktopSize:
+            let oneScreen: [UInt8] = [1, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 1, 0, 0, 128, 0, 0, 0, 0]
+            return header + [255, 255, 254, 204] + oneScreen
+        }
+    }
+}
 private final class DesktopSyntheticRFB: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = SSHChannelData
     typealias OutboundOut = SSHChannelData
@@ -77,8 +92,11 @@ private final class DesktopSyntheticRFB: ChannelInboundHandler, @unchecked Senda
     private var sentCursorPackets = false
     private var sentDisplayLayout = false
     private let serverInitSize: (UInt16, UInt16)
-    init(_ record: DesktopSSHRecord, cursorPackets: [[UInt8]] = [], serverInitSize: (UInt16, UInt16) = (256, 128)) {
+    private let startupSize: DesktopStartupSizeAnnouncement?
+    init(_ record: DesktopSSHRecord, cursorPackets: [[UInt8]] = [], serverInitSize: (UInt16, UInt16) = (256, 128),
+         startupSize: DesktopStartupSizeAnnouncement? = nil) {
         self.record = record; self.cursorPackets = cursorPackets; self.serverInitSize = serverInitSize
+        self.startupSize = startupSize
     }
     private func send(_ bytes: [UInt8], _ context: ChannelHandlerContext) {
         context.writeAndFlush(wrapOutboundOut(.init(type: .channel, data: .byteBuffer(ByteBuffer(bytes: bytes)))), promise: nil)
@@ -138,10 +156,16 @@ private final class DesktopSyntheticRFB: ChannelInboundHandler, @unchecked Senda
                     }
                 } else if kind == 3 {
                     record.add("update")
-                    guard serverInitSize == (256, 128) else { record.add("unexpectedVideoRequest"); context.close(promise: nil); return }
+                    guard serverInitSize == (256, 128) || startupSize != nil else { record.add("unexpectedVideoRequest"); context.close(promise: nil); return }
                     let onePixel = bytes[2...9].elementsEqual([0, 0, 0, 0, 0, 1, 0, 1])
                     if record.count("update") == 1 && onePixel && bytes[1] == 0 { record.add("initialLayoutProbe") }
                     if !onePixel && record.count("virtualResize") == 0 { record.add("physicalFrameRequest") }
+                    if let startupSize, record.count("update") == 1 {
+                        // The first probe only discovers the framebuffer size. A new
+                        // probe at that geometry must solicit its physical layout.
+                        send(startupSize.update, context)
+                        input.discardReadBytes(); continue
+                    }
                     if !sentDisplayLayout && record.count("encoding.1105") > 0 {
                         sentDisplayLayout = true
                         // Generated single-monitor metadata for this synthetic
@@ -204,11 +228,14 @@ private final class DesktopSSHServer: @unchecked Sendable {
     let mode: Mode
     let screenPort: Int
     let serverInitSize: (UInt16, UInt16)
+    let startupSize: DesktopStartupSizeAnnouncement?
     let cursorPackets: [[UInt8]]
     var listener: Channel!
     private var clients: [Channel] = [] // Sole server event loop.
-    init(_ mode: Mode, screenPort: Int = 5900, cursorPackets: [[UInt8]] = [], serverInitSize: (UInt16, UInt16) = (256, 128)) {
+    init(_ mode: Mode, screenPort: Int = 5900, cursorPackets: [[UInt8]] = [], serverInitSize: (UInt16, UInt16) = (256, 128),
+         startupSize: DesktopStartupSizeAnnouncement? = nil) {
         self.mode = mode; self.screenPort = screenPort; self.cursorPackets = cursorPackets; self.serverInitSize = serverInitSize
+        self.startupSize = startupSize
     }
     var port: Int { listener.localAddress!.port! }
     var hostKey: String { String(openSSHPublicKey: key.publicKey) }
@@ -230,7 +257,7 @@ private final class DesktopSSHServer: @unchecked Sendable {
                     }
                     return child.getOption(SSHChildChannelOptions.peerMaximumMessageLength).flatMap { maximum in
                         self.record.add("peerPacket.\(maximum)")
-                        return self.mode == .echo ? child.pipeline.addHandler(DesktopSSHEcho(self.record)) : child.pipeline.addHandler(DesktopSyntheticRFB(self.record, cursorPackets: self.cursorPackets, serverInitSize: self.serverInitSize))
+                        return self.mode == .echo ? child.pipeline.addHandler(DesktopSSHEcho(self.record)) : child.pipeline.addHandler(DesktopSyntheticRFB(self.record, cursorPackets: self.cursorPackets, serverInitSize: self.serverInitSize, startupSize: self.startupSize))
                     }
                 })
             return channel.pipeline.addHandler(handler)
@@ -842,7 +869,16 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
         }
     }
     func testVirtualStartupSolicitsOnePixelAndSendsResizeWithoutPhysicalDesktop() async throws {
-        let server = DesktopSSHServer(.rfb); try await server.start()
+        try await assertVirtualStartupWithoutPhysicalDesktop()
+    }
+    func testVirtualStartupAfterFramebufferSizeAnnouncementStillRequestsOnlyOnePixel() async throws {
+        for announcement in DesktopStartupSizeAnnouncement.allCases {
+            try await assertVirtualStartupWithoutPhysicalDesktop(startupSize: announcement)
+        }
+    }
+    private func assertVirtualStartupWithoutPhysicalDesktop(startupSize: DesktopStartupSizeAnnouncement? = nil) async throws {
+        let server = DesktopSSHServer(.rfb, serverInitSize: startupSize == nil ? (256, 128) : (128, 128), startupSize: startupSize)
+        try await server.start()
         let mac = try DirectMacRecordV1.normalized(name: "Synthetic Virtual Mac", addresses: ["127.0.0.1"], sshPort: server.port)
         try TerminalSecretStore.write(Data(server.hostKey.utf8), id: mac.id, kind: "host-key")
         defer { try? TerminalSecretStore.remove(mac.id) }
@@ -858,6 +894,7 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
             XCTAssertEqual(server.record.count("initialLayoutProbe"), 1)
             XCTAssertEqual(server.record.count("physicalFrameRequest"), 0)
             XCTAssertEqual(server.record.count("automaticUpdatesStart"), 0)
+            XCTAssertEqual(viewer.session.diagnosticCounters["framebufferWidth"] as? Int, 256)
             XCTAssertEqual(viewer.session.diagnosticCounters["presentedFrames"] as? Int, 0)
             XCTAssertTrue(viewer.session.displayHandoffInputBlocked)
         } catch { coordinator.disconnect(); try? await server.close(); throw error }

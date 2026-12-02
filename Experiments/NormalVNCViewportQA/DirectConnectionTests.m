@@ -86,10 +86,37 @@
     [session setValue:@NO forKey:@"running"]; session.displayLayoutHandler = nil;
     close(pair[1]); rfbClientCleanup(client);
 }
-- (NSString *)syntheticLogin {
+- (NSDictionary *)screenSharingProfile {
     NSURL *url = [[NSBundle bundleForClass:self.class] URLForResource:@"direct-screen-sharing-v1" withExtension:@"json"];
-    NSDictionary *p = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:url] options:0 error:NULL];
-    return p[@"loginCases"][0][@"value"];
+    return [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:url] options:0 error:NULL];
+}
+- (NSString *)syntheticLogin {
+    return [self screenSharingProfile][@"loginCases"][0][@"value"];
+}
+- (void)testProgressingHandshakeFieldCanOutlastOneIdleInterval {
+    int pair[2]; XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+    rfbClient *client = rfbGetClient(8, 3, 4); client->sock = pair[0];
+    CompanionVNCSession *session = [CompanionVNCSession new]; [session configureClient:client];
+    XCTAssertEqual(client->readTimeout, [[self screenSharingProfile][@"handshakeReadIdleSeconds"] unsignedIntValue]);
+    client->readTimeout = 1; // Shorten the interval for this library-level test.
+    XCTAssertTrue(SetNonBlocking(client->sock));
+    int peer = pair[1], yes = 1; setsockopt(peer, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+    XCTestExpectation *finished = [self expectationWithDescription:@"Fragmented handshake field delivered"];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        // One 128-byte ARD-sized field takes over one second in total.
+        for (uint8_t i = 0; i < 128; i += 4) {
+            uint8_t fragment[] = {i, i + 1, i + 2, i + 3};
+            usleep(50000);
+            if (write(peer, fragment, sizeof(fragment)) != sizeof(fragment)) break;
+        }
+        close(peer); [finished fulfill];
+    });
+    uint8_t field[128] = {0};
+    BOOL readField = ReadFromRFBServer(client, (char *)field, sizeof(field));
+    XCTAssertTrue(readField);
+    if (readField) for (NSUInteger i = 0; i < sizeof(field); i++) XCTAssertEqual(field[i], i);
+    rfbClientCleanup(client);
+    [self waitForExpectations:@[finished] timeout:4];
 }
 - (void)testSilentForwardedSocketTimesOutWaitingForScreenSharingGreeting {
     int pair[2]; XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
@@ -106,8 +133,9 @@
     NSTimeInterval started = NSProcessInfo.processInfo.systemUptime;
     [session connectSocket:pair[0] username:login password:login];
     // Leave the forwarded peer connected and silent for the entire wait.
-    [self waitForExpectations:@[ended] timeout:12];
-    XCTAssertGreaterThanOrEqual(NSProcessInfo.processInfo.systemUptime - started, 7.5);
+    double idleSeconds = [[self screenSharingProfile][@"handshakeReadIdleSeconds"] doubleValue];
+    [self waitForExpectations:@[ended] timeout:idleSeconds + 4];
+    XCTAssertGreaterThanOrEqual(NSProcessInfo.processInfo.systemUptime - started, idleSeconds - 0.5);
     XCTAssertFalse(session.running);
     session.stateHandler = nil; close(pair[1]);
 }

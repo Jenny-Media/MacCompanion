@@ -1221,8 +1221,10 @@ decodes a cursor; they do not measure the host-to-client latency.
 ## Input service during desktop reads
 
 The iOS and macOS direct clients place the forwarded RFB descriptor in nonblocking
-mode before reading the server greeting so the library's eight-second read timeout
-also covers a silent handshake. After authentication the sole socket owner installs
+mode before reading the server greeting. During the handshake an incomplete read
+times out after eight seconds of continuous inactivity measured on a monotonic
+clock. Each new byte starts a fresh idle interval, including when a single
+authentication field arrives in fragments. After authentication the sole socket owner installs
 a per-client read-service callback. While a desktop message is incomplete,
 LibVNCClient services the admitted input queue before reading more bytes and
 between waits, at most 10 milliseconds apart while no new bytes arrive.
