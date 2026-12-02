@@ -91,6 +91,26 @@
     NSDictionary *p = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:url] options:0 error:NULL];
     return p[@"loginCases"][0][@"value"];
 }
+- (void)testSilentForwardedSocketTimesOutWaitingForScreenSharingGreeting {
+    int pair[2]; XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+    CompanionVNCSession *session = [CompanionVNCSession new];
+    XCTestExpectation *ended = [self expectationWithDescription:@"Screen Sharing greeting read times out"];
+    session.stateHandler = ^(NSString *state, NSDictionary *stats) {
+        if (![state isEqualToString:@"Network read timed out"]) return;
+        XCTAssertEqualObjects(stats[@"failureStage"], @1);
+        XCTAssertEqualObjects(stats[@"handshakeStage"], @0);
+        XCTAssertEqualObjects(stats[@"credentialRequests"], @0);
+        [ended fulfill];
+    };
+    NSString *login = [self syntheticLogin];
+    NSTimeInterval started = NSProcessInfo.processInfo.systemUptime;
+    [session connectSocket:pair[0] username:login password:login];
+    // Leave the forwarded peer connected and silent for the entire wait.
+    [self waitForExpectations:@[ended] timeout:12];
+    XCTAssertGreaterThanOrEqual(NSProcessInfo.processInfo.systemUptime - started, 7.5);
+    XCTAssertFalse(session.running);
+    session.stateHandler = nil; close(pair[1]);
+}
 - (void)testNativeClientRejectsNoAuthentication {
     int pair[2]; XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
     int peer = pair[1];

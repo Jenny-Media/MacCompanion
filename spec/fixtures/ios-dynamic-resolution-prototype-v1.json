@@ -378,6 +378,12 @@
     }
   ],
   "monitorLayouts": {
+    "widePhysicalDesktop": {
+      "virtual": false,
+      "pixelWidth": 8144,
+      "pixelHeight": 2134,
+      "bodyHex": "00050fe8042b1fd008560000000000000004000200000000000000000000000000000000000000050000000003d605e80000000007ac0bd000000000000000000000000000000000000000000000000000000000000000000000000000000009000005e8042b0fe800000bd008561fd00000000000000000000000000000000000000000"
+    },
     "all": {
       "virtual": false,
       "pixelWidth": 3200,
@@ -700,6 +706,11 @@
       "metadataUnavailable": 118
     },
     "knownAppleWaitsForMetadata": true,
+    "virtualRequestBeforePhysicalPixels": true,
+    "appleVirtualStartupProbePixels": [
+      1,
+      1
+    ],
     "legacyFallbackRequiresNonAppleProtocol": true,
     "mirrorRequiresMatchingFramebufferGeometry": true,
     "restoreSavedMonitorWhenGateOpens": true,

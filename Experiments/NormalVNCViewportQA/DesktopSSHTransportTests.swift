@@ -124,6 +124,7 @@ private final class DesktopSyntheticRFB: ChannelInboundHandler, @unchecked Senda
                 case 4: count = 8
                 case 5: count = 6
                 case 9: count = 16 // Apple automatic framebuffer delivery, enabled after valid layout metadata.
+                case 29: count = 196 // Virtual display configuration.
                 case 6:
                     guard let length: UInt32 = input.getInteger(at: input.readerIndex + 4) else { return }
                     guard length <= 16384 else { context.close(promise: nil); return }; count = 8 + Int(length)
@@ -138,6 +139,9 @@ private final class DesktopSyntheticRFB: ChannelInboundHandler, @unchecked Senda
                 } else if kind == 3 {
                     record.add("update")
                     guard serverInitSize == (256, 128) else { record.add("unexpectedVideoRequest"); context.close(promise: nil); return }
+                    let onePixel = bytes[2...9].elementsEqual([0, 0, 0, 0, 0, 1, 0, 1])
+                    if record.count("update") == 1 && onePixel && bytes[1] == 0 { record.add("initialLayoutProbe") }
+                    if !onePixel && record.count("virtualResize") == 0 { record.add("physicalFrameRequest") }
                     if !sentDisplayLayout && record.count("encoding.1105") > 0 {
                         sentDisplayLayout = true
                         // Generated single-monitor metadata for this synthetic
@@ -147,8 +151,12 @@ private final class DesktopSyntheticRFB: ChannelInboundHandler, @unchecked Senda
                         put16(0, 5); put16(2, 128); put16(4, 64); put16(6, 256); put16(8, 128); put16(18, 1)
                         body[13] = 5; body[39] = 5
                         put16(44, 64); put16(46, 128); put16(52, 128); put16(54, 256)
-                        send([0, 0, 0, 1] + [0, 0, 0, 0, 1, 0, 0, 128] + [0, 0, 4, 81] + [0, 76] + body, context)
+                        var layout: [UInt8] = [0, 0, 0, onePixel ? 2 : 1, 0, 0, 0, 0, 1, 0, 0, 128, 0, 0, 4, 81, 0, 76]
+                        layout += body
+                        if onePixel { layout += [0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 180, 90, 30, 0] }
+                        send(layout, context)
                     }
+                    if onePixel { input.discardReadBytes(); continue }
                     // 256 x 128 raw BGRA image, with a distinct synthetic color.
                     var frame: [UInt8] = [0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 128, 0, 0, 0, 0]
                     for _ in 0..<32768 { frame += [180, 90, 30, 0] }
@@ -158,7 +166,8 @@ private final class DesktopSyntheticRFB: ChannelInboundHandler, @unchecked Senda
                         for packet in cursorPackets { send(packet, context) }
                         record.add("cursorPacketsSent")
                     }
-                } else if kind == 9 { record.add(bytes[4...7].allSatisfy { $0 == 0 } ? "automaticUpdatesStart" : "automaticUpdatesStop") }
+                } else if kind == 29 { record.add("virtualResize") }
+                else if kind == 9 { record.add(bytes[4...7].allSatisfy { $0 == 0 } ? "automaticUpdatesStart" : "automaticUpdatesStop") }
                 else if kind == 4 { record.add(bytes[1] == 0 ? "keyUp" : "keyDown") }
                 else if kind == 5 { record.add(bytes[1] == 0 ? "pointerUp" : "pointerDown") }
             }
@@ -831,6 +840,28 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
             } catch { coordinator.disconnect(); try? await server.close(); window.isHidden = true; window.rootViewController = nil; prior?.makeKeyAndVisible(); try? TerminalSecretStore.remove(mac.id); throw error }
             window.isHidden = true; window.rootViewController = nil; prior?.makeKeyAndVisible(); try? TerminalSecretStore.remove(mac.id)
         }
+    }
+    func testVirtualStartupSolicitsOnePixelAndSendsResizeWithoutPhysicalDesktop() async throws {
+        let server = DesktopSSHServer(.rfb); try await server.start()
+        let mac = try DirectMacRecordV1.normalized(name: "Synthetic Virtual Mac", addresses: ["127.0.0.1"], sshPort: server.port)
+        try TerminalSecretStore.write(Data(server.hostKey.utf8), id: mac.id, kind: "host-key")
+        defer { try? TerminalSecretStore.remove(mac.id) }
+        let viewer = CompanionVNCViewer(), coordinator = VNCRemoteDesktopView.Coordinator(mac: mac)
+        viewer.restoredDesktopSizePreset = 1; coordinator.viewer = viewer
+        viewer.connectHandler = { user, password, remember in MainActor.assumeIsolated { coordinator.connect(user: user, password: password, remember: remember) } }
+        viewer.loadViewIfNeeded()
+        (viewer.value(forKey: "username") as? UITextField)?.text = "synthetic"
+        (viewer.value(forKey: "password") as? UITextField)?.text = "synthetic-only"
+        _ = viewer.perform(NSSelectorFromString("start"))
+        do {
+            try await wait("virtual resize reaches the authenticated SSH peer") { server.record.count("virtualResize") == 1 }
+            XCTAssertEqual(server.record.count("initialLayoutProbe"), 1)
+            XCTAssertEqual(server.record.count("physicalFrameRequest"), 0)
+            XCTAssertEqual(server.record.count("automaticUpdatesStart"), 0)
+            XCTAssertEqual(viewer.session.diagnosticCounters["presentedFrames"] as? Int, 0)
+            XCTAssertTrue(viewer.session.displayHandoffInputBlocked)
+        } catch { coordinator.disconnect(); try? await server.close(); throw error }
+        coordinator.disconnect(); try await server.close()
     }
     func testLargeDesktopTrackpadAuthenticatesAndControlsWithoutVideoAllocation() async throws {
         let server = DesktopSSHServer(.rfb, serverInitSize: (8192, 8192)); try await server.start()

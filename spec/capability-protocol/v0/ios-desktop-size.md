@@ -80,14 +80,21 @@ loop, helper, UDP negotiation, new wire packet or host process control is added.
 Another connection can reset the host's idle exit timer; do not infer its source.
 
 The independent native handoff gate blocks all user input while receiving frames.
-A narrowly admitted handoff-only preset request may create the virtual display
-without opening this gate: it still requires this established Apple owner's valid
-metadata, fresh baseline and all foreground/review/pause/stop guards. Generic
-resize APIs remain blocked during a mode handoff. Once the new socket owner has
-both the validated layout and complete source pixels, it yields at the message
-boundary until the viewer has verified the baseline and either queued the
-virtual request or verified that the requested mode is already active. The
-socket owner services an admitted request before decoding another update.
+A fresh Virtual Display connection to a verified Apple Screen Sharing protocol
+requests a single pixel at the origin to solicit display metadata. Retain that
+rectangle for routine pulls while waiting for the first layout. The ordinary
+full refresh retry remains available if metadata never comes, and an already
+virtual desktop still receives its complete new image. Mirror and non-Apple
+connections use their normal initial update.
+On a fresh authenticated Apple owner, a Virtual Display handoff may issue its
+preset request as soon as validated physical display metadata matches the
+current framebuffer geometry. The owner yields at that message boundary for
+the foreground viewer, before subscribing to automatic updates of the old
+desktop or waiting for its pixels. All input, review, pause and stop guards
+still apply. When the Mac already reports a virtual display, verification
+continues to require a complete fresh image matching that layout before the
+viewer accepts the mode or requests a different size. Generic resize APIs
+remain blocked during a handoff.
 When the requested image is complete, keep that message boundary until the
 viewer confirms the mode and enables input. Only a
 non-Apple protocol may take the initial metadata-free legacy fallback.
