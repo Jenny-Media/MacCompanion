@@ -179,6 +179,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCInputAdmission) {
     CGPoint _cursorHotspot, _cursorPosition;
     BOOL _cursorPositionKnown, _cursorPositionDirty, _cursorPending, _cursorDirty, _cursorImageAvailable;
     BOOL _localPointerInteractionActive, _readingServerMessage;
+    unsigned int _ordinaryReadTimeout;
     NSUInteger _pointerRevision, _cursorPositionRevision, _serverMessagePointerRevision;
     CompanionVNCImage *_pendingCursorImage;
     CGPoint _pendingCursorHotspot, _pendingCursorPosition;
@@ -342,13 +343,13 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
         _startupSizeAnnouncementHandled = YES;
         if (![self hasPhysicalHandoffSourceLocked]) _desktopRefreshPending = YES;
     }
-    // Keep the first image's strips on a duplicate. A changed size matching the layout
-    // still goes through the decoder's resize and starts with empty coverage.
+    // A duplicate at the old size cannot correct the geometry or restart the deadline.
+    BOOL repeatsObsoleteSize = sameFramebuffer && [self waitingForStartupSizeCorrectionLocked];
     BOOL matchesVirtualStartup = _appleGestureServer && !_inputOnly && [self verifyingVirtualStartupSourceLocked]
         && _coverageLayoutValid && _desktopResizeVirtualLayout && width == _coverageLayout.width && height == _coverageLayout.height
         && (!sameFramebuffer || (_coverageLayout.count == 1 && !_baselinePresented));
     [_lock unlock];
-    return probing || matchesVirtualStartup;
+    return probing || matchesVirtualStartup || repeatsObsoleteSize;
 }
 - (BOOL)desktopSizeAvailable {
     [_lock lock];
@@ -378,6 +379,9 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
     return [self verifyingVirtualStartupSourceLocked]
         && _coverageLayoutValid && _desktopResizeVirtualLayout
         && (_coverageLayout.width != _framebufferWidth || _coverageLayout.height != _framebufferHeight);
+}
+- (BOOL)waitingForStartupSizeCorrectionLocked {
+    return [self hasMismatchedVirtualStartupGeometryLocked] && ![self virtualImagePendingLocked];
 }
 // A desktop-size change is owned by this same authenticated socket and input epoch.
 - (BOOL)requestDesktopSizeWidth:(double)width height:(double)height {
@@ -1174,6 +1178,11 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
     BOOL waitingForVirtualLayout = _desktopResizeHandoff && _desktopResizeAwaiting
         && _desktopResizeRequestWritten && _virtualImageStarted == 0;
     BOOL timingVirtualImage = [self virtualImagePendingLocked];
+    BOOL waitingForCorrection = !_paused && !_stopping && !_inputOnly && [self waitingForStartupSizeCorrectionLocked];
+    if (waitingForCorrection && CompanionVNCBaselineTimedOut(NSProcessInfo.processInfo.systemUptime - _baselineStarted)) {
+        _failureStage = 102;
+        [_lock unlock]; return NO;
+    }
     if (waitingForVirtualLayout && CompanionVNCVirtualLayoutTimedOut(NSProcessInfo.processInfo.systemUptime - _desktopResizeStarted, false)) {
         if (_failureStage != 117) _desktopResizeTimedOut++;
         _failureStage = 117;
@@ -1188,7 +1197,8 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
     if (timingVirtualImage && ![self checkVirtualImageDeadline:NSProcessInfo.processInfo.systemUptime]) return NO;
     // The phase deadline replaces the library's cumulative read retry count.
     // Partial pixel reads update the image progress clock on this worker.
-    if (waitingForVirtualLayout || timingVirtualImage) client->readTimeout = 0;
+    if (waitingForVirtualLayout || timingVirtualImage || waitingForCorrection) client->readTimeout = 0;
+    else if (_readingServerMessage) client->readTimeout = _ordinaryReadTimeout;
     if (!events) return allowed ? [self releaseRetiredNativeGestures:client] : YES;
     BOOL healthy = [self sendInputEvents:events client:client inputEpoch:epoch];
     [_lock lock]; _readServiceEvents += _inputs - before; [_lock unlock];
@@ -1329,7 +1339,7 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
         && (_coverageLayout.width != client->width || _coverageLayout.height != client->height);
     BOOL probeLayout = _prioritizeVirtualDisplayHandoff && _displayHandoffInputBlocked
         && (_established ? _appleGestureServer : appleGestureBanner)
-        && (!_coverageLayoutValid || stalePhysicalLayout) && !_desktopResizeRequests;
+        && (!_coverageLayoutValid || stalePhysicalLayout || [self waitingForStartupSizeCorrectionLocked]) && !_desktopResizeRequests;
     [_lock unlock];
     unsigned char *requests = &client->supportedMessages.client2server[rfbFramebufferUpdateRequest / 8];
     unsigned char bit = 1 << (rfbFramebufferUpdateRequest % 8);
@@ -1348,10 +1358,11 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     BOOL waitingForMatchingVirtual = _desktopResizeAwaiting && !_desktopResizeSelection && _virtualImageStarted == 0;
     BOOL virtualImage = [self virtualImagePendingLocked];
     BOOL wrongVirtualLayout = virtualImage && ![self framebufferMatchesRequestedDesktopLayoutLocked:client];
+    BOOL waitingForCorrection = [self waitingForStartupSizeCorrectionLocked];
     BOOL probeGeometry = _desktopRefreshPending && [self probingInitialPhysicalGeometryLocked];
     [_lock unlock];
     if (!allowed) return YES;
-    BOOL needsPixels = !CompanionVNCCoverageReady(&_coverage) || wrongVirtualLayout;
+    BOOL needsPixels = waitingForCorrection || wrongVirtualLayout || !CompanionVNCCoverageReady(&_coverage);
     double started = virtualImage ? _virtualImageStarted : _baselineStarted;
     double lastProgress = virtualImage ? _virtualImageLastProgress : _baselineLastProgress;
     int action = needsPixels && !waitingForMatchingVirtual ? CompanionVNCBaselineRefreshAction(now - started, now - _lastFullRefresh,
@@ -1366,15 +1377,15 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     if (_desktopRefreshPending) {
         // A subscription rearm does not need another full copy of the same
         // incomplete baseline. Real reset/resize clears _baselineRequestSent.
-        if (probeGeometry) {
-            // A size announcement can consume the original probe without including Apple metadata.
+        if (probeGeometry || waitingForCorrection) {
+            // Keep reading for geometry without asking for the obsolete desktop.
             client->supportedMessages.client2server[rfbFramebufferUpdateRequest / 8] |= 1 << (rfbFramebufferUpdateRequest % 8);
             if (!SendFramebufferUpdateRequest(client, 0, 0, 1, 1, FALSE)) return NO;
         } else if (_baselineRequestSent && !presented) { [_lock lock]; _coalescedFullRefreshes++; [_lock unlock]; }
         else { if (![self requestFullDesktop:client]) return NO; _lastFullRefresh = now; action = CompanionVNCBaselineWait; }
         _desktopRefreshPending = NO;
     }
-    if (action == CompanionVNCBaselineRetry) {
+    if (action == CompanionVNCBaselineRetry && !waitingForCorrection) {
         if (![self requestFullDesktop:client]) return NO;
         [_lock lock]; _fullRefreshRetries++; [_lock unlock]; _lastFullRefresh = now;
     }
@@ -1551,7 +1562,9 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     if (self.inputOnly) return [self admitInputOnlyGeometry:client];
 #endif
     [_lock lock]; [self retireNativeGesturesLocked];
+    BOOL wasWaitingForCorrection = [self waitingForStartupSizeCorrectionLocked];
     _framebufferWidth = client->width; _framebufferHeight = client->height;
+    BOOL waitingForCorrection = [self waitingForStartupSizeCorrectionLocked];
     _automaticUpdatePending = YES; if (_established && !_inputOnly) _desktopRefreshPending = YES;
     _nativeGestureLayout = CompanionVNCNativeGesturesSupported(YES, _coverageLayoutValid, client->width, client->height, _coverageLayout.width, _coverageLayout.height);
     [_lock unlock];
@@ -1559,7 +1572,9 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     if (!CompanionVNCFramebufferByteCount(client->width, client->height, &bytes)) { protocolFailure = 9; return FALSE; }
     uint8_t *pixels = calloc(1, (size_t)bytes);
     if (!pixels) return FALSE;
-    if (![self resetBaseline:client]) { free(pixels); return FALSE; }
+    if (![self resetBaseline:client continuingSizeCorrection:wasWaitingForCorrection && waitingForCorrection]) {
+        free(pixels); return FALSE;
+    }
     free(_pixels); _pixels = pixels; client->frameBuffer = pixels;
     protocolStage = 5;
     [_lock lock]; _handshakeStage = 5; _resizes++; [_lock unlock]; _dirty = NO;
@@ -1573,7 +1588,7 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     // A changed startup geometry already schedules its own nonincremental probe.
     _startupSizeAnnouncementHandled = probeGeometry;
     [_lock unlock];
-    if (probeGeometry) {
+    if (probeGeometry || waitingForCorrection) {
         // LibVNCClient otherwise writes a full request for NewFBSize before
         // returning to the owner. Re-arm the probe at the message boundary.
         rfbRectangle probe = {0, 0, 1, 1}; rfbClientSetUpdateRect(client, &probe);
@@ -1582,6 +1597,9 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     return TRUE;
 }
 - (BOOL)resetBaseline:(rfbClient *)client {
+    return [self resetBaseline:client continuingSizeCorrection:NO];
+}
+- (BOOL)resetBaseline:(rfbClient *)client continuingSizeCorrection:(BOOL)continuingSizeCorrection {
     // Retire input and presentation before changing coverage on the socket owner.
     [_lock lock];
     BOOL probeGeometry = [self probingInitialPhysicalGeometryLocked];
@@ -1603,7 +1621,8 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
         CompanionVNCCoverageFree(&_coverage); [self applyCoverageLayout:client]; return YES;
     }
     if (!CompanionVNCCoverageReset(&_coverage, client->width, client->height)) return NO;
-    _baselineStarted = _lastFullRefresh = _baselineLastProgress = NSProcessInfo.processInfo.systemUptime;
+    _lastFullRefresh = _baselineLastProgress = NSProcessInfo.processInfo.systemUptime;
+    if (!continuingSizeCorrection) _baselineStarted = _lastFullRefresh;
     _baselineRequestSent = NO;
     _dirty = NO; _cursorPositionKnown = NO; _cursorPositionDirty = NO; _cursorDirty = YES;
     [self applyCoverageLayout:client]; return YES;
@@ -1706,6 +1725,7 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     // A same-geometry layout can signal an agent handoff that dropped arming.
     _automaticUpdatePending = YES;
     [_lock lock];
+    BOOL wasWaitingForCorrection = [self waitingForStartupSizeCorrectionLocked];
     BOOL previousPhysicalCatalogue = _coverageLayoutValid && _desktopCatalogueLayout.count > 0 && !_desktopResizeVirtualLayout;
     BOOL physicalCatalogueRecovery = parsed && !selectedCatalogue && previousPhysicalCatalogue && !probeNewVirtual
         && CompanionVNCBE32((const uint8_t *)body.bytes + 10) == UINT32_MAX
@@ -1780,10 +1800,12 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     if (_inputOnly && _established && (changed || hadLayout != parsed)) _controlInputRevision++;
 #endif
     if (changed || _nativeGestureLayout != gestureLayout) [self retireNativeGesturesLocked];
-    _nativeGestureLayout = gestureLayout; [_lock unlock];
+    _nativeGestureLayout = gestureLayout;
+    BOOL waitingForCorrection = [self waitingForStartupSizeCorrectionLocked];
+    [_lock unlock];
     if ((changed || firstMatchingLayout || startsVirtualImage || firstVirtualSourceLayout) && _coverage.seen && !adoptedLayout) {
         // Hot-plug/rearrangement also retires the old baseline without blanking its image.
-        if (![self resetBaseline:client]) _extensionFailed = YES;
+        if (![self resetBaseline:client continuingSizeCorrection:wasWaitingForCorrection && waitingForCorrection]) _extensionFailed = YES;
         else _desktopRefreshPending = YES;
     } else { [self applyCoverageLayout:client]; }
     if (parsed) {
@@ -1816,6 +1838,8 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
         _desktopCatalogueLayout = decoded; _desktopCatalogue = layout; _desktopResizeDisplays = [views copy];
     }
     [_lock unlock];
+    // The decoder sends its incremental request before the outer loop resumes.
+    if (waitingForCorrection) [self configureFramebufferRequests:client];
     // Each snapshot owns its connection and presentation version. Keep valid
     // same-epoch callbacks in order: a queued frame needs its preceding layout.
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -1899,10 +1923,10 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     BOOL interactive = _baselinePresented; NSUInteger updates = _updates, cursors = _cursorPositions + _cursorShapes; [_lock unlock];
     NSUInteger before = UnreadRFBBytes(client);
     double cpuStarted = WorkerCPUTimeMS(), started = NSProcessInfo.processInfo.systemUptime;
-    unsigned int ordinaryReadTimeout = client->readTimeout;
+    _ordinaryReadTimeout = client->readTimeout;
     readFailure = 0;
     BOOL handled = HandleRFBServerMessage(client);
-    client->readTimeout = ordinaryReadTimeout; _readingVirtualImagePixels = NO;
+    client->readTimeout = _ordinaryReadTimeout; _readingVirtualImagePixels = NO;
     if (handled && !_extensionFailed) handled = [self checkVirtualImageDeadline:NSProcessInfo.processInfo.systemUptime];
     double elapsedMS = (NSProcessInfo.processInfo.systemUptime - started) * 1000, cpuEnded = WorkerCPUTimeMS();
     double cpuMS = cpuStarted >= 0 && cpuEnded >= cpuStarted ? cpuEnded - cpuStarted : 0;

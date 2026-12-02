@@ -712,6 +712,7 @@
     "virtualLayoutFirstSizeCorrectionScreenID": 0,
     "confirmedVirtualStartupImage": {
       "maximumFreshBaselinesAfterMetadataRetries": 1,
+      "fullRefreshesWhileSizeMismatches": 0,
       "duplicateNewFBSizePreservesCoverage": true,
       "extraFullRefreshesForDuplicateNewFBSize": 0
     },

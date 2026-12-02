@@ -109,13 +109,16 @@ still apply. When the Mac already reports a virtual display, verification
 continues to require a complete fresh image matching that layout before the
 viewer accepts the mode or requests a different size. If metadata probes and
 full-refresh retries yielded no pixels, the first validated single-display
-virtual layout starts one fresh baseline. Request the full image and count its
-deadline and retry allowance from that layout. Repeated matching layout reports
-keep the same allowance. While assembling this first image, a classic NewFBSize
-announcement matching both the framebuffer and the validated layout preserves
-received pixels and the deadline without requesting another full image.
-If a complete image has different dimensions, keep reading for the size
-correction with input blocked.
+virtual layout starts one fresh baseline. Count its deadline and retry allowance
+from that layout. Request the full image once the framebuffer dimensions match.
+On ordinary startup, if the dimensions differ, keep reading for a size correction
+with input blocked. Suppress full refreshes for the obsolete size, including
+retries. If the size still differs eight seconds after the first virtual layout,
+the baseline expires even if every pixel at the old size has arrived.
+Repeated matching layout reports keep the same allowance. While assembling this
+first image, a classic NewFBSize announcement matching both the framebuffer and
+the validated layout preserves received pixels and the deadline without
+requesting another full image.
 An ExtendedDesktopSize correction matching that virtual layout may carry screen
 ID zero. Apply the corrected geometry and wait for a complete frame at that size.
 Generic resize APIs remain blocked during a handoff.

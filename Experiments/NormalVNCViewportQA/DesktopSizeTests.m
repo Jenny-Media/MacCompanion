@@ -2285,6 +2285,67 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
         }
     }];
 }
+- (void)testMismatchedVirtualStartupSourceSkipsObsoleteFullRequestsAndExpiresAtBaselineDeadline {
+    NSDictionary *fixture = self.fixture;
+    NSDictionary *source = fixture[@"layoutCases"][2];
+    NSDictionary *baseline = fixture[@"baselineRefreshPolicy"];
+    NSNumber *expectedRequests = fixture[@"displayModeHandoffPolicy"][@"confirmedVirtualStartupImage"][@"fullRefreshesWhileSizeMismatches"];
+    [self withVirtualStartupSession:^(CompanionVNCSession *session, rfbClient *client, int peer, NSDictionary *serverInit) {
+        XCTAssertNotEqualObjects(serverInit[@"pixelHeight"], source[@"pixelHeight"]);
+        XCTAssertEqualObjects(session.diagnosticCounters[@"baselineReceivedPixels"], @0);
+        [self deliverLayout:source session:session client:client peer:peer];
+        XCTAssertEqualObjects(session.diagnosticCounters[@"layoutVirtual"], @YES);
+        XCTAssertEqualObjects(session.diagnosticCounters[@"layoutHeight"], source[@"pixelHeight"]);
+        XCTAssertEqual(client->height, [serverInit[@"pixelHeight"] intValue]);
+        XCTAssertTrue([session configureDesktopUpdates:client]);
+        XCTAssertEqual(client->updateRect.w, 1);
+        XCTAssertEqual(client->updateRect.h, 1);
+
+        double started = [[session valueForKey:@"baselineStarted"] doubleValue];
+        double deadline = started + [baseline[@"deadlineSeconds"] doubleValue];
+        XCTAssertTrue([session maintainDesktopBaseline:client now:started]);
+        XCTAssertTrue([session maintainDesktopBaseline:client now:started + [baseline[@"stallSeconds"] doubleValue]]);
+
+        // The peer repeats the obsolete ServerInit size, then finishes its old image.
+        [self queueFramebufferResizeOnPeer:peer width:client->width height:client->height extendedScreenID:nil];
+        XCTAssertTrue([session handleServerMessage:client]);
+        XCTAssertEqualObjects([session valueForKey:@"baselineStarted"], @(started));
+        XCTAssertTrue([session configureDesktopUpdates:client]);
+        XCTAssertEqual(client->updateRect.w, 1);
+        XCTAssertEqual(client->updateRect.h, 1);
+        client->GotFillRect(client, 0, 0, client->width, client->height, 0x00112233);
+        client->GotFrameBufferUpdate(client, 0, 0, client->width, client->height);
+        XCTAssertEqualObjects(session.diagnosticCounters[@"baselineReceivedPixels"], @(client->width * client->height));
+        [session publishFrame:client];
+        XCTAssertFalse([[session valueForKey:@"framePending"] boolValue]);
+        XCTAssertFalse(session.desktopFrameReady);
+        XCTAssertFalse([session tryClickX:1 y:1 mask:1]);
+        XCTAssertTrue([session maintainDesktopBaseline:client now:deadline - 0.25]);
+        XCTAssertEqualObjects(session.diagnosticCounters[@"failureStage"], @0);
+        XCTAssertFalse([session maintainDesktopBaseline:client now:deadline]);
+        XCTAssertEqualObjects(session.diagnosticCounters[@"failureStage"], @102);
+        XCTAssertEqualObjects(session.diagnosticCounters[@"presentedFrames"], @0);
+
+        // Inspect all writes, including the retry opportunity and the decoder's routine pull.
+        NSUInteger fullRequests = 0;
+        uint8_t request[10];
+        ssize_t length;
+        while ((length = recv(peer, request, sizeof(request), MSG_DONTWAIT)) > 0) {
+            XCTAssertEqual(length, (ssize_t)sizeof(request));
+            if (length != sizeof(request)) break;
+            XCTAssertEqual(request[0], rfbFramebufferUpdateRequest);
+            XCTAssertEqual(CompanionVNCBE16(request + 2), 0);
+            XCTAssertEqual(CompanionVNCBE16(request + 4), 0);
+            int width = CompanionVNCBE16(request + 6), height = CompanionVNCBE16(request + 8);
+            if (request[1] == 0 && width == client->width && height == client->height) fullRequests++;
+            else {
+                XCTAssertEqual(width, 1);
+                XCTAssertEqual(height, 1);
+            }
+        }
+        XCTAssertEqualObjects(@(fullRequests), expectedRequests);
+    }];
+}
 - (void)testVirtualStartupAcceptsScreenIDZeroSizeCorrectionAfterVirtualLayout {
     NSNumber *screenID = self.fixture[@"displayModeHandoffPolicy"][@"virtualLayoutFirstSizeCorrectionScreenID"];
     XCTAssertEqualObjects(screenID, @0);
