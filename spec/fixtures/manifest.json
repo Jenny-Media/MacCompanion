@@ -801,7 +801,7 @@
       "path": "direct-screen-sharing-v1.json",
       "kind": "directScreenSharing.v1",
       "expect": "valid",
-      "canonicalSHA256": "737f99a370fbfcafb8d78a98111c66d291309ce623a8c7dc17e8bbf1106072f4"
+      "canonicalSHA256": "64998011c51643ae43db8be66abb37cf5f0752e163e96f5762762d0998a948c5"
     },
     {
       "path": "native-macos-client-v1.json",

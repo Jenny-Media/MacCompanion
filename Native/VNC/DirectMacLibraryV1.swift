@@ -165,7 +165,7 @@ enum DesktopCredentialStoreV1 {
     static let removed = Notification.Name("DirectMacLibraryRemovedV1")
     struct Removal: Sendable { let libraryURL: URL; let ids: Set<UUID> }
     struct CloudChange: Codable, Equatable, Sendable {
-        enum Kind: String, Codable, Sendable { case initial, edit, remove, restoreRemoval }
+        enum Kind: String, Codable, Sendable { case initial, edit, discovery, remove, restoreRemoval }
         var token = UUID()
         let kind: Kind
     }
@@ -247,7 +247,7 @@ enum DesktopCredentialStoreV1 {
         if let changes = file.cloudChanges {
             let live = Set(file.macs.map(\.id))
             guard changes.count <= 8192, changes.allSatisfy({ id, change in
-                let expectsRow = change.kind == .initial || change.kind == .edit
+                let expectsRow = change.kind == .initial || change.kind == .edit || change.kind == .discovery
                 return live.contains(id) == expectsRow
             }) else { throw DirectMacRecordV1.LibraryFailure.invalid }
         }
@@ -352,7 +352,7 @@ enum DesktopCredentialStoreV1 {
         do {
             let changed = zip(macs, next).filter { $0 != $1 }.map { $1.id }
             var changes = cloudChanges
-            for id in changed { changes[id] = .init(kind: changes[id]?.kind == .edit ? .edit : .initial) }
+            for id in changed { changes[id] = .init(kind: changes[id]?.kind ?? .discovery) }
             try write(next, changes: changes); changed.forEach { localChange?($0) }
         } catch { failure = "Detected Mac details couldn’t be saved. Your saved Macs are kept." }
     }

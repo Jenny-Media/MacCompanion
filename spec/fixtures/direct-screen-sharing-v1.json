@@ -987,10 +987,23 @@
       "maximumVersions": 512,
       "legacyImport": {
         "firstFetchUnrelatedRevision": 10,
+        "automaticDiscoveryPreservesMigrationOrdering": true,
         "initialRevisionForUneditedMac": 1,
         "minimumRevisionForExplicitRemoval": 2,
         "laterDeletionRevision": 2,
         "visibleAfterDeletion": false
+      },
+      "interruptedReset": {
+        "unknownOutcomeRequiresExplicitRetry": true,
+        "confirmedDeletionCompactsBeforeUpload": true,
+        "acknowledgedLiveCopyReappears": false
+      },
+      "legacyRestoreMarker": {
+        "affectedIDsAloneMintRevision": false
+      },
+      "legacyPendingUpload": {
+        "sharedSourceWriterIdentifiesPendingPayload": true,
+        "ambiguousPeerPayloadReassigned": false
       },
       "committedRestoreRemoval": {
         "syncEnabledAtRestore": false,

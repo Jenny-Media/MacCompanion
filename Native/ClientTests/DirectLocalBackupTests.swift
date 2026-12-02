@@ -219,6 +219,38 @@ import Security
         XCTAssertEqual(restartedLibrary.macs, expected)
         XCTAssertEqual(try DirectMacLibraryV1.readRecords(at: restartedLibrary.storageURL), expected)
     }
+    func testLegacyBareRestoreMarkerCannotAdvanceAnUnchangedOrAbsentMac() async throws {
+        let fixture = try BackupFixture(name: "Before Restore")
+        defer { fixture.clean() }
+        let original = try writeUnmarkedLibrary(fixture)
+        let absent = try DirectMacRecordV1.normalized(name: "Remote", address: "remote.invalid")
+        let peer = UUID(), unrelated = DirectCloudVersion(id: UUID(), writer: peer, revision: 10, mac: nil, preferences: nil)
+        let known = [original, absent].map {
+            DirectCloudVersion(id: $0.id, writer: peer, revision: 1, mac: $0, preferences: .init(mac: $0.id))
+        }
+        struct OldJournal: Encodable { var schema = 1; let versions: [DirectCloudVersion] }
+        struct OldMarker: Encodable { let ids: Set<UUID> }
+        let url = fixture.directory.appending(path: "cloud.json")
+        try JSONEncoder().encode(OldJournal(versions: known + [unrelated])).write(to: url)
+        // 1.1.4 staged just these IDs before writing even the pending rollback snapshot.
+        try FileManager.default.createDirectory(at: fixture.recoveryDirectory, withIntermediateDirectories: true)
+        try JSONEncoder().encode(OldMarker(ids: [original.id, absent.id])).write(to: fixture.recoveryDirectory.appending(path: "sync-reconciliation.json"))
+        let suite = UUID().uuidString, defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let transport = BackupMemoryTransport()
+        let deleted = DirectCloudVersion(id: original.id, writer: peer, revision: 2, mac: nil, preferences: nil)
+        for value in [deleted, known[1]] { try transport.write(JSONEncoder().encode(value), account: value.account) }
+        let cloud = DirectCloudSyncV1(defaults: defaults, url: url, transport: transport, writerID: UUID(),
+            localBackupDirectory: fixture.recoveryDirectory)
+        cloud.attach(fixture.library)
+        cloud.setEnabled(true)
+        for _ in 0..<500 where cloud.busy { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(cloud.busy)
+        XCTAssertNil(cloud.recovery)
+        XCTAssertEqual(fixture.library.macs, [absent])
+        XCTAssertEqual(try transport.read().count, 2)
+    }
+
     func testRestartAfterRestoreJournalCommitKeepsOriginalRemovalRevision() async throws {
         let target = try BackupFixture(name: "Removed Mac")
         defer { target.clean() }

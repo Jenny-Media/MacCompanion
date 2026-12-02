@@ -961,7 +961,9 @@ remote history. If that Mac has no observed version, its initial revision is 1
 regardless of the revisions of other Macs. An explicit edit to an existing
 unversioned Mac, including a change to its synced preferences, or an explicit
 removal MUST use revision 2 or higher so it supersedes an unchanged migration
-record from any writer. Equal revisions retain their device UUID tie-break.
+record from any writer. Automatic discovery can update local display metadata
+without establishing an edit to an unversioned Mac. Its first valid comparison
+uses the same rules as unchanged migration. Equal revisions retain their device UUID tie-break.
 
 Assign a revision once for each committed local sync change. A retry uses the
 recorded change and its revision. The local commit and its acknowledgment may
@@ -972,7 +974,14 @@ unpublished changes under its own writer ID with their recorded revisions.
 This includes an initial revision whose upload has yet to succeed. A cloud
 reset can discard acknowledged payloads while retaining each writer's issued
 revision watermark. An already-published Mac reseeded after reset receives a
-new revision. Rewriting unchanged synced preferences never advances a revision.
+new revision. Before deleting Mac service items, persist the reset intent.
+After an interrupted request with unknown service outcome, keep sync off until
+explicit deletion retry. After confirmed deletion, finish local journal compaction
+before admitting uploads. Retrying local cleanup must preserve subsequent remote
+writes. For a legacy journal that marked pending IDs only, recover the source
+writer from the marked versions when uniquely identifiable or still on the same
+device. Preserve the recorded authorship of ambiguous versions. Rewriting
+unchanged synced preferences never advances a revision.
 
 An iOS backup restore pauses sync. After commit or rollback, reconcile the
 affected IDs against the library on disk. For a removed Mac with locally known
@@ -980,7 +989,10 @@ sync history, journal a tombstone above the locally known revisions before the
 next cloud read. When sync resumes, a live peer version that outranks this
 tombstone by revision and writer restores the Mac, even if the peer wrote it
 before the backup restore. After rollback, use the recovered library and never
-publish a removal based solely on the temporary replacement.
+publish a removal based solely on the temporary replacement. Older restore markers
+that contain only affected IDs predate the commit point. Replay evidenced library
+changes and ordinary migration for those rows. Such a marker alone cannot
+establish a local edit or deletion.
 
 For a Mac removed by a committed restore with no locally known version, retain
 its ID durably across restarts. A cloud read that omits the Mac leaves the
