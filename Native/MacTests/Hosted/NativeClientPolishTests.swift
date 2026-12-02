@@ -202,7 +202,7 @@ import XCTest
             XCTAssertEqual(try TerminalKeyLibraryStore.load().keys.count, 1, "Removing a reference keeps an explicitly imported copy")
         }
     }
-    func testSuccessfulDiskKeySSHLoginDoesNotImportTheKey() async throws {
+    func testSuccessfulDiskKeySSHLoginPreservesNewerAccountWithoutImportingTheKey() async throws {
         try await isolatedKeys {
             let (access, defaults, suite) = try await self.access()
             defer { defaults.removePersistentDomain(forName: suite) }
@@ -224,7 +224,11 @@ import XCTest
             let session = DirectTerminalSession(mac: mac)
             defer { session.stop(); try? TerminalSecretStore.remove(mac.id) }
             let file = try XCTUnwrap(MacSSHKeyFileStore.selected(mac.id)?.file)
-            session.connect(username: "synthetic", password: "", remember: false, key: try file.read(passphrase: ""), keyFileID: fileID)
+            let selection = try XCTUnwrap(MacSSHKeyFileStore.loginSelection(fileID: fileID, macID: mac.id, fingerprint: file.fingerprint))
+            let parsed = try await Task.detached { try file.read(passphrase: "") }.value
+            // Another window can change the saved account before the prepared key reaches the session.
+            try MacSSHKeyFileStore.rememberAccount("newer-account", selection: selection)
+            session.connect(username: "synthetic", key: parsed, fileSelection: selection)
             try await self.wait { session.trust != nil || !session.connecting }
             XCTAssertNotNil(session.trust, session.status); XCTAssertEqual(record.keyRequests, 0)
             session.answerTrust(true)
@@ -233,7 +237,7 @@ import XCTest
             XCTAssertEqual(record.passwordRequests, 0)
             XCTAssertTrue(try TerminalKeyLibraryStore.load().keys.isEmpty)
             XCTAssertNil(try TerminalSecretStore.sshKey(mac.id))
-            XCTAssertEqual(try MacSSHKeyFileStore.selected(mac.id)?.username, "synthetic")
+            XCTAssertEqual(try MacSSHKeyFileStore.selected(mac.id)?.username, "newer-account")
             XCTAssertEqual(try file.read(passphrase: "").seed, original.rawRepresentation)
             session.stop(); try await server.close()
         }

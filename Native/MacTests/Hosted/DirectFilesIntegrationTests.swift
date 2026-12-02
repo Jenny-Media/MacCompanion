@@ -205,15 +205,18 @@ private struct FilesTestWindowRoot: View {
             try save(library)
             let files = useTerminal ? nil : DirectFilesSession(mac: mac)
             let terminal = useTerminal ? DirectTerminalSession(mac: mac) : nil
-            func start(_ username: String) {
+            func start(_ username: String) throws {
                 files?.connect(username: username, password: "", key: key, remember: false, keyFileID: file.id)
-                terminal?.connect(username: username, password: "", remember: false, key: key, keyFileID: file.id)
+                if let terminal {
+                    let selection = try XCTUnwrap(MacSSHKeyFileStore.loginSelection(fileID: file.id, macID: mac.id, fingerprint: key.fingerprint))
+                    terminal.connect(username: username, key: key, fileSelection: selection)
+                }
             }
             func stop() { files?.disconnect(); terminal?.stop() }
             func connecting() -> Bool { files.map { $0.phase == .connecting } ?? terminal!.connecting }
             func ready() -> Bool { files.map { $0.phase == .ready } ?? terminal!.connected }
             defer { files?.close(); terminal?.stop(); try? TerminalSecretStore.remove(mac.id) }
-            start(item.login == "rejected" ? "rejected-synthetic" : "synthetic")
+            try start(item.login == "rejected" ? "rejected-synthetic" : "synthetic")
             try await wait { files?.trust != nil || terminal?.trust != nil || !connecting() }
             XCTAssertTrue(files?.trust != nil || terminal?.trust != nil, item.id)
             XCTAssertEqual(record.keyRequests, 0, "Changes occur before authentication: \(item.id)")
@@ -232,7 +235,7 @@ private struct FilesTestWindowRoot: View {
             XCTAssertEqual(ready(), item.login != "rejected" && item.login != "cancelled", item.id)
             if item.login == "repeated" {
                 XCTAssertEqual(try MacSSHKeyFileStore.selected(mac.id)?.username, "synthetic", item.id)
-                stop(); start("synthetic-second"); try await wait { !connecting() }
+                stop(); try start("synthetic-second"); try await wait { !connecting() }
                 XCTAssertTrue(ready(), item.id)
             }
             let saved = try MacSSHKeyFileStore.load()
