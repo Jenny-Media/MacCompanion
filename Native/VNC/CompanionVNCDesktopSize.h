@@ -130,8 +130,12 @@ static inline bool CompanionVNCBaselineTimedOut(double elapsed) {
 
 // Baseline retries repair stalled coverage. A matched virtual layout has its own deadline.
 enum { CompanionVNCBaselineWait = 0, CompanionVNCBaselineRetry = 1, CompanionVNCBaselineExpired = 2 };
-static inline int CompanionVNCBaselineRefreshAction(double elapsed, double requestAge, double progressAge, unsigned retries, bool virtualImage) {
-    if (!isfinite(requestAge) || (virtualImage ? CompanionVNCVirtualImageTimedOut(elapsed, progressAge)
-        : CompanionVNCBaselineTimedOut(elapsed) || !isfinite(progressAge))) return CompanionVNCBaselineExpired;
+static inline int CompanionVNCBaselineRetryAction(double requestAge, double progressAge, unsigned retries) {
+    if (!isfinite(requestAge) || !isfinite(progressAge)) return CompanionVNCBaselineExpired;
     return retries < 2 && requestAge >= 1 && progressAge >= 1 ? CompanionVNCBaselineRetry : CompanionVNCBaselineWait;
+}
+static inline int CompanionVNCBaselineRefreshAction(double elapsed, double requestAge, double progressAge, unsigned retries, bool virtualImage) {
+    if (virtualImage ? CompanionVNCVirtualImageTimedOut(elapsed, progressAge) : CompanionVNCBaselineTimedOut(elapsed))
+        return CompanionVNCBaselineExpired;
+    return CompanionVNCBaselineRetryAction(requestAge, progressAge, retries);
 }

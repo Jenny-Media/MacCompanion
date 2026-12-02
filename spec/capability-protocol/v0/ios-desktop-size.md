@@ -109,16 +109,23 @@ still apply. When the Mac already reports a virtual display, verification
 continues to require a complete fresh image matching that layout before the
 viewer accepts the mode or requests a different size. If metadata probes and
 full-refresh retries yielded no pixels, the first validated single-display
-virtual layout starts one fresh baseline. Count its deadline and retry allowance
-from that layout. Request the full image once the framebuffer dimensions match.
-On ordinary startup, if the dimensions differ, keep reading for a size correction
-with input blocked. Suppress full refreshes for the obsolete size, including
-retries. If the size still differs eight seconds after the first virtual layout,
-the baseline expires even if every pixel at the old size has arrived.
-Repeated matching layout reports keep the same allowance. While assembling this
-first image, a classic NewFBSize announcement matching both the framebuffer and
-the validated layout preserves received pixels and the deadline without
-requesting another full image.
+virtual layout starts one fresh baseline with a new retry allowance. Repeated
+matching layouts retain that allowance. Request the full image once the
+framebuffer dimensions match.
+On ordinary Virtual Display startup, the first validated single-display virtual
+layout starts one twenty-second deadline for presenting a complete image matching
+the current virtual layout. If the framebuffer dimensions differ, keep reading
+for a size correction with input blocked and suppress full refreshes for the
+obsolete size, including retries. Size corrections, repeated or changing display
+metadata, and pixel progress all use the time remaining from that first layout.
+The deadline also applies while a socket read or write is blocked. At expiry,
+end the pending startup with its recoverable desktop loading error. Presentation,
+interruption or retirement disarms this owner's deadline. A late timer cannot
+interrupt a completed startup or a replacement connection. Explicit virtual-size
+requests and their replacement connections follow the image deadlines below.
+While assembling this first image, a classic NewFBSize announcement matching
+both the framebuffer and the validated layout preserves received pixels and the
+deadline without requesting another full image.
 An ExtendedDesktopSize correction matching that virtual layout may carry screen
 ID zero. Apply the corrected geometry and wait for a complete frame at that size.
 Generic resize APIs remain blocked during a handoff.

@@ -2793,11 +2793,22 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (target == 0) [self restoreSavedDisplay];
 }
 - (void)expireDisplayModeVerification:(CompanionVNCSession *)owner generation:(NSUInteger)generation {
-    if (self.session != owner || ![self.displayHandoff.verificationDeadline isEqual:@(generation)]
-        || !self.displayHandoff.active || !self.connectionForegroundAvailable) return;
-    // Written requests and a matching replacement layout use phase deadlines.
+    CompanionVNCDisplayHandoff *handoff = self.displayHandoff;
+    if (self.session != owner || ![handoff.verificationDeadline isEqual:@(generation)]
+        || !handoff.active || !self.connectionForegroundAvailable) return;
+    if (handoff.targetPreset > 0 && !handoff.resizeRequested && owner.replacementVirtualDisplayPreset == 0) {
+        // The first image may already be presented while its readiness callback is queued.
+        [self updateDisplayModeRestoration];
+        if (self.session != owner || ![handoff.verificationDeadline isEqual:@(generation)]) return;
+        if (owner.waitingForVirtualStartupImage || handoff.resizeRequested) {
+            // The session bounds the image wait. Keep a guard for any subsequent unwritten request.
+            [handoff retireVerification];
+            [self armDisplayModeVerification];
+            return;
+        }
+    }
     if (owner.waitingForReplacementVirtualImage
-        || (self.displayHandoff.resizeRequested && [owner.diagnosticCounters[@"probeRequestWritten"] boolValue])) return;
+        || (handoff.resizeRequested && [owner.diagnosticCounters[@"probeRequestWritten"] boolValue])) return;
     NSInteger failure = self.displayHandoff.targetPreset > 0 ? 117 : 118;
     [self retireDisplayModeOwner]; [self showConnectionFailureStage:failure]; [self reportDiagnostics:self.latestCounters];
 }

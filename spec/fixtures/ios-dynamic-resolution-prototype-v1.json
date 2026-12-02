@@ -711,6 +711,7 @@
     "virtualSourceImageMustMatchLayout": true,
     "virtualLayoutFirstSizeCorrectionScreenID": 0,
     "confirmedVirtualStartupImage": {
+      "presentationDeadlineSeconds": 20,
       "maximumFreshBaselinesAfterMetadataRetries": 1,
       "fullRefreshesWhileSizeMismatches": 0,
       "duplicateNewFBSizePreservesCoverage": true,

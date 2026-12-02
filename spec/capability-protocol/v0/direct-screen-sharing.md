@@ -1043,8 +1043,10 @@ while waiting; queued images from an older allocation/lifecycle epoch are reject
 The existing initial nonincremental request remains. An incomplete baseline may
 request up to two additional nonincremental refreshes, at least one second apart.
 After eight seconds without a complete baseline, end with a recoverable desktop
-loading error. No infinite retries, content inspection, or input replay. Diagnostics
-contain only readiness, rectangle/pixel counts and refresh counts, never pixels.
+loading error. The iOS Virtual Display startup and resize exceptions use the
+deadlines in [iOS Desktop Size](ios-desktop-size.md). No infinite retries, content
+inspection, or input replay. Diagnostics contain only readiness, rectangle/pixel
+counts and refresh counts, never pixels.
 
 ## Saved login editing
 

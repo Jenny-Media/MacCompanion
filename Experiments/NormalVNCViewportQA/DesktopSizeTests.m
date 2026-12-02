@@ -6,6 +6,7 @@
 #import "CompanionVNCMenu.h"
 #import <rfb/rfbclient.h>
 #import <arpa/inet.h>
+#import <errno.h>
 #import <sys/socket.h>
 #import <unistd.h>
 #import <fcntl.h>
@@ -20,6 +21,8 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
 - (BOOL)requestDesktopSizeWidth:(double)width height:(double)height;
 - (BOOL)requestDesktopDisplayID:(uint32_t)identifier;
 - (void)configureClient:(rfbClient *)client;
+- (BOOL)registerSocket:(int)socket;
+- (BOOL)expireVirtualStartupIfNeededLocked:(double)now;
 - (BOOL)allocate:(rfbClient *)client;
 - (BOOL)installDesktopReadService:(rfbClient *)client;
 - (void)processConnectedClient:(rfbClient *)client;
@@ -91,6 +94,7 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
 @end
 @interface DesktopSizeSession : CompanionVNCSession
 @property BOOL usable, available;
+@property BOOL awaitingFirstFrame;
 @property BOOL ended;
 @property NSInteger expiredStage;
 @property NSInteger requests, lastPreset;
@@ -106,7 +110,7 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
 - (BOOL)running { return !self.ended; }
 - (BOOL)established { return self.usable; }
 - (BOOL)connected { return self.usable; }
-- (BOOL)desktopFrameReady { return self.usable; }
+- (BOOL)desktopFrameReady { return self.usable && !self.awaitingFirstFrame; }
 - (BOOL)desktopSizeAvailable { return self.available; }
 - (NSDictionary *)diagnosticCounters { return self.snapshot ?: @{}; }
 - (NSInteger)expiredVirtualDisplayHandoffStageAtTime:(NSTimeInterval)now { return self.expiredStage; }
@@ -2285,15 +2289,18 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
         }
     }];
 }
-- (void)testMismatchedVirtualStartupSourceSkipsObsoleteFullRequestsAndExpiresAtBaselineDeadline {
+- (void)testMismatchedVirtualStartupSourceSkipsObsoleteFullRequestsUntilItsPresentationDeadline {
     NSDictionary *fixture = self.fixture;
     NSDictionary *source = fixture[@"layoutCases"][2];
     NSDictionary *baseline = fixture[@"baselineRefreshPolicy"];
-    NSNumber *expectedRequests = fixture[@"displayModeHandoffPolicy"][@"confirmedVirtualStartupImage"][@"fullRefreshesWhileSizeMismatches"];
+    NSDictionary *policy = fixture[@"displayModeHandoffPolicy"][@"confirmedVirtualStartupImage"];
     [self withVirtualStartupSession:^(CompanionVNCSession *session, rfbClient *client, int peer, NSDictionary *serverInit) {
         XCTAssertNotEqualObjects(serverInit[@"pixelHeight"], source[@"pixelHeight"]);
         XCTAssertEqualObjects(session.diagnosticCounters[@"baselineReceivedPixels"], @0);
+        XCTAssertEqualObjects([session valueForKey:@"virtualStartupDeadline"], @0);
+        double before = NSProcessInfo.processInfo.systemUptime;
         [self deliverLayout:source session:session client:client peer:peer];
+        double after = NSProcessInfo.processInfo.systemUptime;
         XCTAssertEqualObjects(session.diagnosticCounters[@"layoutVirtual"], @YES);
         XCTAssertEqualObjects(session.diagnosticCounters[@"layoutHeight"], source[@"pixelHeight"]);
         XCTAssertEqual(client->height, [serverInit[@"pixelHeight"] intValue]);
@@ -2301,15 +2308,18 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
         XCTAssertEqual(client->updateRect.w, 1);
         XCTAssertEqual(client->updateRect.h, 1);
 
-        double started = [[session valueForKey:@"baselineStarted"] doubleValue];
-        double deadline = started + [baseline[@"deadlineSeconds"] doubleValue];
+        double deadline = [[session valueForKey:@"virtualStartupDeadline"] doubleValue];
+        double budget = [policy[@"presentationDeadlineSeconds"] doubleValue];
+        XCTAssertGreaterThanOrEqual(deadline, before + budget);
+        XCTAssertLessThanOrEqual(deadline, after + budget);
+        double started = deadline - budget;
         XCTAssertTrue([session maintainDesktopBaseline:client now:started]);
         XCTAssertTrue([session maintainDesktopBaseline:client now:started + [baseline[@"stallSeconds"] doubleValue]]);
 
         // The peer repeats the obsolete ServerInit size, then finishes its old image.
         [self queueFramebufferResizeOnPeer:peer width:client->width height:client->height extendedScreenID:nil];
         XCTAssertTrue([session handleServerMessage:client]);
-        XCTAssertEqualObjects([session valueForKey:@"baselineStarted"], @(started));
+        XCTAssertEqualObjects([session valueForKey:@"virtualStartupDeadline"], @(deadline));
         XCTAssertTrue([session configureDesktopUpdates:client]);
         XCTAssertEqual(client->updateRect.w, 1);
         XCTAssertEqual(client->updateRect.h, 1);
@@ -2343,7 +2353,101 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
                 XCTAssertEqual(height, 1);
             }
         }
-        XCTAssertEqualObjects(@(fullRequests), expectedRequests);
+        XCTAssertEqualObjects(@(fullRequests), policy[@"fullRefreshesWhileSizeMismatches"]);
+    }];
+}
+- (void)testVirtualStartupKeepsOneDeadlineThroughPhysicalMetadataAndLateSizeCorrection {
+    NSDictionary *source = self.fixture[@"layoutCases"][2];
+    NSDictionary *physical = self.fixture[@"layoutCases"][0];
+    for (NSNumber *presentInTime in @[@YES, @NO]) {
+        [self withVirtualStartupSession:^(CompanionVNCSession *session, rfbClient *client, int peer, NSDictionary *serverInit) {
+            XCTAssertNotEqualObjects(serverInit[@"pixelHeight"], source[@"pixelHeight"]);
+            [self deliverLayout:source session:session client:client peer:peer];
+            double deadline = [[session valueForKey:@"virtualStartupDeadline"] doubleValue];
+            for (NSDictionary *announcement in @[physical, source, source]) {
+                [self deliverLayout:announcement session:session client:client peer:peer];
+                XCTAssertEqualObjects(session.diagnosticCounters[@"layoutVirtual"], announcement[@"virtual"]);
+                XCTAssertEqualObjects([session valueForKey:@"virtualStartupDeadline"], @(deadline));
+            }
+
+            XCTAssertTrue([session maintainDesktopBaseline:client now:deadline - 1]);
+            [self queueFramebufferResizeOnPeer:peer width:[source[@"pixelWidth"] intValue] height:[source[@"pixelHeight"] intValue] extendedScreenID:nil];
+            XCTAssertTrue([session handleServerMessage:client]);
+            XCTAssertEqual(client->height, [source[@"pixelHeight"] intValue]);
+            XCTAssertEqualObjects([session valueForKey:@"virtualStartupDeadline"], @(deadline));
+            [session updatedX:0 y:0 width:client->width height:client->height - 1];
+            XCTAssertTrue([session maintainDesktopBaseline:client now:deadline - 0.25]);
+            XCTAssertFalse(session.desktopFrameReady);
+            [session updatedX:0 y:client->height - 1 width:client->width height:1];
+            if (presentInTime.boolValue) {
+                [self assertVirtualFramePresented:session client:client];
+                NSLock *lock = [session valueForKey:@"lock"];
+                [lock lock];
+                BOOL expired = [session expireVirtualStartupIfNeededLocked:deadline];
+                [lock unlock];
+                XCTAssertFalse(expired);
+                XCTAssertEqualObjects(session.diagnosticCounters[@"failureStage"], @0);
+                XCTAssertTrue(session.desktopFrameReady);
+            } else {
+                [session publishFrame:client];
+                XCTAssertTrue([[session valueForKey:@"framePending"] boolValue]);
+                XCTAssertFalse([session maintainDesktopBaseline:client now:deadline]);
+                XCTestExpectation *drained = [self expectationWithDescription:@"Queued frame handled after expiry"];
+                dispatch_async(dispatch_get_main_queue(), ^{ [drained fulfill]; });
+                [self waitForExpectations:@[drained] timeout:2];
+                XCTAssertFalse(session.desktopFrameReady);
+                XCTAssertEqualObjects(session.diagnosticCounters[@"failureStage"], @102);
+                XCTAssertEqualObjects(session.diagnosticCounters[@"presentedFrames"], @0);
+            }
+        }];
+    }
+}
+- (void)testVirtualStartupWatchdogInterruptsABlockedSubscriptionWrite {
+    double budget = [self.fixture[@"displayModeHandoffPolicy"][@"confirmedVirtualStartupImage"][@"presentationDeadlineSeconds"] doubleValue];
+    [self withVirtualStartupSession:^(CompanionVNCSession *session, rfbClient *client, int peer, NSDictionary *layout) {
+        XCTAssertTrue([session registerSocket:client->sock]);
+        int yes = 1;
+        XCTAssertEqual(setsockopt(client->sock, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes)), 0);
+        uint8_t padding[4096] = {0};
+        while (send(client->sock, padding, sizeof(padding), MSG_DONTWAIT) > 0) {}
+        while (send(client->sock, padding, 1, MSG_DONTWAIT) > 0) {}
+        XCTAssertEqual(errno, EWOULDBLOCK);
+
+        [self deliverLayout:layout session:session client:client peer:peer];
+        double deadline = [[session valueForKey:@"virtualStartupDeadline"] doubleValue];
+        XCTestExpectation *finished = [self expectationWithDescription:@"Blocked subscription write interrupted"];
+        dispatch_group_t writer = dispatch_group_create();
+        dispatch_group_async(writer, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            XCTAssertFalse([session configureDesktopUpdates:client]);
+            XCTAssertGreaterThanOrEqual(NSProcessInfo.processInfo.systemUptime, deadline);
+            [finished fulfill];
+        });
+        XCTWaiterResult result = [XCTWaiter waitForExpectations:@[finished] timeout:budget + 3];
+        XCTAssertEqual(result, XCTWaiterResultCompleted);
+        if (result != XCTWaiterResultCompleted) shutdown(client->sock, SHUT_RDWR);
+        dispatch_group_wait(writer, DISPATCH_TIME_FOREVER);
+        XCTAssertEqualObjects(session.diagnosticCounters[@"failureStage"], @102);
+        XCTAssertEqualObjects(session.diagnosticCounters[@"presentedFrames"], @0);
+    }];
+}
+- (void)testVirtualStartupFrameRetiredDuringPresentationKeepsTheOriginalDeadline {
+    NSDictionary *newLayout = self.fixture[@"layoutCases"][2];
+    [self withVirtualStartupSession:^(CompanionVNCSession *session, rfbClient *client, int peer, NSDictionary *layout) {
+        [self deliverLayout:layout session:session client:client peer:peer];
+        NSNumber *deadline = [session valueForKey:@"virtualStartupDeadline"];
+        XCTestExpectation *changed = [self expectationWithDescription:@"Layout changed during frame callback"];
+        __weak CompanionVNCSession *owner = session;
+        session.frameHandler = ^(UIImage *image) {
+            [self deliverLayout:newLayout session:owner client:client peer:peer];
+            [changed fulfill];
+        };
+        [session updatedX:0 y:0 width:client->width height:client->height];
+        [session publishFrame:client];
+        [self waitForExpectations:@[changed] timeout:2];
+        session.frameHandler = nil;
+        XCTAssertEqualObjects(session.diagnosticCounters[@"presentedFrames"], @0);
+        XCTAssertEqualObjects([session valueForKey:@"virtualStartupDeadline"], deadline);
+        XCTAssertFalse(session.desktopFrameReady);
     }];
 }
 - (void)testVirtualStartupAcceptsScreenIDZeroSizeCorrectionAfterVirtualLayout {
@@ -2826,15 +2930,22 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
         session.snapshot=@{@"appleDisplayProtocol":@YES,@"layoutVirtual":@NO,@"layoutCount":@0};
         DesktopSizeViewer *viewer=[self mirrorViewerWithSession:session attempt:1];
         [viewer setValue:target forKeyPath:@"displayHandoff.targetPreset"]; viewer.restoredDesktopSizePreset=target.integerValue;
-        __block NSUInteger saves=0; viewer.desktopSizeSelectionHandler=^(NSInteger p){saves++;};
+        __block NSUInteger saves=0; viewer.desktopSizeSelectionHandler=^(NSInteger p){XCTAssertEqual(p,target.integerValue); saves++;};
         [viewer updateDisplayModeRestoration];
         XCTAssertTrue([[viewer valueForKeyPath:@"displayHandoff.active"] boolValue]);
         XCTAssertTrue(session.displayHandoffInputBlocked); XCTAssertEqual(saves,0);
         session.snapshot=self.acceptedSnapshot;
-        [viewer updateDisplayModeRestoration];
         if (target.integerValue) {
+            // The matching image was presented just before the discovery callback.
+            NSNumber *generation = [viewer valueForKeyPath:@"displayHandoff.verificationDeadline"];
+            XCTAssertNotNil(generation);
+            [viewer expireDisplayModeVerification:session generation:generation.unsignedIntegerValue];
+            XCTAssertEqual(session.requests, 0);
+            XCTAssertEqual(viewer.restoredDesktopSizePreset, target.integerValue);
+            XCTAssertFalse(session.displayHandoffInputBlocked);
             XCTAssertFalse([[viewer valueForKeyPath:@"displayHandoff.active"] boolValue]); XCTAssertEqual(saves,1);
         } else {
+            [viewer updateDisplayModeRestoration];
             XCTAssertTrue([[viewer valueForKeyPath:@"displayHandoff.retryScheduled"] boolValue]);
             XCTestExpectation *next=[self expectationWithDescription:@"late metadata starts bounded Mirror recovery"];
             dispatch_async(dispatch_get_main_queue(),^{[next fulfill];}); [self waitForExpectations:@[next] timeout:2];
@@ -2842,6 +2953,35 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
         }
         [viewer stopViewer];
     }
+}
+- (void)testDiscoveryGuardRearmsDuringVirtualImageWaitAndBoundsAnUnwrittenResize {
+    DesktopSizeSession *session = [DesktopSizeSession new];
+    DesktopSizeViewer *viewer = [self mirrorViewerWithSession:session attempt:1];
+    [viewer setValue:@1 forKeyPath:@"displayHandoff.targetPreset"];
+    session.awaitingFirstFrame = YES;
+    [viewer updateDisplayModeRestoration];
+    NSNumber *discovery = [viewer valueForKeyPath:@"displayHandoff.verificationDeadline"];
+    XCTAssertNotNil(discovery);
+
+    // A virtual layout sized for preset 2 arrives two seconds before discovery expires.
+    double budget = [self.fixture[@"displayModeHandoffPolicy"][@"confirmedVirtualStartupImage"][@"presentationDeadlineSeconds"] doubleValue];
+    [session setValue:@(NSProcessInfo.processInfo.systemUptime + budget - 2) forKey:@"virtualStartupDeadline"];
+    session.snapshot = self.acceptedSnapshot;
+    [viewer expireDisplayModeVerification:session generation:discovery.unsignedIntegerValue];
+    NSNumber *guard = [viewer valueForKeyPath:@"displayHandoff.verificationDeadline"];
+    XCTAssertGreaterThan(guard.unsignedIntegerValue, discovery.unsignedIntegerValue);
+    XCTAssertEqual(session.requests, 0);
+
+    [session setValue:@0 forKey:@"virtualStartupDeadline"];
+    session.awaitingFirstFrame = NO;
+    [viewer updateDisplayModeRestoration];
+    XCTAssertEqual(session.requests, 1);
+    XCTAssertEqual(session.lastPreset, 1);
+    session.snapshot = @{@"probeOutcome": @1, @"probeRequestWritten": @NO};
+    [viewer expireDisplayModeVerification:session generation:guard.unsignedIntegerValue];
+    XCTAssertEqualObjects([viewer valueForKeyPath:@"lastConnectionFailure.displayModeFailureStage"], @117);
+    XCTAssertEqualObjects([viewer valueForKeyPath:@"displayHandoff.failedPreset"], @1);
+    [viewer stopViewer];
 }
 - (void)testNonAppleLegacyImageCanFinishWithoutDisplayMetadataOrSavingMode {
     DesktopSizeSession *session=[DesktopSizeSession new];
