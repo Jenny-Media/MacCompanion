@@ -256,8 +256,13 @@ struct MacDirectTerminalView: View {
     }
     private func cancelPreparation() { preparation = UUID(); preparingKey = false; keyPassphrase = "" }
     private func connectFile(_ file: MacSSHKeyFileReference) {
-        do { guard try MacSSHKeyFileStore.canUse(file) else { sheet = .pro; return } }
-        catch { issue = .make(.savedDataUnavailable, message: error.localizedDescription); return }
+        let selection: MacSSHKeyFileStore.LoginSelection
+        do {
+            guard try MacSSHKeyFileStore.canUse(file) else { sheet = .pro; return }
+            guard let current = try MacSSHKeyFileStore.loginSelection(fileID: file.id, macID: mac.id, fingerprint: file.fingerprint),
+                  current.file == file else { throw MacSSHKeyFileStore.Failure.unavailable }
+            selection = current
+        } catch { issue = .make(.savedDataUnavailable, message: error.localizedDescription); return }
         let token = UUID(), account = draft.username, passphrase = keyPassphrase
         preparingKey = true; preparation = token; keyPassphrase = ""
         Task {
@@ -269,7 +274,7 @@ struct MacDirectTerminalView: View {
                 guard try MacSSHKeyFileStore.canUse(file) else { sheet = .pro; return }
                 let parsed = try result.get()
                 loginAttempt = draft.authenticationAttempt(account: account, password: nil, remember: false)
-                session.connect(username: account, password: "", remember: false, key: parsed, keyFileID: file.id)
+                session.connect(username: account, key: parsed, fileSelection: selection)
             } catch TerminalSSHKey.KeyFailure.passphrase {
                 needsPassphrase = true
                 issue = .make(.importUnlock, message: "Enter the passphrase for this key file. It is used for this connection only.")

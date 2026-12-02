@@ -324,7 +324,22 @@ private enum TerminalPTY {
         }
     }
     func updateMac(_ record: DirectMacRecordV1) { if record.id == mac.id { mac = record } }
-    func connect(username: String, password: String, remember: Bool, key: TerminalSSHKey? = nil, installation: TerminalNamedKey? = nil, verificationOnly: Bool = false, keyFileID: UUID? = nil) {
+    #if os(macOS)
+    func connect(username: String, key: TerminalSSHKey, fileSelection: MacSSHKeyFileStore.LoginSelection) {
+        guard fileSelection.macID == mac.id, fileSelection.file.fingerprint == key.fingerprint else {
+            present(.savedDataUnavailable); return
+        }
+        connect(username: username, password: "", remember: false, key: key, installation: nil, verificationOnly: false,
+                rememberFileAccount: { try MacSSHKeyFileStore.rememberAccount(username, selection: fileSelection) })
+    }
+    #endif
+    func connect(username: String, password: String, remember: Bool, key: TerminalSSHKey? = nil,
+                 installation: TerminalNamedKey? = nil, verificationOnly: Bool = false) {
+        connect(username: username, password: password, remember: remember, key: key, installation: installation,
+                verificationOnly: verificationOnly, rememberFileAccount: nil)
+    }
+    private func connect(username: String, password: String, remember: Bool, key: TerminalSSHKey?, installation: TerminalNamedKey?,
+                         verificationOnly: Bool, rememberFileAccount: (@MainActor () throws -> Void)?) {
         guard !macRemoved, DirectAppLockV1.shared.canAccess, DirectClientPlatformV1.sessionAvailable, !connecting, !connected else { return }
         let loginKey = verificationOnly ? installation?.key : key
         #if os(iOS)
@@ -343,15 +358,10 @@ private enum TerminalPTY {
             } catch { present(.savedDataUnavailable, message: "The selected SSH key couldn’t be read. Existing keys are kept."); return }
         } else { authentication = { .passwordBased(username: username, password: password) } }
         #if os(macOS)
-        let keyFileSelection: MacSSHKeyFileStore.LoginSelection?
         let namedKeySelection: TerminalNamedKey?
         let passwordSave: TerminalSecretStore.PendingPasswordSave?
         do {
-            keyFileSelection = try keyFileID.flatMap { fileID in
-                guard installation == nil, let key else { return nil }
-                return try MacSSHKeyFileStore.loginSelection(fileID: fileID, macID: mac.id, fingerprint: key.fingerprint)
-            }
-            let selected = installation == nil && keyFileID == nil && key != nil ? try TerminalKeyLibraryStore.selected(mac.id) : nil
+            let selected = installation == nil && rememberFileAccount == nil && key != nil ? try TerminalKeyLibraryStore.selected(mac.id) : nil
             namedKeySelection = selected?.key.seed == key?.seed ? selected : nil
             passwordSave = installation == nil && key == nil && remember ? try TerminalSecretStore.pendingPasswordSave(mac.id) : nil
         } catch { present(.savedDataUnavailable); return }
@@ -441,8 +451,8 @@ private enum TerminalPTY {
                     self.prepareTerminal?(id)
                     guard self.generation == id, DirectAppLockV1.shared.canAccess, DirectClientPlatformV1.sessionAvailable else { throw CancellationError() }
                     #elseif os(macOS)
-                    if let keyFileSelection {
-                        try MacSSHKeyFileStore.rememberAccount(username, selection: keyFileSelection)
+                    if let rememberFileAccount {
+                        try rememberFileAccount()
                     } else if let namedKeySelection {
                         try TerminalKeyLibraryStore.rememberAccount(username, macID: self.mac.id, selection: namedKeySelection)
                     } else if let passwordSave {
