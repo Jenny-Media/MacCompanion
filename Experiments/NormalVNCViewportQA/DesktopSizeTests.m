@@ -5,6 +5,7 @@
 #import "CompanionVNCDisplayPicker.h"
 #import "CompanionVNCMenu.h"
 #import <rfb/rfbclient.h>
+#import <arpa/inet.h>
 #import <sys/socket.h>
 #import <unistd.h>
 #import <fcntl.h>
@@ -325,12 +326,18 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     XCTAssertTrue([session displayLayout:client encoding:1105]);
     [session updatedX:0 y:0 width:0 height:0]; // Metadata contributes no pixel coverage.
 }
-- (void)queueFramebufferResizeOnPeer:(int)peer width:(int)width height:(int)height {
-    uint32_t encoding = rfbEncodingNewFBSize;
+- (void)queueFramebufferResizeOnPeer:(int)peer width:(int)width height:(int)height extendedScreenID:(NSNumber *)screenID {
+    uint32_t encoding = screenID ? rfbEncodingExtDesktopSize : rfbEncodingNewFBSize;
     const uint8_t resize[] = {rfbFramebufferUpdate, 0, 0, 1, 0, 0, 0, 0,
         (uint8_t)(width >> 8), (uint8_t)width, (uint8_t)(height >> 8), (uint8_t)height,
         (uint8_t)(encoding >> 24), (uint8_t)(encoding >> 16), (uint8_t)(encoding >> 8), (uint8_t)encoding};
     XCTAssertEqual(write(peer, resize, sizeof(resize)), sizeof(resize));
+    if (screenID) {
+        rfbExtDesktopSizeMsg layout = {.numberOfScreens = 1};
+        rfbExtDesktopScreen screen = {.id = htonl(screenID.unsignedIntValue), .width = htons(width), .height = htons(height)};
+        XCTAssertEqual(write(peer, &layout, sizeof(layout)), sizeof(layout));
+        XCTAssertEqual(write(peer, &screen, sizeof(screen)), sizeof(screen));
+    }
 }
 - (void)testSameSizeDisplayRearrangementRetiresVolumeRevision {
     int pair[2]; XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
@@ -1001,6 +1008,65 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     XCTAssertEqual(recv(pair[1],bytes,sizeof(bytes),MSG_DONTWAIT),10); XCTAssertEqual(CompanionVNCBE16(bytes+6),101);
     XCTAssertEqualObjects(session.diagnosticCounters[@"fullRefreshRequests"],@2);
     [session setValue:@NO forKey:@"running"]; [session stop]; rfbClientCleanup(client); close(pair[1]);
+}
+- (void)testVirtualStartupReprobesOnceAndKeepsFallbackImageThroughSameSizeAnnouncements {
+    NSDictionary *layout = self.fixture[@"monitorLayouts"][@"all"];
+    NSDictionary *expected = self.fixture[@"displayModeHandoffPolicy"][@"sizeOnlyStartupReplyProbe"][@"afterFallbackImage"];
+    int width = [layout[@"pixelWidth"] intValue], height = [layout[@"pixelHeight"] intValue];
+    int pair[2]; XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+    rfbClient *client = rfbGetClient(8, 3, 4);
+    client->sock = pair[0]; client->width = width; client->height = height;
+    CompanionVNCSession *session = [CompanionVNCSession new];
+    [session configureClient:client]; XCTAssertTrue([session allocate:client]);
+    for (NSString *key in @[@"running", @"established", @"inputReady", @"appleGestureServer"]) [session setValue:@YES forKey:key];
+    session.displayHandoffInputBlocked = YES;
+    session.prioritizeVirtualDisplayHandoff = YES;
+    XCTAssertTrue([session installDesktopReadService:client]);
+    XCTAssertTrue([session configureDesktopUpdates:client]);
+
+    // The idle peer answers the full-refresh fallback with pixels and no Apple layout.
+    double now = NSProcessInfo.processInfo.systemUptime + 2;
+    XCTAssertTrue([session maintainDesktopBaseline:client now:now]);
+    uint8_t request[10] = {0};
+    XCTAssertEqual(recv(pair[1], request, sizeof(request), MSG_DONTWAIT), 10);
+    XCTAssertEqual(request[0], rfbFramebufferUpdateRequest); XCTAssertEqual(request[1], 0);
+    XCTAssertEqual(CompanionVNCBE16(request + 6), width); XCTAssertEqual(CompanionVNCBE16(request + 8), height);
+    XCTestExpectation *preview = [self expectationWithDescription:@"Physical fallback image presented"];
+    session.frameHandler = ^(UIImage *image) { [preview fulfill]; };
+    [session updatedX:0 y:0 width:width height:height]; [session publishFrame:client];
+    [self waitForExpectations:@[preview] timeout:2];
+    XCTAssertTrue(session.desktopFrameReady); XCTAssertFalse([session requestDesktopSizePresetForHandoff:1]);
+
+    // The first notice must solicit metadata. The duplicate must retain the same complete image.
+    for (int notice = 0; notice < 2; notice++) {
+        [self queueFramebufferResizeOnPeer:pair[1] width:width height:height extendedScreenID:notice == 0 ? @5 : nil];
+        XCTAssertTrue([session handleServerMessage:client]);
+        XCTAssertTrue([session maintainDesktopBaseline:client now:now]);
+        int probes = 0, fullRequests = 0;
+        ssize_t length;
+        while ((length = recv(pair[1], request, sizeof(request), MSG_DONTWAIT)) > 0) {
+            XCTAssertEqual(length, 10); XCTAssertEqual(request[0], rfbFramebufferUpdateRequest);
+            XCTAssertEqual(CompanionVNCBE16(request + 2), 0); XCTAssertEqual(CompanionVNCBE16(request + 4), 0);
+            if (request[1] == 0 && CompanionVNCBE16(request + 6) == width && CompanionVNCBE16(request + 8) == height) {
+                fullRequests++;
+                continue;
+            }
+            XCTAssertEqual(CompanionVNCBE16(request + 6), 1); XCTAssertEqual(CompanionVNCBE16(request + 8), 1);
+            if (request[1] == 0) probes++;
+        }
+        XCTAssertEqualObjects(@(probes), expected[notice == 0 ? @"firstSameSizeProbeCount" : @"duplicateProbeCount"]);
+        XCTAssertEqualObjects(@(fullRequests), expected[@"additionalFullRefreshCount"]);
+        XCTAssertTrue(session.desktopFrameReady);
+        XCTAssertEqualObjects(session.diagnosticCounters[@"baselineReceivedPixels"], @(width * height));
+        XCTAssertFalse([session tryClickX:1 y:1 mask:1]);
+    }
+    [self deliverLayout:layout session:session client:client peer:pair[1]];
+    // A duplicate can follow the matching layout before the viewer queues its preset.
+    [self queueFramebufferResizeOnPeer:pair[1] width:width height:height extendedScreenID:nil];
+    XCTAssertTrue([session handleServerMessage:client]);
+    XCTAssertTrue(session.desktopFrameReady);
+    XCTAssertTrue([session requestDesktopSizePresetForHandoff:1], @"Start the virtual resize without another physical image");
+    [session finish:@"Disconnected"]; rfbClientCleanup(client); close(pair[1]);
 }
 - (void)testRoutinePullRestartWaitsThroughPauseInputOnlyAndRetirement {
     int pair[2]; XCTAssertEqual(socketpair(AF_UNIX,SOCK_STREAM,0,pair),0);
@@ -2097,6 +2163,14 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     [session finish:@"Disconnected"]; rfbClientCleanup(client); close(pair[1]);
 }
 - (void)testVirtualStartupWaitsForTheImageMatchingTheSourceLayoutBeforeRequestingAnotherPreset {
+    [self assertVirtualStartupAfterLayoutWithExtendedScreenID:nil];
+}
+- (void)testVirtualStartupAcceptsScreenIDZeroSizeCorrectionAfterVirtualLayout {
+    NSNumber *screenID = self.fixture[@"displayModeHandoffPolicy"][@"virtualLayoutFirstSizeCorrectionScreenID"];
+    XCTAssertEqualObjects(screenID, @0);
+    [self assertVirtualStartupAfterLayoutWithExtendedScreenID:screenID];
+}
+- (void)assertVirtualStartupAfterLayoutWithExtendedScreenID:(NSNumber *)screenID {
     int pair[2]; XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
     NSDictionary *source = self.fixture[@"rotatedVirtualPresetLayout"];
     int width = [source[@"pixelWidth"] intValue], height = [source[@"pixelHeight"] intValue];
@@ -2107,12 +2181,13 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     for (NSString *key in @[@"running", @"established", @"inputReady", @"appleGestureServer"]) [session setValue:@YES forKey:key];
     session.displayHandoffInputBlocked = YES;
     session.prioritizeVirtualDisplayHandoff = YES;
+    XCTAssertTrue([session installDesktopReadService:client]);
 
     [session updatedX:0 y:0 width:1 height:1];
     [self deliverLayout:source session:session client:client peer:pair[1]];
     XCTAssertEqualObjects(session.diagnosticCounters[@"baselineReceivedPixels"], @0);
     [session updatedX:0 y:0 width:client->width height:client->height];
-    [self queueFramebufferResizeOnPeer:pair[1] width:width height:height];
+    [self queueFramebufferResizeOnPeer:pair[1] width:width height:height extendedScreenID:screenID];
     XCTAssertFalse([session shouldYieldForDisplayHandoff:client], @"The owner must read the pending size correction");
     [session publishFrame:client];
     XCTAssertFalse([[session valueForKey:@"framePending"] boolValue], @"The old image cannot complete startup");
@@ -2120,6 +2195,8 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
 
     XCTAssertTrue([session handleServerMessage:client]);
     XCTAssertEqual(client->height, height);
+    XCTAssertEqualObjects(session.diagnosticCounters[@"baselineReceivedPixels"], @0);
+    XCTAssertFalse([session tryClickX:1 y:1 mask:1]);
     [session updatedX:0 y:0 width:width height:height - 1];
     XCTAssertFalse([session shouldYieldForDisplayHandoff:client]);
     XCTAssertFalse([session requestDesktopSizePresetForHandoff:1]);
@@ -2166,7 +2243,7 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     XCTAssertTrue([session allocate:client]);
     [session updatedX:0 y:0 width:client->width height:client->height];
     XCTAssertEqualObjects(session.diagnosticCounters[@"baselineReceivedPixels"], session.diagnosticCounters[@"baselineExpectedPixels"]);
-    [self queueFramebufferResizeOnPeer:pair[1] width:width height:height];
+    [self queueFramebufferResizeOnPeer:pair[1] width:width height:height extendedScreenID:nil];
     XCTAssertFalse([session shouldYieldForDisplayHandoff:client], @"Old pixels must not block the queued resize");
     [session publishFrame:client];
     XCTAssertFalse(session.desktopFrameReady);

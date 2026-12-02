@@ -709,13 +709,19 @@
     "virtualRequestBeforePhysicalPixels": true,
     "pointerEventsDuringInputBlockedStartup": 0,
     "virtualSourceImageMustMatchLayout": true,
+    "virtualLayoutFirstSizeCorrectionScreenID": 0,
     "sizeOnlyStartupReplyProbe": {
       "incremental": false,
       "width": 1,
       "height": 1,
       "maxPerGeometry": 1,
       "screenIDZeroAccepted": true,
-      "duplicateSizePreservesFallback": true
+      "duplicateSizePreservesFallback": true,
+      "afterFallbackImage": {
+        "firstSameSizeProbeCount": 1,
+        "duplicateProbeCount": 0,
+        "additionalFullRefreshCount": 0
+      }
     },
     "appleVirtualStartupProbePixels": [
       1,

@@ -330,8 +330,9 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
         && !_localPointerInteractionActive && !_desktopResizeAwaiting && !_desktopResizePending;
 }
 - (BOOL)probingInitialPhysicalGeometryLocked {
-    return [self canQueueDesktopResizeLocked] && _prioritizeVirtualDisplayHandoff && _displayHandoffInputBlocked
-        && !_baselinePresented && !_awaitingResumeFrame && !_overflow && !_desktopResizeRequests && !_desktopResizeVirtualLayout;
+    // A physical fallback image can be presented while the virtual handoff is still pending.
+    return [self canQueueDesktopResizeLocked] && [self verifyingVirtualStartupSourceLocked]
+        && !_awaitingResumeFrame && !_overflow && !_desktopResizeVirtualLayout;
 }
 - (BOOL)handleStartupSizeAnnouncementWidth:(int)width height:(int)height {
     [_lock lock];
@@ -340,8 +341,12 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
         _startupSizeAnnouncementHandled = YES;
         if (![self hasPhysicalHandoffSourceLocked]) _desktopRefreshPending = YES;
     }
+    // ExtendedDesktopSize can confirm an already announced virtual layout with screen ID zero.
+    // Let the decoder resize normally so the new framebuffer still needs a complete fresh image.
+    BOOL correctsVirtualLayout = _appleGestureServer && !_inputOnly && [self hasMismatchedVirtualStartupGeometryLocked]
+        && width == _coverageLayout.width && height == _coverageLayout.height;
     [_lock unlock];
-    return probing;
+    return probing || correctsVirtualLayout;
 }
 - (BOOL)desktopSizeAvailable {
     [_lock lock];
