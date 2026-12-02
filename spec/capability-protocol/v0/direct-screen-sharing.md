@@ -969,6 +969,10 @@ fail independently of iCloud submission. Deleting cloud copies retains pending
 local edits and removals and the history needed to journal them, including
 restore removals whose history has yet to appear. A restored device submits
 unpublished changes under its own writer ID with their recorded revisions.
+This includes an initial revision whose upload has yet to succeed. A cloud
+reset can discard acknowledged payloads while retaining each writer's issued
+revision watermark. An already-published Mac reseeded after reset receives a
+new revision. Rewriting unchanged synced preferences never advances a revision.
 
 An iOS backup restore pauses sync. After commit or rollback, reconcile the
 affected IDs against the library on disk. For a removed Mac with locally known

@@ -163,7 +163,11 @@ enum DirectCloudSyncIssue: Equatable { case storage, capacity }
         var reconciledRestoreID: UUID? // Read compatibility for an in-progress older backup.
         var receipts: [UUID: ChangeReceipt]?
         var observedFetchID: UUID?
+        // Payloads can be pruned after cloud deletion. Their writer's clock cannot.
+        var issuedRevision: Int64?
+        var reseedMacIDs: Set<UUID>?
 
+        var clock: Int64 { max(issuedRevision ?? 0, versions.map(\.revision).max() ?? 0) }
         var changes: [UUID: ChangeReceipt] {
             get { receipts ?? [:] }
             set { receipts = newValue.isEmpty ? nil : newValue }
@@ -175,6 +179,7 @@ enum DirectCloudSyncIssue: Equatable { case storage, capacity }
     private struct SavedFetch {
         let id: UUID
         let versions: [DirectCloudVersion]
+        let satisfiedRemovals: [UUID: UUID]
     }
     private let defaults: UserDefaults
     private let url: URL
@@ -330,7 +335,7 @@ enum DirectCloudSyncIssue: Equatable { case storage, capacity }
                 for id in marker.ids.sorted(by: { $0.uuidString < $1.uuidString }) where library.cloudChanges[id] == nil {
                     let mac = library.macs.first { $0.id == id }
                     guard mac != nil || knownIDs.contains(id) else { continue }
-                    let value = DirectCloudVersion(id: id, writer: writer, revision: (next.versions.map(\.revision).max() ?? 0) + 1,
+                    let value = DirectCloudVersion(id: id, writer: writer, revision: next.clock + 1,
                         mac: mac, preferences: mac.map { DirectCloudPreferences(mac: $0.id) })
                     try add(value, receipt: ChangeReceipt(), to: &next)
                 }
@@ -366,7 +371,9 @@ enum DirectCloudSyncIssue: Equatable { case storage, capacity }
             let data = try file.read(upToCount: 2_097_153) ?? Data()
             guard data.count <= 2_097_152 else { throw DirectCloudError.invalid }
             var journal = try JSONDecoder().decode(Journal.self, from: data)
-            guard journal.schema == 1 else { throw DirectCloudError.invalid }
+            guard journal.schema == 1, (0...1_000_000_000).contains(journal.issuedRevision ?? 0) else {
+                throw DirectCloudError.invalid
+            }
             journal.versions = try DirectCloudVersion.merge([], journal.versions)
             guard (journal.unpublishedMacIDs ?? []).isSubset(of: journal.versions.map(\.id)) else { throw DirectCloudError.invalid }
             return journal
@@ -392,7 +399,8 @@ enum DirectCloudSyncIssue: Equatable { case storage, capacity }
                     try writeJournal(saved, to: pendingFetchURL)
                 }
                 if let id = saved.observedFetchID, id != journal.observedFetchID {
-                    unpersistedFetch = SavedFetch(id: id, versions: saved.versions)
+                    unpersistedFetch = SavedFetch(id: id, versions: saved.versions,
+                                                  satisfiedRemovals: saved.changes.compactMapValues(\.libraryToken))
                 }
             }
             loadedFetch = true
@@ -450,10 +458,25 @@ enum DirectCloudSyncIssue: Equatable { case storage, capacity }
     private func rememberFetch(_ remote: [DirectCloudVersion]) throws {
         let known = try knownJournal().versions
         let observed = try DirectCloudVersion.merge(known, remote)
-        if observed != known { unpersistedFetch = SavedFetch(id: UUID(), versions: observed) }
-        if let observation = unpersistedFetch, let pendingFetchURL {
-            try writeJournal(Journal(versions: observation.versions, observedFetchID: observation.id), to: pendingFetchURL)
+        if observed != known {
+            var satisfied = unpersistedFetch?.satisfiedRemovals ?? [:]
+            satisfied.merge(firstObservedRestoreDeletions(known: known, observed: observed)) { _, latest in latest }
+            unpersistedFetch = SavedFetch(id: UUID(), versions: observed, satisfiedRemovals: satisfied)
         }
+        if let observation = unpersistedFetch, let pendingFetchURL {
+            var saved = Journal(versions: observation.versions, observedFetchID: observation.id)
+            saved.changes = observation.satisfiedRemovals.mapValues { ChangeReceipt(libraryToken: $0) }
+            try writeJournal(saved, to: pendingFetchURL)
+        }
+    }
+    private func firstObservedRestoreDeletions(known: [DirectCloudVersion], observed: [DirectCloudVersion]) -> [UUID: UUID] {
+        let knownIDs = Set(known.map(\.id))
+        let winners = DirectCloudVersion.winners(observed)
+        var satisfied: [UUID: UUID] = [:]
+        for (id, change) in library?.cloudChanges ?? [:] where change.kind == .restoreRemoval && !knownIDs.contains(id) {
+            if let winner = winners[id], winner.mac == nil { satisfied[id] = change.token }
+        }
+        return satisfied
     }
     private func acknowledgeSubmissions(_ submitted: [DirectCloudVersion]) throws {
         var next = journal
@@ -466,6 +489,7 @@ enum DirectCloudSyncIssue: Equatable { case storage, capacity }
         journal.versions = try DirectCloudVersion.merge(journal.versions.filter { $0.account != value.account }, [value])
         journal.changes[value.id] = receipt
         journal.changes[value.id]?.submission = Submission(value)
+        journal.issuedRevision = max(journal.issuedRevision ?? 0, value.revision)
     }
     private func preferencesChanged(_ id: UUID) {
         #if os(iOS)
@@ -498,11 +522,15 @@ enum DirectCloudSyncIssue: Equatable { case storage, capacity }
 
     /// Assign a revision once, and retain the receipt until the producing store
     /// has acknowledged its exact token. An unresolved restore waits for history.
-    private func stageLocalChanges(_ library: DirectMacLibraryV1, in next: inout Journal) throws {
+    private func stageLocalChanges(_ library: DirectMacLibraryV1, in next: inout Journal,
+                                   against history: [DirectCloudVersion]? = nil,
+                                   satisfiedRemovals: [UUID: UUID] = [:]) throws {
         let local = library.cloudChanges
         let rows = Dictionary(uniqueKeysWithValues: library.macs.map { ($0.id, $0) })
         let preferences = pendingPreferenceChanges.filter { rows[$0.key] != nil }
-        let winners = DirectCloudVersion.winners(next.versions)
+        let known = history ?? next.versions
+        let winners = DirectCloudVersion.winners(known)
+        var clock = max(next.clock, known.map(\.revision).max() ?? 0)
         next.changes = next.changes.filter { id, receipt in
             let awaitingLibrary = local[id].map { $0.token == receipt.libraryToken } ?? false
             let awaitingPreferences = preferences[id].map { $0 == receipt.preferenceToken } ?? false
@@ -521,10 +549,12 @@ enum DirectCloudSyncIssue: Equatable { case storage, capacity }
             let settings = mac.map { DirectCloudPreferences(mac: $0.id) }
             let minimum: Int64 = operation?.kind == .initial && preference == nil ? 1 : 2
 
-            if operation?.kind == .restoreRemoval {
-                guard let winner else { continue }
-                if winner.mac == nil {
-                    next.changes[id] = receipt
+            if let operation, operation.kind == .restoreRemoval {
+                guard winner != nil else { continue }
+                // Only a deletion first observed for this exact waiting intent
+                // satisfies it. A new known-history removal gets its own version.
+                if satisfiedRemovals[id] == operation.token {
+                    next.changes[id] = ChangeReceipt(libraryToken: operation.token)
                     continue
                 }
             } else if (!newLibraryChange || operation?.token == id), (!newPreferenceChange || preference == id), let winner,
@@ -533,7 +563,8 @@ enum DirectCloudSyncIssue: Equatable { case storage, capacity }
                 next.changes[id] = receipt
                 continue
             }
-            let revision = max((next.versions.map(\.revision).max() ?? 0) + 1, minimum)
+            let revision = max(clock + 1, minimum)
+            clock = revision
             let value = DirectCloudVersion(id: id, writer: writer, revision: revision, mac: mac, preferences: settings)
             try add(value, receipt: receipt, to: &next)
         }
@@ -542,8 +573,11 @@ enum DirectCloudSyncIssue: Equatable { case storage, capacity }
 
     private func prepareLocalChanges(_ library: DirectMacLibraryV1) throws {
         var next = try knownJournal()
-        try stageLocalChanges(library, in: &next)
+        try stageLocalChanges(library, in: &next, satisfiedRemovals: unpersistedFetch?.satisfiedRemovals ?? [:])
         try persist(next)
+        try acknowledgeLocalChanges(library)
+    }
+    private func acknowledgeLocalChanges(_ library: DirectMacLibraryV1) throws {
         try library.finishCloudChanges(libraryReceipts)
         let preferences = pendingPreferenceChanges
         if !preferences.isEmpty {
@@ -593,11 +627,14 @@ enum DirectCloudSyncIssue: Equatable { case storage, capacity }
                 let observed = DirectCloudVersion.winners(next.versions)
                 // Resolve only durable restore intents, and journal the receipts
                 // before applying any fetched rows.
-                try stageLocalChanges(library, in: &next)
-                let seeds = library.macs.filter { observed[$0.id] == nil }.map { mac in
-                    DirectCloudVersion(id: mac.id, writer: writer, revision: 1, mac: mac, preferences: .init(mac: mac.id))
+                let satisfied = firstObservedRestoreDeletions(known: versions, observed: next.versions)
+                try stageLocalChanges(library, in: &next, satisfiedRemovals: satisfied)
+                for mac in library.macs where observed[mac.id] == nil {
+                    let revision = next.reseedMacIDs?.contains(mac.id) == true ? next.clock + 1 : 1
+                    let seed = DirectCloudVersion(id: mac.id, writer: writer, revision: revision, mac: mac,
+                                                  preferences: .init(mac: mac.id))
+                    try add(seed, receipt: ChangeReceipt(), to: &next)
                 }
-                next.versions = try DirectCloudVersion.merge(next.versions, seeds)
                 let merged = next.versions
                 let winners = DirectCloudVersion.winners(merged)
                 let rows = winners.values.compactMap(\.mac)
@@ -690,18 +727,35 @@ enum DirectCloudSyncIssue: Equatable { case storage, capacity }
             if removedMacs {
                 do {
                     if let library {
-                        // Read the current disk snapshot after the cloud operation.
-                        // Resolve pending edits against remembered history before dropping it.
+                        // Another owner may have changed the file during deletion.
                         library.reload()
                         guard library.readable else { throw DirectCloudError.storage }
-                        try prepareLocalChanges(library)
                     }
                     var next = try knownJournal()
-                    let pending = next.changes.compactMap { id, receipt in
-                        receipt.submission.flatMap { next.version(id, for: $0) }
+                    let history = next.versions
+                    let winners = DirectCloudVersion.winners(history)
+                    let issued = history.filter { $0.writer == writer }
+                    let issuedRevision = max(next.issuedRevision ?? 0, issued.map(\.revision).max() ?? 0)
+                    next.issuedRevision = issuedRevision == 0 ? nil : issuedRevision
+                    // Remember which saved rows need a new version when reseeded.
+                    let savedIDs = Set(library?.macs.map(\.id) ?? [])
+                    let reseed = (next.reseedMacIDs ?? []).union(issued.map(\.id)).intersection(savedIDs)
+                    next.reseedMacIDs = reseed.isEmpty ? nil : reseed
+                    // Compact acknowledged history before adding pending versions.
+                    // Keep the original clocks available during staging.
+                    var pending: [DirectCloudVersion] = []
+                    for (id, receipt) in next.changes {
+                        guard let submission = receipt.submission else { continue }
+                        if let winner = winners[id], Submission(winner) == submission { pending.append(winner) }
+                        else { next.changes[id]?.submission = nil }
                     }
                     next.versions = try DirectCloudVersion.merge([], pending)
+                    if let library {
+                        try stageLocalChanges(library, in: &next, against: history,
+                                              satisfiedRemovals: unpersistedFetch?.satisfiedRemovals ?? [:])
+                    }
                     try persist(next)
+                    if let library { try acknowledgeLocalChanges(library) }
                 } catch { failed = true }
             }
             if failed { recovery = .make(.cloudRemoval) }

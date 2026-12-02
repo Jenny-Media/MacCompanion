@@ -142,13 +142,21 @@ struct VNCQuickAction: Codable, Identifiable, Equatable, Sendable {
         let value = UserDefaults.standard.object(forKey: prefix(id) + "speed") as? Double ?? 1.5
         return value.isFinite ? min(3, max(0.5, value)) : 1.5
     }
-    static func setSpeed(_ value: Double, mac id: UUID) { if value.isFinite { UserDefaults.standard.set(min(3, max(0.5, value)), forKey: prefix(id) + "speed"); changed(id) } }
+    static func setSpeed(_ value: Double, mac id: UUID) {
+        guard value.isFinite else { return }
+        let speed = min(3, max(0.5, value))
+        guard speed != self.speed(id) else { return }
+        UserDefaults.standard.set(speed, forKey: prefix(id) + "speed"); changed(id)
+    }
     static func precisionAndReach(_ id: UUID) -> Bool { UserDefaults.standard.bool(forKey: prefix(id) + "precision-and-reach") }
     static func setPrecisionAndReach(_ value: Bool, mac id: UUID) {
         UserDefaults.standard.set(value, forKey: prefix(id) + "precision-and-reach")
     }
     static func display(_ id: UUID) -> NSNumber? { UserDefaults.standard.object(forKey: prefix(id) + "display") as? NSNumber }
-    static func setDisplay(_ value: NSNumber?, mac id: UUID) { UserDefaults.standard.set(value, forKey: prefix(id) + "display"); changed(id) }
+    static func setDisplay(_ value: NSNumber?, mac id: UUID) {
+        guard value?.uint32Value != display(id)?.uint32Value else { return }
+        UserDefaults.standard.set(value, forKey: prefix(id) + "display"); changed(id)
+    }
     // Device-local mode: zero mirrors the Mac; 1–3 choose a virtual landscape size.
     static func desktopSizeKey(_ id: UUID) -> String { prefix(id) + "desktop-size" }
     static func desktopSize(_ id: UUID) -> Int {
@@ -190,11 +198,20 @@ struct VNCQuickAction: Codable, Identifiable, Equatable, Sendable {
     }
     #endif
     static func fullscreen(_ id: UUID) -> Bool { UserDefaults.standard.bool(forKey: prefix(id) + "fullscreen") }
-    static func setFullscreen(_ value: Bool, mac id: UUID) { UserDefaults.standard.set(value, forKey: prefix(id) + "fullscreen"); changed(id) }
+    static func setFullscreen(_ value: Bool, mac id: UUID) {
+        guard value != fullscreen(id) else { return }
+        UserDefaults.standard.set(value, forKey: prefix(id) + "fullscreen"); changed(id)
+    }
     static func trackpad(_ id: UUID) -> Bool { UserDefaults.standard.bool(forKey: prefix(id) + "trackpad") }
-    static func setTrackpad(_ value: Bool, mac id: UUID) { UserDefaults.standard.set(value, forKey: prefix(id) + "trackpad"); changed(id) }
+    static func setTrackpad(_ value: Bool, mac id: UUID) {
+        guard value != trackpad(id) else { return }
+        UserDefaults.standard.set(value, forKey: prefix(id) + "trackpad"); changed(id)
+    }
     static func followCursor(_ id: UUID) -> Bool { UserDefaults.standard.object(forKey: prefix(id) + "follow-cursor") as? Bool ?? true }
-    static func setFollowCursor(_ value: Bool, mac id: UUID) { UserDefaults.standard.set(value, forKey: prefix(id) + "follow-cursor"); changed(id) }
+    static func setFollowCursor(_ value: Bool, mac id: UUID) {
+        guard value != followCursor(id) else { return }
+        UserDefaults.standard.set(value, forKey: prefix(id) + "follow-cursor"); changed(id)
+    }
     private static func query(_ id: UUID) -> [String: Any] {
         var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "media.jenny.maccompanion.direct-actions.v1",
          kSecAttrAccount as String: id.uuidString.lowercased(), kSecAttrSynchronizable as String: false]
