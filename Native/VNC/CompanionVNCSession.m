@@ -200,6 +200,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCInputAdmission) {
     NSUInteger _appleCursorBytes, _appleCursorStores, _appleCursorSelections, _appleCursorMisses;
     NSUInteger _standardCursorReports, _visibleCursorImages, _cursorPublications, _cursorPositionPublications, _cursorPositionsSuppressed;
     BOOL _automaticUpdatesActive, _automaticUpdatePending, _desktopRefreshPending;
+    BOOL _startupSizeAnnouncementHandled;
     int _automaticUpdateWidth, _automaticUpdateHeight;
     NSUInteger _automaticUpdateStarts, _automaticUpdateStops;
 }
@@ -218,6 +219,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCInputAdmission) {
 - (BOOL)handleServerMessage:(rfbClient *)client;
 - (BOOL)shouldYieldForDisplayHandoff:(rfbClient *)client;
 - (BOOL)installDesktopReadService:(rfbClient *)client;
+- (BOOL)handleStartupSizeAnnouncementWidth:(int)width height:(int)height;
 - (void)beginPixelRectangle:(const rfbRectangle *)rect;
 - (void)recordPixelProgress;
 - (CompanionVNCSwitchReadSnapshot)switchReadSnapshot;
@@ -277,6 +279,9 @@ static CompanionVNCSession *Owner(rfbClient *client) {
 static rfbBool ServicePendingInput(rfbClient *client) { return [Owner(client) servicePendingInput:client]; }
 static void BeginPixelRectangle(rfbClient *client, const rfbRectangle *rect) { [Owner(client) beginPixelRectangle:rect]; }
 static void RecordPixelProgress(rfbClient *client) { [Owner(client) recordPixelProgress]; }
+static rfbBool HandleStartupSize(rfbClient *client, int width, int height) {
+    return [Owner(client) handleStartupSizeAnnouncementWidth:width height:height];
+}
 #endif
 static rfbBool Allocate(rfbClient *client) { return [Owner(client) allocate:client]; }
 static void Updated(rfbClient *client, int x, int y, int w, int h) { [Owner(client) updatedX:x y:y width:w height:h]; }
@@ -327,6 +332,16 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
 - (BOOL)probingInitialPhysicalGeometryLocked {
     return [self canQueueDesktopResizeLocked] && _prioritizeVirtualDisplayHandoff && _displayHandoffInputBlocked
         && !_baselinePresented && !_awaitingResumeFrame && !_overflow && !_desktopResizeRequests && !_desktopResizeVirtualLayout;
+}
+- (BOOL)handleStartupSizeAnnouncementWidth:(int)width height:(int)height {
+    [_lock lock];
+    BOOL probing = [self probingInitialPhysicalGeometryLocked];
+    if (probing && !_startupSizeAnnouncementHandled && width == _framebufferWidth && height == _framebufferHeight) {
+        _startupSizeAnnouncementHandled = YES;
+        if (![self hasPhysicalHandoffSourceLocked]) _desktopRefreshPending = YES;
+    }
+    [_lock unlock];
+    return probing;
 }
 - (BOOL)desktopSizeAvailable {
     [_lock lock];
@@ -1039,7 +1054,7 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
     if (!SetNonBlocking(client->sock)) return NO;
     _socketReadMetrics = (CompanionVNCReadMetrics){0}; _outerSocketWaitMS = 0;
     _readService = (CompanionVNCReadService){.service = ServicePendingInput, .metrics = &_socketReadMetrics,
-        .pixelRectangle = BeginPixelRectangle, .pixelProgress = RecordPixelProgress};
+        .pixelRectangle = BeginPixelRectangle, .pixelProgress = RecordPixelProgress, .startupSize = HandleStartupSize};
     CompanionVNCSetReadService(client, &_readService);
     [_lock lock]; _readMeasurementsInstalled = YES; [_lock unlock];
 #endif
@@ -1546,7 +1561,11 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     // authenticated allocation. Solicit the Apple layout before a full image.
     if (!_established && _prioritizeVirtualDisplayHandoff && appleGestureBanner)
         [self configureFramebufferRequests:client];
-    [_lock lock]; BOOL probeGeometry = [self probingInitialPhysicalGeometryLocked]; [_lock unlock];
+    [_lock lock];
+    BOOL probeGeometry = [self probingInitialPhysicalGeometryLocked];
+    // A changed startup geometry already schedules its own nonincremental probe.
+    _startupSizeAnnouncementHandled = probeGeometry;
+    [_lock unlock];
     if (probeGeometry) {
         // LibVNCClient otherwise writes a full request for NewFBSize before
         // returning to the owner. Re-arm the probe at the message boundary.
@@ -1872,7 +1891,6 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     NSUInteger before = UnreadRFBBytes(client);
     double cpuStarted = WorkerCPUTimeMS(), started = NSProcessInfo.processInfo.systemUptime;
     unsigned int ordinaryReadTimeout = client->readTimeout;
-    BOOL hadExtendedDesktopSize = client->screen.width != 0;
     readFailure = 0;
     BOOL handled = HandleRFBServerMessage(client);
     client->readTimeout = ordinaryReadTimeout; _readingVirtualImagePixels = NO;
@@ -1881,11 +1899,6 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     double cpuMS = cpuStarted >= 0 && cpuEnded >= cpuStarted ? cpuEnded - cpuStarted : 0;
     NSUInteger after = UnreadRFBBytes(client);
     [_lock lock]; _readingServerMessage = NO; _serverMessages++; _serverMessageTotalMS += elapsedMS;
-    // LibVNCClient records the first extended screen even when its dimensions
-    // match ServerInit and no allocation callback re-arms the layout probe.
-    if (handled && !hadExtendedDesktopSize && client->screen.width != 0
-        && [self probingInitialPhysicalGeometryLocked] && ![self hasPhysicalHandoffSourceLocked])
-        _desktopRefreshPending = YES;
     if (!handled || _extensionFailed) _readFailure = readFailure;
     _serverMessageMaxMS = MAX(_serverMessageMaxMS, elapsedMS);
     if (cpuStarted >= 0 && cpuEnded >= cpuStarted) { _workerCPUSamples++; _workerCPUTotalMS += cpuMS; _workerCPUMaxMS = MAX(_workerCPUMaxMS, cpuMS); }

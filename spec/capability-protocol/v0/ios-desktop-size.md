@@ -92,8 +92,11 @@ current framebuffer geometry. If the server changes that geometry before the
 first image, use its new dimensions to validate the layout and keep user input
 blocked. The first size-only announcement, even when it repeats the initial
 dimensions, solicits the layout with a non-incremental single-pixel request so
-an idle host can answer it. Repeated ExtendedDesktopSize announcements at the
-same dimensions leave the existing fallback deadline in place.
+an idle host can answer it. This applies to both NewFBSize and ExtendedDesktopSize,
+including an extended screen with ID zero. At the same dimensions, subsequent
+size-only announcements preserve pixel coverage and the original full-refresh
+fallback deadline and do not trigger another non-incremental single-pixel request.
+A genuine change in framebuffer dimensions starts a new probe at the new size.
 While user input has remained blocked since connection, startup
 and geometry changes must not send a pointer event for a button the client
 never pressed. Once the matching layout arrives, the owner yields at that

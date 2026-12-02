@@ -712,7 +712,10 @@
     "sizeOnlyStartupReplyProbe": {
       "incremental": false,
       "width": 1,
-      "height": 1
+      "height": 1,
+      "maxPerGeometry": 1,
+      "screenIDZeroAccepted": true,
+      "duplicateSizePreservesFallback": true
     },
     "appleVirtualStartupProbePixels": [
       1,

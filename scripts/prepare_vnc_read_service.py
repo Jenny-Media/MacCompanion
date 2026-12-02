@@ -166,6 +166,42 @@ TRANSFORMS['src/libvncclient/rfbclient.c'] += [
       /* Now we may discard "soft cursor locks". */''', 1),
 ]
 
+# Let a startup probe consume a redundant classic resize and observe a parsed
+# extended announcement even when the decoder does not retain its screen ID.
+TRANSFORMS['include/rfb/rfbclient.h'] += [
+    (b'} CompanionVNCReadService;', b'''  rfbBool (*startupSize)(rfbClient *client, int width, int height);
+} CompanionVNCReadService;''', 1),
+    (b'extern void CompanionVNCReadPixelRectangle', b'''extern rfbBool CompanionVNCHandleStartupSize(rfbClient *client, int width, int height);
+extern void CompanionVNCReadPixelRectangle''', 1),
+]
+TRANSFORMS['src/libvncclient/sockets.c'] += [
+    (b'void\nCompanionVNCReadPixelRectangle', b'''rfbBool
+CompanionVNCHandleStartupSize(rfbClient *client, int width, int height)
+{
+  const CompanionVNCReadService *service = CompanionVNCGetReadService(client);
+  return service && service->startupSize && service->startupSize(client, width, height);
+}
+void
+CompanionVNCReadPixelRectangle''', 1),
+]
+TRANSFORMS['src/libvncclient/rfbclient.c'] += [
+    (b'      if (rect.encoding == rfbEncodingNewFBSize) {', b'''      if (rect.encoding == rfbEncodingNewFBSize) {
+        if (client->width == rect.r.w && client->height == rect.r.h &&
+            CompanionVNCHandleStartupSize(client, rect.r.w, rect.r.h))
+          continue;''', 1),
+    (b'        rfbBool invalidScreen = FALSE;', b'''        rfbBool invalidScreen = FALSE;
+        rfbBool validScreenSizes = TRUE;''', 1),
+    (b'          if (screen.id != 0 && screen.width && screen.height) {', b'''          if (!screen.width || !screen.height)
+            validScreenSizes = FALSE;
+          if (screen.id != 0 && screen.width && screen.height) {''', 1),
+    (b'        if (!invalidScreen && (client->width != rect.r.w || client->height != rect.r.h)) {',
+     b'''        /* A startup size announcement may carry any opaque screen ID, including zero. */
+        if (screens > 0 && validScreenSizes && rect.r.w && rect.r.h &&
+            CompanionVNCHandleStartupSize(client, rect.r.w, rect.r.h))
+          invalidScreen = FALSE;
+        if (!invalidScreen && (client->width != rect.r.w || client->height != rect.r.h)) {''', 1),
+]
+
 def adapted_read_service(original, policy):
     path = policy['path']
     patch_name = {'include/rfb/rfbclient.h': 'Native/VNC/direct-read-service-header.patch',

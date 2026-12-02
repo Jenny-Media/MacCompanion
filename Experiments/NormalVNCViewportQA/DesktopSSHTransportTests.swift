@@ -67,17 +67,17 @@ private final class DesktopSSHEcho: ChannelInboundHandler, @unchecked Sendable {
         context.writeAndFlush(data, promise: nil)
     }
 }
-private enum DesktopStartupSizeAnnouncement: CaseIterable {
-    case newFBSize, extendedDesktopSize
+private enum DesktopStartupSizeAnnouncement: Equatable, Sendable {
+    case newFBSize, repeatedNewFBSize, extendedDesktopSize(screenID: UInt8)
 
     var update: [UInt8] {
         // One size rectangle announcing a 256 x 128 desktop.
         let header: [UInt8] = [0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 128]
         switch self {
-        case .newFBSize:
+        case .newFBSize, .repeatedNewFBSize:
             return header + [255, 255, 255, 33]
-        case .extendedDesktopSize:
-            let oneScreen: [UInt8] = [1, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 1, 0, 0, 128, 0, 0, 0, 0]
+        case .extendedDesktopSize(let screenID):
+            let oneScreen: [UInt8] = [1, 0, 0, 0, 0, 0, 0, screenID, 0, 0, 0, 0, 1, 0, 0, 128, 0, 0, 0, 0]
             return header + [255, 255, 254, 204] + oneScreen
         }
     }
@@ -164,12 +164,27 @@ private final class DesktopSyntheticRFB: ChannelInboundHandler, @unchecked Senda
                         // The first probe only discovers the framebuffer size. A new
                         // probe at that geometry must solicit its physical layout.
                         send(startupSize.update, context)
+                        if startupSize == .repeatedNewFBSize {
+                            let channel = context.channel, record = self.record, notice = startupSize.update
+                            context.eventLoop.scheduleRepeatedTask(initialDelay: .milliseconds(150), delay: .milliseconds(150)) { task in
+                                guard channel.isActive, record.count("physicalFrameRequest") == 0,
+                                      record.count("duplicateSizeNotices") < 20 else { task.cancel(); return }
+                                record.add("duplicateSizeNotices")
+                                channel.writeAndFlush(SSHChannelData(type: .channel, data: .byteBuffer(ByteBuffer(bytes: notice))), promise: nil)
+                            }
+                        }
                         input.discardReadBytes(); continue
                     }
                     if startupSize != nil && !sentDisplayLayout {
                         // An idle desktop has no changes to satisfy an incremental request.
                         if bytes[1] != 0 { input.discardReadBytes(); continue }
-                        if onePixel { record.add("layoutReprobe") }
+                        if onePixel {
+                            record.add("layoutReprobe")
+                            // This peer supplies layout only on an explicit full-canvas fallback.
+                            if startupSize == .repeatedNewFBSize { input.discardReadBytes(); continue }
+                        } else if bytes[2...9].elementsEqual([0, 0, 0, 0, 1, 0, 0, 128]) {
+                            record.add("fullLayoutProbe")
+                        }
                     }
                     if !sentDisplayLayout && record.count("encoding.1105") > 0 {
                         sentDisplayLayout = true
@@ -185,7 +200,7 @@ private final class DesktopSyntheticRFB: ChannelInboundHandler, @unchecked Senda
                         if onePixel { layout += [0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 180, 90, 30, 0] }
                         send(layout, context)
                     }
-                    if onePixel { input.discardReadBytes(); continue }
+                    if onePixel || startupSize == .repeatedNewFBSize { input.discardReadBytes(); continue }
                     // 256 x 128 raw BGRA image, with a distinct synthetic color.
                     var frame: [UInt8] = [0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 128, 0, 0, 0, 0]
                     for _ in 0..<32768 { frame += [180, 90, 30, 0] }
@@ -877,12 +892,12 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
         try await assertVirtualStartupWithoutPhysicalDesktop()
     }
     func testVirtualStartupAfterFramebufferSizeAnnouncementStillRequestsOnlyOnePixel() async throws {
-        for announcement in DesktopStartupSizeAnnouncement.allCases {
+        for announcement: DesktopStartupSizeAnnouncement in [.newFBSize, .extendedDesktopSize(screenID: 5)] {
             try await assertVirtualStartupWithoutPhysicalDesktop(startupSize: announcement)
         }
     }
     func testVirtualStartupDoesNotSendPointerBeforeFirstImage() async throws {
-        for announcement: DesktopStartupSizeAnnouncement? in [nil, .newFBSize, .extendedDesktopSize] {
+        for announcement: DesktopStartupSizeAnnouncement? in [nil, .newFBSize, .extendedDesktopSize(screenID: 5)] {
             try await assertVirtualStartupWithoutPhysicalDesktop(startupSize: announcement) { record in
                 XCTAssertEqual(record.count("pointerDown"), 0)
                 XCTAssertEqual(record.count("pointerUp"), 0)
@@ -890,10 +905,26 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
         }
     }
     func testVirtualStartupReprobesIdlePeerAfterUnchangedExtendedDesktopSize() async throws {
-        try await assertVirtualStartupWithoutPhysicalDesktop(startupSize: .extendedDesktopSize, serverInitSize: (256, 128))
+        try await assertVirtualStartupWithoutPhysicalDesktop(startupSize: .extendedDesktopSize(screenID: 5), serverInitSize: (256, 128))
+    }
+    func testVirtualStartupReprobesUnchangedExtendedDesktopSizeWithScreenIDZero() async throws {
+        // The announcement always reports 256 × 128. Exercise an unchanged
+        // framebuffer first, then a geometry correction with the same screen ID.
+        for size: (UInt16, UInt16) in [(256, 128), (128, 128)] {
+            try await assertVirtualStartupWithoutPhysicalDesktop(startupSize: .extendedDesktopSize(screenID: 0), serverInitSize: size)
+        }
+    }
+    func testRepeatedSameSizeNewFBSizePreservesVirtualStartupFallback() async throws {
+        try await assertVirtualStartupWithoutPhysicalDesktop(startupSize: .repeatedNewFBSize, serverInitSize: (256, 128), expectedFullRequests: 1) { record in
+            XCTAssertEqual(record.count("fullLayoutProbe"), 1)
+            let duplicates = record.count("duplicateSizeNotices")
+            XCTAssertGreaterThan(duplicates, 0, "The peer must repeat the announcement before the full fallback")
+            XCTAssertLessThan(duplicates, 20, "The fallback must run while the peer is still announcing the same size")
+        }
     }
     private func assertVirtualStartupWithoutPhysicalDesktop(startupSize: DesktopStartupSizeAnnouncement? = nil,
                                                            serverInitSize: (UInt16, UInt16)? = nil,
+                                                           expectedFullRequests: Int = 0,
                                                            verify: (DesktopSSHRecord) -> Void = { _ in }) async throws {
         let initialSize: (UInt16, UInt16) = serverInitSize ?? (startupSize == nil ? (256, 128) : (128, 128))
         let server = DesktopSSHServer(.rfb, serverInitSize: initialSize, startupSize: startupSize)
@@ -912,7 +943,7 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
             try await wait("virtual resize reaches the authenticated SSH peer") { server.record.count("virtualResize") == 1 }
             XCTAssertEqual(server.record.count("initialLayoutProbe"), 1)
             if startupSize != nil { XCTAssertEqual(server.record.count("layoutReprobe"), 1) }
-            XCTAssertEqual(server.record.count("physicalFrameRequest"), 0)
+            XCTAssertEqual(server.record.count("physicalFrameRequest"), expectedFullRequests)
             XCTAssertEqual(server.record.count("automaticUpdatesStart"), 0)
             XCTAssertEqual(viewer.session.diagnosticCounters["framebufferWidth"] as? Int, 256)
             XCTAssertEqual(viewer.session.diagnosticCounters["presentedFrames"] as? Int, 0)

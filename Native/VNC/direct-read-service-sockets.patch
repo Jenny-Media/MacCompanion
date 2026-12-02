@@ -2,7 +2,7 @@
 +++ b/src/libvncclient/sockets.c
 @@ -38,0 +39 @@
 +#include <time.h>
-@@ -46,0 +48,78 @@
+@@ -46,0 +48,84 @@
 +
 +/* Optional cooperative input service, installed only after authentication. */
 +static char companionReadServiceTag;
@@ -15,6 +15,12 @@
 +CompanionVNCGetReadService(rfbClient *client)
 +{
 +  return (const CompanionVNCReadService *)rfbClientGetClientData(client, &companionReadServiceTag);
++}
++rfbBool
++CompanionVNCHandleStartupSize(rfbClient *client, int width, int height)
++{
++  const CompanionVNCReadService *service = CompanionVNCGetReadService(client);
++  return service && service->startupSize && service->startupSize(client, width, height);
 +}
 +void
 +CompanionVNCReadPixelRectangle(rfbClient *client, const rfbRectangle *rect)
@@ -81,47 +87,47 @@
 +  }
 +  return result;
 +}
-@@ -65 +144 @@
+@@ -65 +150 @@
 -  const int USECS_WAIT_PER_RETRY = 100000;
 +  const int USECS_WAIT_PER_RETRY = CompanionVNCGetReadService(client) ? 10000 : 100000;
-@@ -66,0 +146,2 @@
+@@ -66,0 +152,2 @@
 +  double idleSince = -1;
 +  const unsigned int requestedBytes = n;
-@@ -114,0 +196,5 @@
+@@ -114,0 +202,5 @@
 +  if (!CompanionVNCServiceRead(client))
 +    return FALSE;
 +
 +  /* Read-ahead only becomes attributable once the decoder asks for it. */
 +  if (n && client->buffered) CompanionVNCRecordPixelProgress(client);
-@@ -121,0 +208 @@
+@@ -121,0 +214 @@
 +    CompanionVNCRecordDelivered(client, requestedBytes);
-@@ -136,0 +224,2 @@
+@@ -136,0 +230,2 @@
 +      if (!CompanionVNCServiceRead(client))
 +        return FALSE;
-@@ -157 +246 @@
+@@ -157 +252 @@
 -		++retries > (client->readTimeout * 1000 * 1000 / USECS_WAIT_PER_RETRY))
 +		CompanionVNCReadTimedOut(client, &retries, USECS_WAIT_PER_RETRY, &idleSince))
-@@ -165 +254 @@
+@@ -165 +260 @@
 -	    WaitForMessage(client, USECS_WAIT_PER_RETRY);
 +	    CompanionVNCWaitForRead(client, USECS_WAIT_PER_RETRY);
-@@ -177,0 +267,4 @@
+@@ -177,0 +273,4 @@
 +      if (i > 0) {
 +        idleSince = -1;
 +        CompanionVNCRecordSocketRead(client, (unsigned int)i);
 +      }
-@@ -188,0 +282,2 @@
+@@ -188,0 +288,2 @@
 +      if (!CompanionVNCServiceRead(client))
 +        return FALSE;
-@@ -206 +301 @@
+@@ -206 +307 @@
 -		++retries > (client->readTimeout * 1000 * 1000 / USECS_WAIT_PER_RETRY))
 +		CompanionVNCReadTimedOut(client, &retries, USECS_WAIT_PER_RETRY, &idleSince))
-@@ -214 +309 @@
+@@ -214 +315 @@
 -	    WaitForMessage(client, USECS_WAIT_PER_RETRY);
 +	    CompanionVNCWaitForRead(client, USECS_WAIT_PER_RETRY);
-@@ -226,0 +322,4 @@
+@@ -226,0 +328,4 @@
 +      if (i > 0) {
 +        idleSince = -1;
 +        CompanionVNCRecordSocketRead(client, (unsigned int)i);
 +      }
-@@ -240,0 +340 @@
+@@ -240,0 +346 @@
 +  CompanionVNCRecordDelivered(client, requestedBytes);
