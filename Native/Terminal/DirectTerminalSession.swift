@@ -9,6 +9,21 @@ import UIKit
 @preconcurrency import NIO
 @preconcurrency import NIOSSH
 
+/// The POSIX parent socket owns the app's foreground/background read policy.
+/// An SSH child can request a parent read explicitly even while auto-read is off.
+final class TerminalSocketReadGate: ChannelOutboundHandler, Sendable {
+    typealias OutboundIn = ByteBuffer
+
+    func read(context: ChannelHandlerContext) {
+        do {
+            guard let options = context.channel.syncOptions else { throw ChannelError.operationUnsupported }
+            if try options.getOption(ChannelOptions.autoRead) { context.read() }
+        } catch {
+            context.fireErrorCaught(error)
+        }
+    }
+}
+
 final class TerminalSocketOwner: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
@@ -178,6 +193,9 @@ private enum TerminalPTY {
     #if os(iOS)
     let connectionProgress = DirectConnectionProgressState()
     #endif
+    #if os(macOS)
+    private(set) var savedPasswordForConnection = false
+    #endif
     var connecting = false
     var connected = false
     private(set) var attemptingAddress: String? {
@@ -326,13 +344,19 @@ private enum TerminalPTY {
         } else { authentication = { .passwordBased(username: username, password: password) } }
         #if os(macOS)
         let keyFileSelection: MacSSHKeyFileStore.LoginSelection?
+        let namedKeySelection: TerminalNamedKey?
+        let passwordSave: TerminalSecretStore.PendingPasswordSave?
         do {
-            if installation == nil, let keyFileID, let key {
-                keyFileSelection = try MacSSHKeyFileStore.loginSelection(fileID: keyFileID, macID: mac.id, fingerprint: key.fingerprint)
-            } else { keyFileSelection = nil }
-        } catch { present(.savedDataUnavailable, message: "The selected SSH key couldn’t be read. Existing keys are kept."); return }
+            keyFileSelection = try keyFileID.flatMap { fileID in
+                guard installation == nil, let key else { return nil }
+                return try MacSSHKeyFileStore.loginSelection(fileID: fileID, macID: mac.id, fingerprint: key.fingerprint)
+            }
+            let selected = installation == nil && keyFileID == nil && key != nil ? try TerminalKeyLibraryStore.selected(mac.id) : nil
+            namedKeySelection = selected?.key.seed == key?.seed ? selected : nil
+            passwordSave = installation == nil && key == nil && remember ? try TerminalSecretStore.pendingPasswordSave(mac.id) : nil
+        } catch { present(.savedDataUnavailable); return }
         #endif
-        #if os(iOS)
+        #if os(iOS) || os(macOS)
         do {
             if installation == nil && key == nil && !remember { try TerminalSecretStore.forgetLogin(mac.id) }
         } catch { present(.savedDataUnavailable, message: "Disconnect this Mac before changing its saved login."); return }
@@ -356,7 +380,7 @@ private enum TerminalPTY {
         let addresses = mac.addresses, port = mac.sshPort
         work = Task {
             do {
-                #if !os(iOS)
+                #if os(visionOS)
                 if installation == nil && key == nil && !remember { try TerminalSecretStore.forgetLogin(mac.id) }
                 #endif
                 let (client, endpoint) = try await dial(addresses: addresses, port: port, authentication: authentication, owner: owner, id: id)
@@ -398,26 +422,6 @@ private enum TerminalPTY {
                     stop(); installedKey = installation.id; present(.setupVerified, stage: "Key-only login verified; preference saved")
                     return
                 }
-                var savedFileReference = false
-                #if os(macOS)
-                if keyFileID != nil, key != nil {
-                    if let keyFileSelection { try MacSSHKeyFileStore.rememberAccount(username, selection: keyFileSelection) }
-                    // Even if its association changed, never import a disk key
-                    // through the legacy named-key retention path below.
-                    savedFileReference = true
-                }
-                #endif
-                if !savedFileReference {
-                    #if os(iOS)
-                    if connectionEstablished == nil, let owner = accessLease {
-                        if key != nil { try DirectMacAccessStore.retainKeyAccount(username, macID: mac.id, keyID: authenticatedKeyID, owner: owner) }
-                        else if remember { try DirectMacAccessStore.retain(.init(username: username, password: password), macID: mac.id, ssh: true, owner: owner) }
-                    }
-                    #else
-                    if var key { key.username = username; try TerminalSecretStore.saveKey(key, id: mac.id) }
-                    else if remember { try TerminalSecretStore.save(.init(username: username, password: password), id: mac.id) }
-                    #endif
-                }
                 #if os(iOS)
                 self.connectionProgress.advance(to: .startingSession)
                 #endif
@@ -426,24 +430,33 @@ private enum TerminalPTY {
                 let exitStatus = try await TerminalPTY.run(client: client, columns: requestedColumns, rows: requestedRows, ready: { writer in
                     guard self.generation == id, DirectAppLockV1.shared.canAccess, DirectClientPlatformV1.sessionAvailable else { throw CancellationError() }
                     #if os(iOS)
-                    if let establish = self.connectionEstablished {
-                        let canRetain = establish()
-                        if !canRetain && self.saveMacRequested {
-                            self.textSendNotice = .macSaveFailed(loginRequested: remember)
-                        }
-                        if canRetain, let owner = self.accessLease {
-                            if key != nil { try DirectMacAccessStore.retainKeyAccount(username, macID: self.mac.id, keyID: self.authenticatedKeyID, owner: owner) }
-                            else if remember { try DirectMacAccessStore.retain(.init(username: username, password: password), macID: self.mac.id, ssh: true, owner: owner) }
-                        }
+                    let canRetain = self.connectionEstablished?() ?? true
+                    if !canRetain && self.saveMacRequested {
+                        self.textSendNotice = .macSaveFailed(loginRequested: remember)
+                    }
+                    if canRetain, let owner = self.accessLease {
+                        if key != nil { try DirectMacAccessStore.retainKeyAccount(username, macID: self.mac.id, keyID: self.authenticatedKeyID, owner: owner) }
+                        else if remember { try DirectMacAccessStore.retain(.init(username: username, password: password), macID: self.mac.id, ssh: true, owner: owner) }
                     }
                     self.prepareTerminal?(id)
                     guard self.generation == id, DirectAppLockV1.shared.canAccess, DirectClientPlatformV1.sessionAvailable else { throw CancellationError() }
+                    #elseif os(macOS)
+                    if let keyFileSelection {
+                        try MacSSHKeyFileStore.rememberAccount(username, selection: keyFileSelection)
+                    } else if let namedKeySelection {
+                        try TerminalKeyLibraryStore.rememberAccount(username, macID: self.mac.id, selection: namedKeySelection)
+                    } else if let passwordSave {
+                        self.savedPasswordForConnection = try passwordSave.save(.init(username: username, password: password))
+                    }
+                    #else
+                    if var key { key.username = username; try TerminalSecretStore.saveKey(key, id: self.mac.id) }
+                    else if remember { try TerminalSecretStore.save(.init(username: username, password: password), id: self.mac.id) }
                     #endif
                     self.activeEndpoint = endpoint
                     self.writer = writer; self.connected = true; self.connecting = false; self.status = "Connected"; self.phase = "Shell open"; self.recovery = nil
-                    #if os(iOS)
-                    // Surface preparation can resize after the PTY request.
-                    // Queue that latest grid ahead of newly admitted typing.
+                    #if os(iOS) || os(macOS)
+                    // The surface may have resized while the shell was opening.
+                    // Queue its latest grid ahead of newly admitted typing.
                     if self.columns != requestedColumns || self.rows != requestedRows {
                         self.resize(columns: self.columns, rows: self.rows)
                     }
@@ -502,7 +515,9 @@ private enum TerminalPTY {
         // The server can send its banner as soon as this socket is registered.
         // Keep it queued until Citadel has installed its SSH parser.
         let channel = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
-            .channelOption(ChannelOptions.autoRead, value: false).withConnectedSocket(fd).get()
+            .channelOption(ChannelOptions.autoRead, value: false)
+            .channelInitializer { $0.pipeline.addHandler(TerminalSocketReadGate(), position: .first) }
+            .withConnectedSocket(fd).get()
         guard generation == id, !Task.isCancelled else { try? await channel.close(); throw CancellationError() }
         self.channel = channel
         let validator = TerminalHostValidator { [weak self] key in
@@ -819,6 +834,9 @@ private enum TerminalPTY {
         socketOwner?.cancel(); socketOwner = nil
         let client = self.client, channel = self.channel; self.client = nil; self.channel = nil; writer = nil
         attemptingAddress = nil
+        #if os(macOS)
+        savedPasswordForConnection = false
+        #endif
         activeEndpoint = nil; connected = false; connecting = false; completedNormally = false; queuedBytes = 0
         #if os(iOS)
         let lease = accessLease; accessLease = nil
@@ -952,6 +970,7 @@ private enum TerminalPTY {
             defer { if self.generation == id && self.lifecycle.pauseID == token { self.resumeWork = nil } }
             guard let channel = self.channel, channel.isActive else { self.stop(); self.present(.terminalEnded); return }
             do {
+                // The POSIX parent re-arms the socket when auto-read changes to true.
                 try await channel.setOption(ChannelOptions.autoRead, value: true).get()
                 guard self.generation == id, self.lifecycle.pauseID == token else { return }
                 guard DirectAppLockV1.shared.canAccess, DirectClientPlatformV1.sessionAvailable else {

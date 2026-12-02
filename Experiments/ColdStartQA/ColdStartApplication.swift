@@ -91,8 +91,8 @@ final class ColdStartLibraryReadGate: @unchecked Sendable {
         }
         let gate = libraryRead
         if !arguments.contains("--held-library") { gate.release() }
-        library = DirectMacLibraryV1(url: url, loadInBackground: !arguments.contains("--progress-review"), readInitialRecords: {
-            gate.wait(); return try DirectMacLibraryV1.readRecords(at: $0)
+        library = DirectMacLibraryV1(url: url, loadInBackground: !arguments.contains("--progress-review"), readInitialFile: {
+            gate.wait(); return try DirectMacLibraryV1.readFile(at: $0)
         })
     }
     func begin() async {

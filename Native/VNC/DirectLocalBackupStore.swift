@@ -126,14 +126,20 @@ import Observation
     static func persistStandardPreferences() throws {
         guard CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication) else { throw Failure.storage }
     }
-    private struct SyncReconciliation: Codable { var ids: Set<UUID> }
+    private struct SyncReconciliation: Codable {
+        var ids: Set<UUID>
+        var changesInLibrary: Bool?
+    }
     private static func reconciliationURL(_ directory: URL) -> URL { directory.appending(path: "sync-reconciliation.json") }
     static func reconciliationIDs(in directory: URL, files: FileStorage = .init()) throws -> Set<UUID>? {
+        try readReconciliation(in: directory, files: files)?.ids
+    }
+    private static func readReconciliation(in directory: URL, files: FileStorage) throws -> SyncReconciliation? {
         guard let data = try files.read(reconciliationURL(directory), 512 * 1024) else { return nil }
         guard !FileManager.default.fileExists(atPath: directory.appending(path: "pending.json").path) else { throw Failure.recoveryRequired }
         let value = try JSONDecoder().decode(SyncReconciliation.self, from: data)
         guard value.ids.count <= 8192 else { throw Failure.storage }
-        return value.ids
+        return value
     }
     static func finishReconciliation(in directory: URL) throws {
         try FileStorage().remove(reconciliationURL(directory))
@@ -141,10 +147,14 @@ import Observation
     private func stageReconciliation(_ ids: Set<UUID>) throws {
         var combined = ids
         if let data = try files.read(Self.reconciliationURL(directory), 512 * 1024) {
-            combined.formUnion(try JSONDecoder().decode(SyncReconciliation.self, from: data).ids)
+            let existing = try JSONDecoder().decode(SyncReconciliation.self, from: data)
+            // The older marker also schedules reconciliation. The library
+            // records the new transaction’s actual changes.
+            guard existing.changesInLibrary == true else { return }
+            combined.formUnion(existing.ids)
         }
         guard combined.count <= 8192 else { throw Failure.storage }
-        try files.write(JSONEncoder().encode(SyncReconciliation(ids: combined)), Self.reconciliationURL(directory))
+        try files.write(JSONEncoder().encode(SyncReconciliation(ids: combined, changesInLibrary: true)), Self.reconciliationURL(directory))
     }
 
     init(library: DirectMacLibraryV1? = nil,

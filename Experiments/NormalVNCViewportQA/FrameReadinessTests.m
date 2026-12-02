@@ -329,6 +329,74 @@
     [session publishFrame:client]; [self waitForExpectations:@[incomplete] timeout:.05];
     session.frameHandler=nil; [session setValue:@NO forKey:@"running"];client->frameBuffer=NULL;rfbClientCleanup(client);
 }
+- (void)testSparseFramesRemainCompleteAndFrozenAcrossReset {
+    CompanionVNCSession *session = [CompanionVNCSession new];
+    rfbClient *client = rfbGetClient(8, 3, 4);
+    [session configureClient:client];
+    client->width = 512;
+    client->height = 257; // Also exercise a partial final snapshot chunk.
+    XCTAssertTrue([session allocate:client]);
+    [session setValue:@YES forKey:@"running"];
+    size_t bytes = (size_t)client->width * client->height * 4;
+    NSMutableArray<UIImage *> *images = [NSMutableArray array];
+    NSMutableArray<NSData *> *expected = [NSMutableArray array];
+    __block XCTestExpectation *next;
+    session.frameHandler = ^(UIImage *image) { [images addObject:image]; [next fulfill]; };
+
+    memset(client->frameBuffer, 0x22, bytes);
+    [expected addObject:[NSData dataWithBytes:client->frameBuffer length:bytes]];
+    client->GotFrameBufferUpdate(client, 0, 0, client->width, client->height);
+    next = [self expectationWithDescription:@"Complete baseline"];
+    [session publishFrame:client];
+
+    // Decode additional disjoint pixels before the queued baseline reaches UI.
+    client->frameBuffer[0] = 0x43;
+    client->frameBuffer[bytes - 4] = 0x75;
+    // Include every decoder write even when the completed update reports a
+    // disjoint rectangle. Use the configured primitives on local pixel data.
+    uint32_t pixel = 0x00112233;
+    client->GotFillRect(client, 20, 64, 2, 2, pixel);
+    client->GotBitmap(client, (const uint8_t *)&pixel, 20, 128, 1, 1);
+    client->GotCopyRect(client, 20, 64, 1, 1, 20, 192);
+    for (int y = 64; y <= 192; y += 64)
+        XCTAssertEqual(memcmp(client->frameBuffer + ((size_t)y * client->width + 20) * 4, &pixel, 4), 0);
+    client->GotFrameBufferUpdate(client, 0, 0, 1, 1);
+    client->GotFrameBufferUpdate(client, client->width - 1, client->height - 1, 1, 1);
+    [session publishFrame:client];
+    [self waitForExpectations:@[next] timeout:1];
+    [expected addObject:[NSData dataWithBytes:client->frameBuffer length:bytes]];
+    next = [self expectationWithDescription:@"Coalesced sparse update"];
+    [session setValue:@0 forKey:@"lastFrame"];
+    [session publishFrame:client];
+    [self waitForExpectations:@[next] timeout:1];
+    uint64_t copied = [session.diagnosticCounters[@"pipeline"][@"frameSnapshotCopiedBytes"] unsignedLongLongValue];
+    XCTAssertGreaterThan(copied, bytes);
+    XCTAssertLessThan(copied, 2 * bytes);
+
+    // A new baseline must replace even a same-size snapshot. Keep the older
+    // images alive through replacement and teardown, as Copy Text does.
+    XCTAssertTrue([session allocate:client]);
+    memset(client->frameBuffer, 0x66, bytes);
+    client->GotFrameBufferUpdate(client, 0, 0, client->width, client->height);
+    [expected addObject:[NSData dataWithBytes:client->frameBuffer length:bytes]];
+    next = [self expectationWithDescription:@"Same-size replacement baseline"];
+    [session setValue:@0 forKey:@"lastFrame"];
+    [session publishFrame:client];
+    [self waitForExpectations:@[next] timeout:1];
+    session.frameHandler = nil;
+    [session setValue:@NO forKey:@"running"];
+    client->frameBuffer = NULL;
+    rfbClientCleanup(client);
+    session = nil;
+
+    XCTAssertEqual(images.count, expected.count);
+    for (NSUInteger i = 0; i < images.count; i++) {
+        NSData *actual = CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider(images[i].CGImage)));
+        XCTAssertEqual(actual.length, expected[i].length);
+        XCTAssertTrue([actual isEqualToData:expected[i]], @"Snapshot %lu", (unsigned long)i);
+    }
+}
+
 - (void)testIncompleteBaselineRequestsOnlyTwoFullRetriesThenEnds {
     int pair[2]; XCTAssertEqual(socketpair(AF_UNIX,SOCK_STREAM,0,pair),0);
     int yes=1;setsockopt(pair[0],SOL_SOCKET,SO_NOSIGPIPE,&yes,sizeof(yes));

@@ -164,13 +164,43 @@ enum DesktopCredentialStoreV1 {
     static var defaultURL: URL { DirectClientPlatformV1.dataURL("direct-macs-v1.json") }
     static let removed = Notification.Name("DirectMacLibraryRemovedV1")
     struct Removal: Sendable { let libraryURL: URL; let ids: Set<UUID> }
-    private struct File: Codable, Sendable { var version = 5; var macs: [DirectMacRecordV1] }
+    struct CloudChange: Codable, Equatable, Sendable {
+        enum Kind: String, Codable, Sendable { case initial, edit, discovery, remove, restoreRemoval }
+        var token = UUID()
+        let kind: Kind
+    }
+    struct Snapshot: Codable, Sendable {
+        var version = 5
+        var macs: [DirectMacRecordV1]
+        // Legacy files have only Mac IDs. The ID also acts as their stable replay token.
+        var pendingCloudChanges: Set<UUID>?
+        var pendingRestoreRemovals: Set<UUID>?
+        var pendingCloudEdits: Set<UUID>?
+        // Store the intent and its row in the same atomic write.
+        var cloudChanges: [UUID: CloudChange]?
+
+        var syncChanges: [UUID: CloudChange] {
+            if let cloudChanges { return cloudChanges }
+            let live = Set(macs.map(\.id))
+            let edits = pendingCloudEdits ?? live
+            var changes: [UUID: CloudChange] = [:]
+            for id in pendingCloudChanges ?? [] {
+                let kind: CloudChange.Kind = live.contains(id) ? (edits.contains(id) ? .edit : .initial) : .remove
+                changes[id] = .init(token: id, kind: kind)
+            }
+            for id in pendingRestoreRemovals ?? [] { changes[id] = .init(token: id, kind: .restoreRemoval) }
+            return changes
+        }
+    }
+    private(set) var cloudChanges: [UUID: CloudChange] = [:]
+    var pendingCloudChanges: Set<UUID> { Set(cloudChanges.keys).subtracting(pendingRestoreRemovals) }
+    var pendingRestoreRemovals: Set<UUID> { Set(cloudChanges.filter { $0.value.kind == .restoreRemoval }.keys) }
     private(set) var macs: [DirectMacRecordV1] = []
     private(set) var readable = true
     private(set) var loading = false
-    @ObservationIgnored private var initialRead: Task<[DirectMacRecordV1]?, Error>?
+    @ObservationIgnored private var initialRead: Task<Snapshot?, Error>?
     @ObservationIgnored private var readGeneration = UUID()
-    @ObservationIgnored private let readInitialRecords: @Sendable (URL) throws -> [DirectMacRecordV1]?
+    @ObservationIgnored private let readInitialFile: @Sendable (URL) throws -> Snapshot?
     var recovery: DirectRecoveryNotice?
     var failure: String? {
         get { recovery?.message }
@@ -183,9 +213,9 @@ enum DesktopCredentialStoreV1 {
     private let removeLogin: @MainActor (UUID) throws -> Void
     init(url: URL? = nil, removeLogin: @escaping @MainActor (UUID) throws -> Void = DesktopCredentialStoreV1.removeForMacRemoval,
          loadInBackground: Bool = false,
-         readInitialRecords: @escaping @Sendable (URL) throws -> [DirectMacRecordV1]? = { try DirectMacLibraryV1.readRecords(at: $0) }) {
+         readInitialFile: @escaping @Sendable (URL) throws -> Snapshot? = { try DirectMacLibraryV1.readFile(at: $0) }) {
         self.url = url ?? Self.defaultURL
-        self.removeLogin = removeLogin; self.readInitialRecords = readInitialRecords
+        self.removeLogin = removeLogin; self.readInitialFile = readInitialFile
         if loadInBackground { loading = true; readable = false } else { reload() }
         discovery.updated = { [weak self] in
             guard let self else { return }
@@ -193,18 +223,41 @@ enum DesktopCredentialStoreV1 {
         }
     }
     nonisolated static func readRecords(at url: URL) throws -> [DirectMacRecordV1]? {
+        try readFile(at: url)?.macs
+    }
+    nonisolated static func readFile(at url: URL) throws -> Snapshot? {
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        return try decodeRecords(Data(contentsOf: url))
+        return try decodeFile(Data(contentsOf: url))
     }
     nonisolated static func decodeRecords(_ data: Data) throws -> [DirectMacRecordV1] {
-        let file = try JSONDecoder().decode(File.self, from: data)
+        try decodeFile(data).macs
+    }
+    nonisolated private static func decodeFile(_ data: Data) throws -> Snapshot {
+        var file = try JSONDecoder().decode(Snapshot.self, from: data)
         guard (1...5).contains(file.version), file.macs.count <= 64,
               Set(file.macs.map(\.id)).count == file.macs.count else { throw DirectMacRecordV1.LibraryFailure.invalid }
+        if let removed = file.pendingRestoreRemovals {
+            guard removed.count <= 8192, removed.isDisjoint(with: file.macs.map(\.id)) else { throw DirectMacRecordV1.LibraryFailure.invalid }
+        }
+        if let edits = file.pendingCloudEdits {
+            guard edits.isSubset(of: file.pendingCloudChanges ?? []), edits.isSubset(of: file.macs.map(\.id)) else {
+                throw DirectMacRecordV1.LibraryFailure.invalid
+            }
+        }
+        if let changes = file.cloudChanges {
+            let live = Set(file.macs.map(\.id))
+            guard changes.count <= 8192, changes.allSatisfy({ id, change in
+                let expectsRow = change.kind == .initial || change.kind == .edit || change.kind == .discovery
+                return live.contains(id) == expectsRow
+            }) else { throw DirectMacRecordV1.LibraryFailure.invalid }
+        }
         for mac in file.macs { _ = try mac.validated() }
-        return file.version < 5 ? file.macs.sorted(by: Self.alphabetical) : file.macs
+        if file.version < 5 { file.macs.sort(by: Self.alphabetical) }
+        return file
     }
-    private func publishRead(_ records: [DirectMacRecordV1]?) {
-        macs = records ?? []
+    private func publishRead(_ file: Snapshot?) {
+        macs = file?.macs ?? []
+        cloudChanges = file?.syncChanges ?? [:]
         readable = true; recovery = nil; loading = false
     }
     private func readFailed() {
@@ -216,7 +269,7 @@ enum DesktopCredentialStoreV1 {
         guard prepareBackupRecovery() else { return }
         #endif
         readGeneration = UUID(); initialRead?.cancel(); initialRead = nil
-        do { publishRead(try Self.readRecords(at: url)) } catch { readFailed() }
+        do { publishRead(try Self.readFile(at: url)) } catch { readFailed() }
     }
     /// Initial iOS metadata is prepared beneath the existing privacy cover.
     /// Mutations remain denied until the worker has produced a validated snapshot.
@@ -226,7 +279,7 @@ enum DesktopCredentialStoreV1 {
         #endif
         guard loading else { onLoad(); return }
         if initialRead == nil {
-            let read = readInitialRecords, location = url
+            let read = readInitialFile, location = url
             initialRead = Task.detached(priority: .userInitiated) { try read(location) }
         }
         guard let task = initialRead else { return }
@@ -265,11 +318,19 @@ enum DesktopCredentialStoreV1 {
             if record.usesAutomaticName, let detected = record.detectedName { record.name = detected }
             if let identity = DirectMacDetectedIdentity.match(record, in: discovery.identities) { record = record.applying(identity) }
             _ = try record.validated()
+            if old == record {
+                failure = nil
+                if cloudChanges[record.id] != nil { localChange?(record.id) }
+                return true
+            }
             var next = macs
             if let index = next.firstIndex(where: { $0.id == record.id }) {
                 next[index] = record
             } else { guard next.count < 64 else { failure = "You can save up to 64 Macs."; return false }; next.append(record) }
-            try write(next); localChange?(record.id); return true
+            var changes = cloudChanges
+            changes[record.id] = .init(kind: old == nil ? .initial : .edit)
+            try write(next, changes: changes)
+            localChange?(record.id); return true
         } catch { failure = "Could not save this Mac. Use a name, unique local/VPN addresses and a port from 1 to 65535."; return false }
     }
     #if os(iOS)
@@ -290,7 +351,9 @@ enum DesktopCredentialStoreV1 {
         guard next != macs else { return }
         do {
             let changed = zip(macs, next).filter { $0 != $1 }.map { $1.id }
-            try write(next); changed.forEach { localChange?($0) }
+            var changes = cloudChanges
+            for id in changed { changes[id] = .init(kind: changes[id]?.kind ?? .discovery) }
+            try write(next, changes: changes); changed.forEach { localChange?($0) }
         } catch { failure = "Detected Mac details couldn’t be saved. Your saved Macs are kept." }
     }
     func sharingEndpoint(addresses: [String], port: Int, excluding id: UUID?) -> [DirectMacRecordV1] {
@@ -300,10 +363,13 @@ enum DesktopCredentialStoreV1 {
     }
     func remove(_ mac: DirectMacRecordV1) {
         do {
-            guard readable else { return }
+            guard readable, macs.contains(where: { $0.id == mac.id }) else { return }
             try removeLogin(mac.id)
             try TerminalSecretStore.remove(mac.id)
-            try write(macs.filter { $0.id != mac.id }); localChange?(mac.id); VNCSessionPreferences.clear(mac.id)
+            var changes = cloudChanges
+            changes[mac.id] = .init(kind: .remove)
+            try write(macs.filter { $0.id != mac.id }, changes: changes)
+            localChange?(mac.id); VNCSessionPreferences.clear(mac.id)
         } catch { recovery = .make(.removeFailed) }
     }
     @discardableResult func forgetLogin(_ mac: DirectMacRecordV1) -> Bool {
@@ -341,16 +407,32 @@ enum DesktopCredentialStoreV1 {
         guard DirectAppLockV1.shared.canAccess, next.count <= 64,
               Set(next.map(\.id)).count == next.count else { throw DirectMacRecordV1.LibraryFailure.invalid }
         try next.forEach { _ = try $0.validated() }
-        try write(next)
+        var changes = cloudChanges
+        let restored = Set(next.map(\.id))
+        for mac in macs where !restored.contains(mac.id) { changes[mac.id] = .init(kind: .restoreRemoval) }
+        // Restoring also writes saved preferences. The rollback snapshot restores
+        // the original intents together with the original rows and preferences.
+        for id in restored { changes[id] = .init(kind: .edit) }
+        try write(next, changes: changes)
     }
     #endif
-    func applyCloud(_ next: [DirectMacRecordV1]) throws {
+    func applyCloud(_ next: [DirectMacRecordV1], acknowledging receipts: [UUID: UUID]? = nil) throws {
         guard readable, next.count <= 64, Set(next.map(\.id)).count == next.count else { throw DirectCloudError.invalid }
         try next.forEach { _ = try $0.validated() }
         let records = Dictionary(uniqueKeysWithValues: next.map { ($0.id, $0) })
-        let existingIDs = Set(macs.map(\.id))
+        let existing = Dictionary(uniqueKeysWithValues: macs.map { ($0.id, $0) })
+        let existingIDs = Set(existing.keys)
         let ordered = macs.compactMap { records[$0.id] } + next.filter { !existingIDs.contains($0.id) }.sorted(by: Self.alphabetical)
-        if ordered != macs { try write(ordered) }
+        let remaining: [UUID: CloudChange]
+        if let receipts {
+            remaining = cloudChanges.filter { receipts[$0.key] != $0.value.token }
+            // A fetched row can supersede an intent only after its exact token is journaled.
+            guard remaining.keys.allSatisfy({ existing[$0] == records[$0] }) else { throw DirectCloudError.invalid }
+        } else {
+            // An already-reconciled snapshot supersedes any rows it replaces.
+            remaining = cloudChanges.filter { existing[$0.key] == records[$0.key] }
+        }
+        if ordered != macs || remaining != cloudChanges { try write(ordered, changes: remaining) }
     }
     nonisolated private static func alphabetical(_ lhs: DirectMacRecordV1, _ rhs: DirectMacRecordV1) -> Bool {
         let comparison = lhs.name.localizedStandardCompare(rhs.name)
@@ -365,11 +447,18 @@ enum DesktopCredentialStoreV1 {
         do { try write(next); return true }
         catch { failure = "The new order couldn’t be saved. Your previous order is kept."; return false }
     }
-    private func write(_ next: [DirectMacRecordV1]) throws {
+    func finishCloudChanges(_ receipts: [UUID: UUID]) throws {
+        let remaining = cloudChanges.filter { receipts[$0.key] != $0.value.token }
+        if remaining != cloudChanges { try write(macs, changes: remaining) }
+    }
+    private func write(_ next: [DirectMacRecordV1], changes: [UUID: CloudChange]? = nil) throws {
+        let changes = changes ?? cloudChanges
+        guard changes.count <= 8192 else { throw DirectMacRecordV1.LibraryFailure.invalid }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try DirectClientPlatformV1.write(JSONEncoder().encode(File(macs: next)), to: url)
+        let snapshot = Snapshot(macs: next, cloudChanges: changes.isEmpty ? nil : changes)
+        try DirectClientPlatformV1.write(JSONEncoder().encode(snapshot), to: url)
         let removedIDs = Set(macs.map(\.id)).subtracting(next.map(\.id))
-        macs = next; failure = nil
+        cloudChanges = changes; macs = next; failure = nil
         if !removedIDs.isEmpty {
             NotificationCenter.default.post(name: Self.removed, object: Removal(libraryURL: url.standardizedFileURL, ids: removedIDs))
         }

@@ -64,6 +64,84 @@ import NIOSSH
         draft.restorePassword(active: true, allowed: true, signIn: true) { XCTFail("Manual clear must not read an old saved password"); return saved }
         XCTAssertEqual(draft.password, "")
     }
+    func testPendingPasswordSaveHonorsForgetOnEmptyAndReplacement() throws {
+        let macID = UUID(), otherID = UUID()
+        defer { try? TerminalSecretStore.forgetLogin(macID); try? TerminalSecretStore.forgetLogin(otherID) }
+        let first = TerminalSecretStore.Login(username: "synthetic", password: "fixture-A")
+        let newer = TerminalSecretStore.Login(username: "newer", password: "fixture-B")
+        let forgotten = try TerminalSecretStore.pendingPasswordSave(macID)
+        try TerminalSecretStore.forgetLogin(macID)
+        XCTAssertFalse(try forgotten.save(first))
+        XCTAssertNil(try TerminalSecretStore.login(macID))
+
+        let fresh = try TerminalSecretStore.pendingPasswordSave(macID)
+        try TerminalSecretStore.forgetLogin(otherID)
+        XCTAssertTrue(try fresh.save(first))
+        let edited = try TerminalSecretStore.pendingPasswordSave(macID)
+        try TerminalSecretStore.save(newer, id: macID)
+        XCTAssertFalse(try edited.save(first))
+        XCTAssertEqual(try TerminalSecretStore.login(macID)?.password, newer.password)
+
+        let unchanged = try TerminalSecretStore.pendingPasswordSave(macID)
+        XCTAssertTrue(try unchanged.save(first))
+        XCTAssertEqual(try TerminalSecretStore.login(macID)?.username, first.username)
+    }
+
+    func testConcurrentPasswordSavesReportExactRetainedLogin() throws {
+        let macID = UUID()
+        defer { try? TerminalSecretStore.forgetLogin(macID) }
+        let login = TerminalSecretStore.Login(username: "synthetic", password: "caf\u{e9}")
+        let first = try TerminalSecretStore.pendingPasswordSave(macID)
+        let second = try TerminalSecretStore.pendingPasswordSave(macID)
+        XCTAssertTrue(try first.save(login))
+        let subsequent = try TerminalSecretStore.pendingPasswordSave(macID)
+        XCTAssertTrue(try second.save(login))
+        XCTAssertFalse(try second.save(.init(username: "other", password: login.password)))
+        XCTAssertFalse(try second.save(.init(username: login.username, password: "cafe\u{301}")))
+        XCTAssertTrue(try subsequent.save(.init(username: "newer", password: "fixture-B")),
+                      "Checking an already saved login must leave other pending saves valid")
+        XCTAssertFalse(try second.save(login))
+        XCTAssertEqual(try TerminalSecretStore.login(macID)?.username, "newer")
+    }
+
+    func testPendingTerminalLoginKeepsForgottenPasswordAndDeletedNamedKey() async throws {
+        for useKey in [false, true] {
+            let record = SSHTestRecord(), hostKey = NIOSSHPrivateKey(ed25519Key: .init())
+            let key = TerminalSSHKey.create()
+            let publicKey = NIOSSHPrivateKey(ed25519Key: try .init(rawRepresentation: key.seed)).publicKey
+            let server = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton).childChannelInitializer { channel in
+                channel.pipeline.addHandler(NIOSSHHandler(role: .server(.init(hostKeys: [hostKey], userAuthDelegate: SSHTestAuth(record, publicKey: publicKey))),
+                    allocator: channel.allocator, inboundChildChannelInitializer: { child, _ in
+                        child.pipeline.addHandler(SSHTestPTY(record, acknowledgeShell: false))
+                    }))
+            }.bind(host: "127.0.0.1", port: 0).get()
+            defer { Task { try? await server.close() } }
+            let mac = DirectMacRecordV1(id: UUID(), name: "Synthetic login", addresses: ["127.0.0.1"], sshPort: try XCTUnwrap(server.localAddress?.port))
+            let session = DirectTerminalSession(mac: mac)
+            defer { session.stop(); try? TerminalSecretStore.remove(mac.id) }
+            let keyID = useKey ? try TerminalKeyLibraryStore.add(key, name: "Synthetic pending key") : nil
+            defer {
+                if let keyID { try? TerminalKeyLibraryStore.delete(keyID) }
+            }
+            if let keyID { try TerminalKeyLibraryStore.associate(keyID, macID: mac.id, username: "") }
+            else { try TerminalSecretStore.save(.init(username: "synthetic", password: "synthetic-only"), id: mac.id) }
+            try TerminalSecretStore.approveHostKey(String(openSSHPublicKey: hostKey.publicKey), id: mac.id)
+            session.connect(username: "synthetic", password: useKey ? "" : "synthetic-only", remember: !useKey, key: useKey ? key : nil)
+            try await wait { record.activeShell() != nil || !session.connecting }
+            let shell = try XCTUnwrap(record.activeShell(), session.status)
+            XCTAssertFalse(session.connected)
+            if let keyID { try TerminalKeyLibraryStore.delete(keyID) }
+            else { try TerminalSecretStore.forgetLogin(mac.id) }
+            try await shell.triggerUserOutboundEvent(ChannelSuccessEvent()).get()
+            try await wait { session.connected || !session.connecting }
+            XCTAssertTrue(session.connected, session.status)
+            XCTAssertFalse(session.savedPasswordForConnection)
+            XCTAssertNil(try TerminalSecretStore.login(mac.id))
+            XCTAssertNil(try TerminalKeyLibraryStore.selected(mac.id))
+            XCTAssertFalse(try TerminalKeyLibraryStore.load().keys.contains { $0.key.seed == key.seed })
+        }
+    }
+
     func testNativeRememberedDisconnectRestoresBothFieldsWithoutAnotherConnection() async throws {
         try await checkNativeReturn(remember: true)
     }

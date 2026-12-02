@@ -246,6 +246,42 @@ private final class InputTestScroll: NSEvent {
     func testRealSSHIndependentSessionsResizeCloseAndRecovery() async throws {
         try await runTwoSessions(checkNativeFocus: false)
     }
+    func testResizeWhileShellIsOpeningReachesPeerBeforeFirstInput() async throws {
+        struct Resize: Decodable { let initial: [Int], pending: [[Int]], atFirstInput: [Int] }
+        struct Setup: Decodable { let windowResizeBeforeShellReady: Resize }
+        struct Fixture: Decodable { let terminalSetup: Setup }
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "direct-screen-sharing-v1", withExtension: "json"))
+        let sizes = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url)).terminalSetup.windowResizeBeforeShellReady
+        guard !sizes.pending.isEmpty, ([sizes.initial, sizes.atFirstInput] + sizes.pending).allSatisfy({ $0.count == 2 }) else {
+            return XCTFail("Each terminal size must specify columns and rows")
+        }
+        let record = SSHTestRecord(), hostKey = NIOSSHPrivateKey(ed25519Key: .init())
+        let server = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton).childChannelInitializer { channel in
+            channel.pipeline.addHandler(NIOSSHHandler(role: .server(.init(hostKeys: [hostKey], userAuthDelegate: SSHTestAuth(record))),
+                allocator: channel.allocator, inboundChildChannelInitializer: { child, _ in
+                    child.pipeline.addHandler(SSHTestPTY(record, acknowledgeShell: false))
+                }))
+        }.bind(host: "127.0.0.1", port: 0).get()
+        defer { Task { try? await server.close() } }
+        let mac = DirectMacRecordV1(id: UUID(), name: "Synthetic resize", addresses: ["127.0.0.1"], sshPort: try XCTUnwrap(server.localAddress?.port))
+        let session = DirectTerminalSession(mac: mac)
+        defer { session.stop(); try? TerminalSecretStore.remove(mac.id) }
+        session.resize(columns: sizes.initial[0], rows: sizes.initial[1])
+        session.connect(username: "synthetic", password: "synthetic-only", remember: false)
+        try await wait("host trust") { session.trust != nil || !session.connecting }
+        session.answerTrust(true)
+        try await wait("shell request") { record.activeShell() != nil || !session.connecting }
+        let shell = try XCTUnwrap(record.activeShell(), session.status)
+        XCTAssertFalse(session.connected)
+        XCTAssertEqual(record.size, sizes.initial)
+        for grid in sizes.pending { session.resize(columns: grid[0], rows: grid[1]) }
+        try await shell.triggerUserOutboundEvent(ChannelSuccessEvent()).get()
+        try await wait("shell ready") { session.connected || !session.connecting }
+        XCTAssertTrue(session.trySend([0x51]), session.status)
+        try await wait("first input reached the peer") { record.sizeAtFirstInput != nil }
+        XCTAssertEqual(record.sizeAtFirstInput, sizes.atFirstInput)
+    }
+
     func testTerminalSuspendReleasesHeldKeyAfterInFlightPress() async throws {
         let records = SSHConnections(), hostKey = NIOSSHPrivateKey(ed25519Key: .init())
         let server = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton).childChannelInitializer { channel in

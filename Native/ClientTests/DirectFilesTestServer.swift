@@ -182,12 +182,14 @@ private final class FilesDirectoryTestHandler: ChannelInboundHandler, @unchecked
 func filesDirectoryTestServer(plan: FilesDirectoryTestPlan = .empty, probe: FilesDirectoryTestProbe,
                               responseDelay: TimeAmount = .nanoseconds(0), downloadBytes: Data? = nil,
                               hostKey: NIOSSHPrivateKey = NIOSSHPrivateKey(ed25519Key: .init()),
-                              publicKey: String? = nil) async throws -> Channel {
+                              publicKey: String? = nil,
+                              initializeChild: (@Sendable (Channel) -> EventLoopFuture<Void>)? = nil) async throws -> Channel {
     return try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton).childChannelInitializer { channel in
         probe.opened(channel)
         return channel.pipeline.addHandler(NIOSSHHandler(role: .server(.init(hostKeys: [hostKey], userAuthDelegate: FilesDirectoryTestAuth(probe: probe, publicKey: publicKey))),
             allocator: channel.allocator, inboundChildChannelInitializer: { child, _ in
                 probe.openedChild(child)
+                if let initializeChild { return initializeChild(child) }
                 return child.pipeline.addHandlers(SSHChannelDataUnwrapper(), SSHOutboundChannelDataWrapper(), FilesDirectoryTestChunks(),
                     ByteToMessageHandler(SFTPMessageParser()),
                     FilesDirectoryTestHandler(plan: plan, probe: probe, responseDelay: responseDelay, downloadBytes: downloadBytes))

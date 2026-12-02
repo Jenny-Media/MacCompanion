@@ -29,9 +29,16 @@ final class SSHTestRecord: @unchecked Sendable {
         let channel = activeShell()
         try await channel?.writeAndFlush(SSHChannelData(type: .channel, data: .byteBuffer(ByteBuffer(string: text)))).get()
     }
-    private func activeShell() -> Channel? { lock.lock(); defer { lock.unlock() }; return shell }
+    func activeShell() -> Channel? { lock.lock(); defer { lock.unlock() }; return shell }
     var received: [UInt8] { lock.lock(); defer { lock.unlock() }; return input }
-    func received(_ bytes: [UInt8]) { lock.lock(); defer { lock.unlock() }; input.append(contentsOf: bytes.prefix(max(0, 512 - input.count))) }
+    private var firstInputSize: [Int]?
+    var sizeAtFirstInput: [Int]? { lock.withLock { firstInputSize } }
+    func received(_ bytes: [UInt8]) {
+        lock.withLock {
+            if firstInputSize == nil && !bytes.isEmpty { firstInputSize = [cols, rows] }
+            input.append(contentsOf: bytes.prefix(max(0, 512 - input.count)))
+        }
+    }
     var commands: Int { lock.lock(); defer { lock.unlock() }; return execs }
     func executed() { lock.lock(); execs += 1; lock.unlock() }
     private var cols=0, rows=0
@@ -61,13 +68,18 @@ final class SSHTestPTY: ChannelDuplexHandler, @unchecked Sendable {
     typealias OutboundIn=SSHChannelData
     typealias OutboundOut=SSHChannelData
     let record:SSHTestRecord
-    init(_ record:SSHTestRecord) { self.record=record }
+    let acknowledgeShell: Bool
+    init(_ record: SSHTestRecord, acknowledgeShell: Bool = true) {
+        self.record = record
+        self.acknowledgeShell = acknowledgeShell
+    }
     func userInboundEventTriggered(context:ChannelHandlerContext,event:Any) {
         if let request=event as? SSHChannelRequestEvent.PseudoTerminalRequest {
             record.resized(request.terminalCharacterWidth,request.terminalRowHeight)
             context.triggerUserOutboundEvent(ChannelSuccessEvent(),promise:nil)
         } else if event is SSHChannelRequestEvent.ShellRequest {
             record.opened(context.channel)
+            guard acknowledgeShell else { return }
             context.triggerUserOutboundEvent(ChannelSuccessEvent(),promise:nil)
             context.writeAndFlush(wrapOutboundOut(SSHChannelData(type:.channel,data:.byteBuffer(ByteBuffer(string:"synthetic-ready\r\n")))),promise:nil)
         } else if let request = event as? SSHChannelRequestEvent.ExecRequest {

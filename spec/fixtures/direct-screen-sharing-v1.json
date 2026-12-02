@@ -985,6 +985,32 @@
       "disableRetainsCloudCopy": true,
       "maximumRecords": 64,
       "maximumVersions": 512,
+      "legacyImport": {
+        "firstFetchUnrelatedRevision": 10,
+        "automaticDiscoveryPreservesMigrationOrdering": true,
+        "initialRevisionForUneditedMac": 1,
+        "minimumRevisionForExplicitRemoval": 2,
+        "laterDeletionRevision": 2,
+        "visibleAfterDeletion": false
+      },
+      "interruptedReset": {
+        "unknownOutcomeRequiresExplicitRetry": true,
+        "confirmedDeletionCompactsBeforeUpload": true,
+        "acknowledgedLiveCopyReappears": false
+      },
+      "legacyRestoreMarker": {
+        "affectedIDsAloneMintRevision": false
+      },
+      "legacyPendingUpload": {
+        "sharedSourceWriterIdentifiesPendingPayload": true,
+        "ambiguousPeerPayloadReassigned": false
+      },
+      "committedRestoreRemoval": {
+        "syncEnabledAtRestore": false,
+        "previousLocalVersion": null,
+        "peerHasLiveMac": true,
+        "visibleAfterEnablingSync": false
+      },
       "mergeCases": [
         {
           "localRevision": 2,
@@ -2664,6 +2690,22 @@
       "expectedModel": "Mac13,1"
     }
   ],
+  "terminalSetup": {
+    "deadlineSeconds": 15,
+    "requestOrder": ["pty", "shell"],
+    "windowResizeBeforeShellReady": {
+      "initial": [80, 24],
+      "pending": [[95, 30], [109, 35]],
+      "atFirstInput": [109, 35]
+    },
+    "cases": [
+      { "replies": ["accept", "accept"], "outcome": "ready" },
+      { "replies": ["refuse"], "outcome": "refused" },
+      { "replies": ["accept", "refuse"], "outcome": "refused" },
+      { "replies": ["accept", "silence"], "outcome": "timedOut" },
+      { "replies": ["cancel"], "outcome": "cancelled" }
+    ]
+  },
   "terminalEndCases": [
     {
       "name": "normalExit",
@@ -3844,6 +3886,57 @@
       "retiredIDs": [
         "orphan"
       ]
+    }
+  ],
+  "resolvedAddressFallbackCases": [
+    {
+      "responses": [
+        "timeout",
+        "connected"
+      ],
+      "attempts": 2,
+      "connected": true
+    },
+    {
+      "responses": [
+        "refused",
+        "connected"
+      ],
+      "attempts": 2,
+      "connected": true
+    },
+    {
+      "responses": [
+        "connected",
+        "timeout"
+      ],
+      "attempts": 1,
+      "connected": true
+    },
+    {
+      "responses": [
+        "timeout",
+        "timeout",
+        "connected"
+      ],
+      "attempts": 3,
+      "connected": true
+    },
+    {
+      "responses": [
+        "timeout",
+        "timeout"
+      ],
+      "attempts": 2,
+      "connected": false
+    },
+    {
+      "responses": [
+        "cancel",
+        "connected"
+      ],
+      "attempts": 1,
+      "connected": false
     }
   ]
 }

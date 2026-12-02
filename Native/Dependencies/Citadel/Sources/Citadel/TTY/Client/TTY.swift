@@ -357,7 +357,7 @@ extension SSHClient {
     }
 
     enum CommandMode {
-        case pty(SSHChannelRequestEvent.PseudoTerminalRequest), tty(command: String?), command(String)
+        case tty(command: String?), command(String)
     }
 
     internal func _executeCommandStream(
@@ -434,9 +434,6 @@ extension SSHClient {
 
         for env in environment { try await sendRequest(env) }
         switch mode {
-        case .pty(let request):
-            try await sendRequest(request)
-            fallthrough
         case .tty:
             try await sendRequest(SSHChannelRequestEvent.ShellRequest(
                 wantReply: true
@@ -455,34 +452,34 @@ extension SSHClient {
     /// - Parameters:
     ///   - request: PTY configuration parameters
     ///   - environment: Array of environment variables to set for the PTY session. This requires `PermitUserEnvironment` to be enabled in your OpenSSH server's configuration.
-    ///   - perform: Closure that receives TTY input/output streams and performs terminal operations
-    /// - Throws: Any errors that occur during PTY setup or operation
+    ///   - setupTimeout: Total time allowed for the child to open and the peer to accept the PTY and shell.
+    ///   - perform: Runs after the server has acknowledged both requests.
     @available(macOS 15.0, *)
     @discardableResult
     public func withPTY(
         _ request: SSHChannelRequestEvent.PseudoTerminalRequest,
         environment: [SSHChannelRequestEvent.EnvironmentRequest] = [],
+        setupTimeout: TimeAmount = .seconds(15),
         perform: (_ inbound: TTYOutput, _ outbound: TTYStdinWriter) async throws -> Void
     ) async throws -> Int? {
-        let status = NIOLockedValueBox<Int?>(nil)
-        let (channel, output) = try await _executeCommandStream(
-            environment: environment,
-            mode: .pty(request), terminalExitStatus: status
-        )
-
-        func close() async throws {
-            do { try await channel.close() }
-            catch ChannelError.alreadyClosed { /* Normal remote channel closure. */ }
-        }
-
-        do {
-            let inbound = TTYOutput(sequence: output)
-            try await perform(inbound, TTYStdinWriter(channel: channel))
-            try await close()
-            return status.withLockedValue { $0 }
-        } catch {
-            try? await close()
-            throw error
+        let session = self.session
+        let pty = InteractivePTY(loop: session.channel.eventLoop, request: request, environment: environment)
+        return try await withTaskCancellationHandler {
+            do {
+                let channel = try await pty.open(session: session, logger: logger, timeout: setupTimeout)
+                try Task.checkCancellation()
+                // Pull directly from the byte-counted SSH queue. An intermediate
+                // producer task would drain it ahead of the Terminal renderer.
+                let output = TTYOutput(sequence: AsyncThrowingStream(unfolding: { try await pty.next() }))
+                try await perform(output, TTYStdinWriter(channel: channel))
+                try Task.checkCancellation()
+                return try await pty.close()
+            } catch {
+                await pty.abort(error)
+                throw error
+            }
+        } onCancel: {
+            pty.cancel()
         }
     }
 

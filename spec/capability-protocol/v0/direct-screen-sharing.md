@@ -26,7 +26,10 @@ unicast (requiring an interface scope for link-local). IPv4-mapped IPv6 follows
 the IPv4 rules. Reject unspecified, multicast, limited broadcast and public addresses.
 For one address, resolver wait and TCP connection each have at most eight seconds.
 For multiple addresses each phase has at most two seconds, with a sixteen-second
-total connection budget. Try configured addresses in order only until TCP succeeds.
+total connection budget. Within one hostname's TCP phase, try validated numeric
+addresses in resolver order. Divide the remaining time among the remaining addresses
+so a silent first answer leaves time for the next. Try configured addresses in
+order only until TCP succeeds.
 Authentication/protocol failures do not advance to another address or retry credentials.
 Only explicitly saved addresses are eligible; no inferred alternate hosts are added.
 All waits are cancellable. Stop/background cancels a pending handshake; a new connection
@@ -803,7 +806,23 @@ fails closed and requires forgetting the saved key in Edit Mac before reconnecti
 Never silently accept a changed key, and never use acceptAnything. Fingerprints hash
 the decoded SSH public-key wire blob, using SHA256/base64 without padding. The indexed
 synthetic vectors are authoritative. Save trust only on an explicit affirmative action.
-Open an xterm-256color PTY, forward bytes in order and propagate row/column resize.
+To open an interactive Terminal, open an SSH session channel, send any configured
+environment requests, then request an `xterm-256color` PTY and a shell, in that
+order. Both the PTY and shell requests MUST set `want_reply` to true. Wait for
+success on each request that asks for a reply before sending the next one.
+Only the successful shell reply makes Terminal connected and admits user input.
+A refusal fails setup. A single 15-second deadline covers opening the channel
+and all setup requests. A silent peer cannot extend it by acknowledging an
+earlier request. Refusal, timeout or cancellation retires the opening channel.
+The indexed `terminalSetup` cases in `direct-screen-sharing-v1.json` cover these
+outcomes. Forward bytes in order. If the window grid changed during setup,
+send its latest dimensions once the writer is ready, ahead of newly admitted
+input. Continue propagating row and column changes for the life of the shell.
+
+On macOS, remembering a successful login MUST respect edits made while the
+connection was opening. Forgetting or replacing a password, deleting a named
+key, or changing the selected key or its account takes precedence over a
+pending save. The established shell can continue using its authenticated session.
 Close on explicit exit or actual transport failure. Temporary foreground inactivity and background transitions MUST retain an established
 SSH channel and PTY, clear armed modifiers and stop admitting input. Inactivity
 retires copied/queued writes and buffers output within the existing memory bound
@@ -936,6 +955,52 @@ Free access has no session/time expiry: one saved Mac, one SSH key, Desktop, Tra
 iCloud library sync MUST default off on each installation and require explicit consent after a privacy disclosure. It uses synchronizable generic-password items in the app's existing Keychain access group, protected by iCloud Keychain; it does not introduce custom cryptography, a CloudKit container, or app authentication. Sync transports saved Mac UUIDs, names, ordered addresses, ports and non-content session preferences. Passwords, SSH private keys, accepted server keys, app-unlock consent and the sync opt-in itself remain device-local. On iOS 1.1, the same opt-in also covers saved shortcuts, saved text and their placements as specified below. Cloud data never establishes server trust or opens a session.
 
 Each device writes its own bounded record versions, ordered by logical revision then device UUID. A validated newer tombstone suppresses a deleted Mac without deleting local credentials. Malformed, oversized, duplicate, unsupported or unreadable cloud data MUST preserve local records. Cloud work occurs only while opted in and the app is unlocked; refresh is performed on foreground and explicit request, never per input event. Local saves remain usable offline. Disabling stops reads and writes and retains local Macs and existing cloud copies. Deleting cloud copies is an explicit, separate operation with a warning to disable other devices first. The UI MUST distinguish local Keychain submission from confirmed delivery; it cannot report a successful multi-device sync without evidence.
+
+When migrating an unchanged Mac with no local sync history, first read valid
+remote history. If that Mac has no observed version, its initial revision is 1
+regardless of the revisions of other Macs. An explicit edit to an existing
+unversioned Mac, including a change to its synced preferences, or an explicit
+removal MUST use revision 2 or higher so it supersedes an unchanged migration
+record from any writer. Automatic discovery can update local display metadata
+without establishing an edit to an unversioned Mac. Its first valid comparison
+uses the same rules as unchanged migration. Equal revisions retain their device UUID tie-break.
+
+Assign a revision once for each committed local sync change. A retry uses the
+recorded change and its revision. The local commit and its acknowledgment may
+fail independently of iCloud submission. Deleting cloud copies retains pending
+local edits and removals and the history needed to journal them, including
+restore removals whose history has yet to appear. A restored device submits
+unpublished changes under its own writer ID with their recorded revisions.
+This includes an initial revision whose upload has yet to succeed. A cloud
+reset can discard acknowledged payloads while retaining each writer's issued
+revision watermark. An already-published Mac reseeded after reset receives a
+new revision. Before deleting Mac service items, persist the reset intent.
+After an interrupted request with unknown service outcome, keep sync off until
+explicit deletion retry. After confirmed deletion, finish local journal compaction
+before admitting uploads. Retrying local cleanup must preserve subsequent remote
+writes. For a legacy journal that marked pending IDs only, recover the source
+writer from the marked versions when uniquely identifiable or still on the same
+device. Preserve the recorded authorship of ambiguous versions. Rewriting
+unchanged synced preferences never advances a revision.
+
+An iOS backup restore pauses sync. After commit or rollback, reconcile the
+affected IDs against the library on disk. For a removed Mac with locally known
+sync history, journal a tombstone above the locally known revisions before the
+next cloud read. When sync resumes, a live peer version that outranks this
+tombstone by revision and writer restores the Mac, even if the peer wrote it
+before the backup restore. After rollback, use the recovered library and never
+publish a removal based solely on the temporary replacement. Older restore markers
+that contain only affected IDs predate the commit point. Replay evidenced library
+changes and ordinary migration for those rows. Such a marker alone cannot
+establish a local edit or deletion.
+
+For a Mac removed by a committed restore with no locally known version, retain
+its ID durably across restarts. A cloud read that omits the Mac leaves the
+removal pending. When sync first observes a version for that Mac, a winning
+tombstone satisfies the removal. If the winning version is live, journal a
+tombstone above the observed revisions before applying the merged library.
+On failure, retain enough state to retry. Once the tombstone is journaled, a
+retry MUST preserve normal ordering for subsequent peer edits.
 
 OpenSSH import and encrypted export accept bcrypt rounds 1 through 128 and salt lengths 1 through 64 after bounded preflight. All padding bytes must match the OpenSSH ascending sequence, allowing a complete cipher block of padding.
 

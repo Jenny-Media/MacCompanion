@@ -71,8 +71,43 @@ enum TerminalSecretStore {
         try DirectMacAccessStore.setSSHPassword(.init(username: login.username, password: login.password), id: id)
         #else
         try write(JSONEncoder().encode(login), id: id, kind: "login")
+        #if os(macOS)
+        passwordRevisions.removeObject(forKey: id as NSUUID)
+        #endif
         #endif
     }
+    #if os(macOS)
+    // A Forget on an empty record is still an edit. The weak revision is shared
+    // only while a connection is waiting to save a password for this Mac.
+    @MainActor private static let passwordRevisions = NSMapTable<NSUUID, NSObject>.strongToWeakObjects()
+    struct PendingPasswordSave {
+        fileprivate let macID: UUID
+        fileprivate let revision: NSObject
+        fileprivate let originalDigest: SHA256.Digest?
+
+        @MainActor func save(_ login: Login) throws -> Bool {
+            guard passwordRevisions.object(forKey: macID as NSUUID) === revision,
+                  try passwordDigest(macID) == originalDigest else {
+                // Another window may already have saved this exact SSH login.
+                // Report its retention without writing over the newer decision.
+                guard let retained = try? TerminalSecretStore.login(macID) else { return false }
+                return retained.username.utf8.elementsEqual(login.username.utf8) &&
+                    retained.password.utf8.elementsEqual(login.password.utf8)
+            }
+            try TerminalSecretStore.save(login, id: macID)
+            return true
+        }
+    }
+    private static func passwordDigest(_ id: UUID) throws -> SHA256.Digest? {
+        try read(id, kind: "login").map { SHA256.hash(data: $0) }
+    }
+    @MainActor static func pendingPasswordSave(_ id: UUID) throws -> PendingPasswordSave {
+        let digest = try passwordDigest(id)
+        let revision = passwordRevisions.object(forKey: id as NSUUID) ?? NSObject()
+        passwordRevisions.setObject(revision, forKey: id as NSUUID)
+        return .init(macID: id, revision: revision, originalDigest: digest)
+    }
+    #endif
     static func hostKey(_ id: UUID) throws -> String? {
         guard let data = try read(id, kind: "host-key") else { return nil }
         guard let key = String(data: data, encoding: .utf8), fingerprint(key) != nil else { throw Failure.storage }
@@ -112,6 +147,9 @@ enum TerminalSecretStore {
         try DirectMacAccessStore.setSSHPassword(nil, id: id)
         #else
         try remove(id, kind: "login")
+        #if os(macOS)
+        passwordRevisions.removeObject(forKey: id as NSUUID)
+        #endif
         #endif
     }
     static func removeLegacyLogin(_ id: UUID) throws { try remove(id, kind: "login") }

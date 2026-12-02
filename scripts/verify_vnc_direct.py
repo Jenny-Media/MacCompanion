@@ -93,5 +93,9 @@ with tempfile.TemporaryDirectory(prefix='maccompanion-vnc-direct-') as folder:
     p = Path(folder); (p / 'test.c').write_text(source)
     subprocess.run(['xcrun', 'clang', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT/'Native/VNC'), str(p/'test.c'), '-o', str(p/'test')], check=True)
     subprocess.run([str(p/'test')], check=True)
+    subprocess.run(['xcrun', 'clang', '-fobjc-arc', '-fblocks', '-Wall', '-Wextra', '-Werror',
+                    '-framework', 'Foundation', '-I', str(ROOT/'Native/VNC'),
+                    str(ROOT/'Experiments/DirectAddressFallbackQA/main.m'), '-o', str(p/'dial')], check=True)
+    subprocess.run([str(p/'dial'), str(ROOT/'spec/fixtures/direct-screen-sharing-v1.json')], check=True)
 print(f"Direct Screen Sharing: {len(profile['addressCases'])} endpoint, {len(profile['portCases'])} port, {len(profile['loginCases'])} login and {len(profile['displayLayoutCases'])} Apple display-layout cases, {len(profile['nativeMagnificationCases'])} native magnification vectors, {len(profile['nativeScrollCases'])} precise scroll vectors and 100 repeated lifecycles each passed")
 print(f"Mode-specific connection readiness: {len(profile['connectionReadinessCases'])} cases passed")

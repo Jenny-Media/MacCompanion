@@ -1530,6 +1530,7 @@ private final class HeldParentWrite: ChannelOutboundHandler, Sendable {
         try await wait("SSH authenticated while the shell is pending") { session.phase == "Opening a new shell" }
         XCTAssertFalse(session.connected)
         XCTAssertEqual(session.connectionStatus, "Opening Terminal…")
+        XCTAssertNil(try TerminalSecretStore.login(mac.id), "Remember Login waits for the Mac to accept the shell")
         shellReleased = true; shellGate.succeed(())
         try await wait { session.connected || !session.connecting }
         XCTAssertTrue(session.connected,session.status); XCTAssertEqual(record.passwordRequests,1)
