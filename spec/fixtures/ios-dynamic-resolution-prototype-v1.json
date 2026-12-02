@@ -710,6 +710,11 @@
     "pointerEventsDuringInputBlockedStartup": 0,
     "virtualSourceImageMustMatchLayout": true,
     "virtualLayoutFirstSizeCorrectionScreenID": 0,
+    "confirmedVirtualStartupImage": {
+      "maximumFreshBaselinesAfterMetadataRetries": 1,
+      "duplicateNewFBSizePreservesCoverage": true,
+      "extraFullRefreshesForDuplicateNewFBSize": 0
+    },
     "sizeOnlyStartupReplyProbe": {
       "incremental": false,
       "width": 1,

@@ -2165,6 +2165,126 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
 - (void)testVirtualStartupWaitsForTheImageMatchingTheSourceLayoutBeforeRequestingAnotherPreset {
     [self assertVirtualStartupAfterLayoutWithExtendedScreenID:nil];
 }
+- (void)withVirtualStartupSession:(void (^)(CompanionVNCSession *, rfbClient *, int, NSDictionary *))body {
+    NSDictionary *layout = self.fixture[@"rotatedVirtualPresetLayout"];
+    int pair[2]; XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+    rfbClient *client = rfbGetClient(8, 3, 4);
+    client->sock = pair[0]; client->width = [layout[@"pixelWidth"] intValue]; client->height = [layout[@"pixelHeight"] intValue];
+    CompanionVNCSession *session = [CompanionVNCSession new];
+    [session configureClient:client]; XCTAssertTrue([session allocate:client]);
+    for (NSString *key in @[@"running", @"established", @"inputReady", @"appleGestureServer"]) [session setValue:@YES forKey:key];
+    session.displayHandoffInputBlocked = YES;
+    session.prioritizeVirtualDisplayHandoff = YES;
+    XCTAssertTrue([session installDesktopReadService:client]);
+    XCTAssertTrue([session configureDesktopUpdates:client]);
+    body(session, client, pair[1], layout);
+    [session finish:@"Disconnected"]; rfbClientCleanup(client); close(pair[1]);
+}
+- (NSUInteger)takeFullImageRequestsFromPeer:(int)peer client:(rfbClient *)client {
+    NSUInteger count = 0;
+    uint8_t packet[10];
+    ssize_t length;
+    while ((length = recv(peer, packet, sizeof(packet), MSG_DONTWAIT)) > 0) {
+        XCTAssertEqual(length, (ssize_t)sizeof(packet));
+        if (length != sizeof(packet)) break;
+        XCTAssertEqual(packet[0], rfbFramebufferUpdateRequest);
+        if (packet[1] == 1) continue; // A routine incremental pull may follow a server message.
+        XCTAssertEqual(packet[1], 0);
+        XCTAssertEqual(CompanionVNCBE16(packet + 2), 0); XCTAssertEqual(CompanionVNCBE16(packet + 4), 0);
+        XCTAssertEqual(CompanionVNCBE16(packet + 6), client->width); XCTAssertEqual(CompanionVNCBE16(packet + 8), client->height);
+        count++;
+    }
+    return count;
+}
+- (NSUInteger)beginVirtualImage:(NSDictionary *)layout session:(CompanionVNCSession *)session client:(rfbClient *)client peer:(int)peer {
+    [self deliverLayout:layout session:session client:client peer:peer];
+    XCTAssertTrue([session configureDesktopUpdates:client]);
+    uint8_t subscription[16] = {0};
+    XCTAssertEqual(recv(peer, subscription, sizeof(subscription), MSG_DONTWAIT), (ssize_t)sizeof(subscription));
+    XCTAssertEqual(subscription[0], 9);
+    XCTAssertTrue([session maintainDesktopBaseline:client now:NSProcessInfo.processInfo.systemUptime]);
+    return [self takeFullImageRequestsFromPeer:peer client:client];
+}
+- (UIImage *)assertVirtualFramePresented:(CompanionVNCSession *)session client:(rfbClient *)client {
+    XCTestExpectation *fresh = [self expectationWithDescription:@"First complete virtual image presented"];
+    __block UIImage *presented = nil;
+    session.frameHandler = ^(UIImage *image) {
+        XCTAssertEqual(CGImageGetWidth(image.CGImage), (size_t)client->width);
+        XCTAssertEqual(CGImageGetHeight(image.CGImage), (size_t)client->height);
+        presented = image;
+        [fresh fulfill];
+    };
+    [session publishFrame:client]; [self waitForExpectations:@[fresh] timeout:2];
+    session.frameHandler = nil;
+    XCTAssertTrue(session.desktopFrameReady);
+    XCTAssertEqualObjects(session.diagnosticCounters[@"presentedFrames"], @1);
+    XCTAssertFalse([session tryClickX:1 y:1 mask:1]);
+    return presented;
+}
+- (void)testFirstVirtualLayoutAfterPixelFreeDiscoveryRetriesRequestsFreshFrame {
+    NSDictionary *baseline = self.fixture[@"baselineRefreshPolicy"];
+    NSDictionary *policy = self.fixture[@"displayModeHandoffPolicy"][@"confirmedVirtualStartupImage"];
+    [self withVirtualStartupSession:^(CompanionVNCSession *session, rfbClient *client, int peer, NSDictionary *layout) {
+        // Exercise the real retry writes with a deterministic clock, withholding all pixels.
+        double stall = [baseline[@"stallSeconds"] doubleValue];
+        NSUInteger retries = [baseline[@"maximumRetries"] unsignedIntegerValue];
+        double started = NSProcessInfo.processInfo.systemUptime - (retries + 1) * stall;
+        for (NSString *key in @[@"baselineStarted", @"lastFullRefresh", @"baselineLastProgress"]) [session setValue:@(started) forKey:key];
+        for (NSUInteger i = 1; i <= retries; i++) {
+            XCTAssertTrue([session maintainDesktopBaseline:client now:started + i * stall]);
+            XCTAssertEqual([self takeFullImageRequestsFromPeer:peer client:client], 1u);
+        }
+        XCTAssertEqualObjects(session.diagnosticCounters[@"fullRefreshRetries"], @(retries));
+        XCTAssertEqualObjects(session.diagnosticCounters[@"baselineReceivedPixels"], @0);
+
+        NSUInteger requests = [self beginVirtualImage:layout session:session client:client peer:peer];
+        XCTAssertEqualObjects(@(requests), policy[@"maximumFreshBaselinesAfterMetadataRetries"]);
+        XCTAssertEqualObjects(session.diagnosticCounters[@"fullRefreshRetries"], @0);
+        NSNumber *imageStarted = [session valueForKey:@"baselineStarted"];
+        XCTAssertGreaterThan(imageStarted.doubleValue, started);
+        XCTAssertEqual([self beginVirtualImage:layout session:session client:client peer:peer], 0u);
+        XCTAssertEqualObjects([session valueForKey:@"baselineStarted"], imageStarted);
+        XCTAssertEqualObjects(session.diagnosticCounters[@"baselineReceivedPixels"], @0);
+        if (requests != 1) { XCTFail(@"An idle peer needs a fresh full request to send the virtual image"); return; }
+        client->GotFrameBufferUpdate(client, 0, 0, client->width, client->height);
+        [self assertVirtualFramePresented:session client:client];
+    }];
+}
+- (void)testDuplicateNewFBSizePreservesFirstVirtualImageStrips {
+    NSDictionary *policy = self.fixture[@"displayModeHandoffPolicy"][@"confirmedVirtualStartupImage"];
+    [self withVirtualStartupSession:^(CompanionVNCSession *session, rfbClient *client, int peer, NSDictionary *layout) {
+        XCTAssertEqual([self beginVirtualImage:layout session:session client:client peer:peer], 1u);
+        const uint32_t colors[] = {0x00112233, 0x00445566, 0x00778899};
+        for (int strip = 0; strip < 3; strip++) {
+            int y = strip * client->height / 3, end = (strip + 1) * client->height / 3;
+            client->GotFillRect(client, 0, y, client->width, end - y, colors[strip]);
+            client->GotFrameBufferUpdate(client, 0, y, client->width, end - y);
+            NSNumber *covered = @(client->width * end);
+            XCTAssertEqualObjects(session.diagnosticCounters[@"baselineReceivedPixels"], covered);
+            if (strip == 2) break;
+
+            [self queueFramebufferResizeOnPeer:peer width:client->width height:client->height extendedScreenID:nil];
+            XCTAssertTrue([session handleServerMessage:client]);
+            XCTAssertTrue([session maintainDesktopBaseline:client now:NSProcessInfo.processInfo.systemUptime]);
+            XCTAssertEqualObjects(@([self takeFullImageRequestsFromPeer:peer client:client]), policy[@"extraFullRefreshesForDuplicateNewFBSize"]);
+            XCTAssertEqualObjects(session.diagnosticCounters[@"framebufferAllocations"], @1);
+            XCTAssertEqualObjects(@([session.diagnosticCounters[@"baselineReceivedPixels"] isEqual:covered]), policy[@"duplicateNewFBSizePreservesCoverage"]);
+            XCTAssertFalse(session.desktopFrameReady);
+            XCTAssertFalse([session tryClickX:1 y:1 mask:1]);
+        }
+        UIImage *image = [self assertVirtualFramePresented:session client:client];
+        if (!image) return;
+        NSData *pixels = CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider(image.CGImage)));
+        NSUInteger expectedBytes = (NSUInteger)client->height * client->width * sizeof(uint32_t);
+        XCTAssertEqual(pixels.length, expectedBytes);
+        if (pixels.length != expectedBytes) return;
+        const uint32_t *data = pixels.bytes;
+        for (int strip = 0; strip < 3; strip++) {
+            int y = strip * client->height / 3;
+            XCTAssertEqual(data[y * client->width], colors[strip]);
+        }
+    }];
+}
 - (void)testVirtualStartupAcceptsScreenIDZeroSizeCorrectionAfterVirtualLayout {
     NSNumber *screenID = self.fixture[@"displayModeHandoffPolicy"][@"virtualLayoutFirstSizeCorrectionScreenID"];
     XCTAssertEqualObjects(screenID, @0);
