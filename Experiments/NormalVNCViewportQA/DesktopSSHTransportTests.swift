@@ -71,7 +71,7 @@ private enum DesktopStartupSizeAnnouncement: CaseIterable {
     case newFBSize, extendedDesktopSize
 
     var update: [UInt8] {
-        // One size rectangle changing the initial desktop to 256 x 128.
+        // One size rectangle announcing a 256 x 128 desktop.
         let header: [UInt8] = [0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 128]
         switch self {
         case .newFBSize:
@@ -165,6 +165,11 @@ private final class DesktopSyntheticRFB: ChannelInboundHandler, @unchecked Senda
                         // probe at that geometry must solicit its physical layout.
                         send(startupSize.update, context)
                         input.discardReadBytes(); continue
+                    }
+                    if startupSize != nil && !sentDisplayLayout {
+                        // An idle desktop has no changes to satisfy an incremental request.
+                        if bytes[1] != 0 { input.discardReadBytes(); continue }
+                        if onePixel { record.add("layoutReprobe") }
                     }
                     if !sentDisplayLayout && record.count("encoding.1105") > 0 {
                         sentDisplayLayout = true
@@ -876,8 +881,22 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
             try await assertVirtualStartupWithoutPhysicalDesktop(startupSize: announcement)
         }
     }
-    private func assertVirtualStartupWithoutPhysicalDesktop(startupSize: DesktopStartupSizeAnnouncement? = nil) async throws {
-        let server = DesktopSSHServer(.rfb, serverInitSize: startupSize == nil ? (256, 128) : (128, 128), startupSize: startupSize)
+    func testVirtualStartupDoesNotSendPointerBeforeFirstImage() async throws {
+        for announcement: DesktopStartupSizeAnnouncement? in [nil, .newFBSize, .extendedDesktopSize] {
+            try await assertVirtualStartupWithoutPhysicalDesktop(startupSize: announcement) { record in
+                XCTAssertEqual(record.count("pointerDown"), 0)
+                XCTAssertEqual(record.count("pointerUp"), 0)
+            }
+        }
+    }
+    func testVirtualStartupReprobesIdlePeerAfterUnchangedExtendedDesktopSize() async throws {
+        try await assertVirtualStartupWithoutPhysicalDesktop(startupSize: .extendedDesktopSize, serverInitSize: (256, 128))
+    }
+    private func assertVirtualStartupWithoutPhysicalDesktop(startupSize: DesktopStartupSizeAnnouncement? = nil,
+                                                           serverInitSize: (UInt16, UInt16)? = nil,
+                                                           verify: (DesktopSSHRecord) -> Void = { _ in }) async throws {
+        let initialSize: (UInt16, UInt16) = serverInitSize ?? (startupSize == nil ? (256, 128) : (128, 128))
+        let server = DesktopSSHServer(.rfb, serverInitSize: initialSize, startupSize: startupSize)
         try await server.start()
         let mac = try DirectMacRecordV1.normalized(name: "Synthetic Virtual Mac", addresses: ["127.0.0.1"], sshPort: server.port)
         try TerminalSecretStore.write(Data(server.hostKey.utf8), id: mac.id, kind: "host-key")
@@ -892,11 +911,13 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
         do {
             try await wait("virtual resize reaches the authenticated SSH peer") { server.record.count("virtualResize") == 1 }
             XCTAssertEqual(server.record.count("initialLayoutProbe"), 1)
+            if startupSize != nil { XCTAssertEqual(server.record.count("layoutReprobe"), 1) }
             XCTAssertEqual(server.record.count("physicalFrameRequest"), 0)
             XCTAssertEqual(server.record.count("automaticUpdatesStart"), 0)
             XCTAssertEqual(viewer.session.diagnosticCounters["framebufferWidth"] as? Int, 256)
             XCTAssertEqual(viewer.session.diagnosticCounters["presentedFrames"] as? Int, 0)
             XCTAssertTrue(viewer.session.displayHandoffInputBlocked)
+            verify(server.record)
         } catch { coordinator.disconnect(); try? await server.close(); throw error }
         coordinator.disconnect(); try await server.close()
     }

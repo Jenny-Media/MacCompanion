@@ -90,14 +90,20 @@ On a fresh authenticated Apple owner, a Virtual Display handoff may issue its
 preset request as soon as validated physical display metadata matches the
 current framebuffer geometry. If the server changes that geometry before the
 first image, use its new dimensions to validate the layout and keep user input
-blocked. A size announcement on its own solicits the layout with another
-single-pixel request. Once the matching layout arrives, the owner yields at that
+blocked. The first size-only announcement, even when it repeats the initial
+dimensions, solicits the layout with a non-incremental single-pixel request so
+an idle host can answer it. Repeated ExtendedDesktopSize announcements at the
+same dimensions leave the existing fallback deadline in place.
+While user input has remained blocked since connection, startup
+and geometry changes must not send a pointer event for a button the client
+never pressed. Once the matching layout arrives, the owner yields at that
 message boundary for the foreground viewer, before subscribing to automatic
 updates of the old desktop or waiting for its pixels. All input, review, pause and stop guards
 still apply. When the Mac already reports a virtual display, verification
 continues to require a complete fresh image matching that layout before the
-viewer accepts the mode or requests a different size. Generic resize APIs
-remain blocked during a handoff.
+viewer accepts the mode or requests a different size. If a complete image has
+different dimensions, keep reading for the size correction with input blocked.
+Generic resize APIs remain blocked during a handoff.
 When the requested image is complete, keep that message boundary until the
 viewer confirms the mode and enables input. Only a
 non-Apple protocol may take the initial metadata-free legacy fallback.

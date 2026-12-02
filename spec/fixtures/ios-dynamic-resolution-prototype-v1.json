@@ -707,6 +707,13 @@
     },
     "knownAppleWaitsForMetadata": true,
     "virtualRequestBeforePhysicalPixels": true,
+    "pointerEventsDuringInputBlockedStartup": 0,
+    "virtualSourceImageMustMatchLayout": true,
+    "sizeOnlyStartupReplyProbe": {
+      "incremental": false,
+      "width": 1,
+      "height": 1
+    },
     "appleVirtualStartupProbePixels": [
       1,
       1

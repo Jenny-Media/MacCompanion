@@ -325,6 +325,13 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     XCTAssertTrue([session displayLayout:client encoding:1105]);
     [session updatedX:0 y:0 width:0 height:0]; // Metadata contributes no pixel coverage.
 }
+- (void)queueFramebufferResizeOnPeer:(int)peer width:(int)width height:(int)height {
+    uint32_t encoding = rfbEncodingNewFBSize;
+    const uint8_t resize[] = {rfbFramebufferUpdate, 0, 0, 1, 0, 0, 0, 0,
+        (uint8_t)(width >> 8), (uint8_t)width, (uint8_t)(height >> 8), (uint8_t)height,
+        (uint8_t)(encoding >> 24), (uint8_t)(encoding >> 16), (uint8_t)(encoding >> 8), (uint8_t)encoding};
+    XCTAssertEqual(write(peer, resize, sizeof(resize)), sizeof(resize));
+}
 - (void)testSameSizeDisplayRearrangementRetiresVolumeRevision {
     int pair[2]; XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
     rfbClient *client = rfbGetClient(8,3,4); client->sock=pair[0]; client->width=3200; client->height=1200;
@@ -2089,6 +2096,46 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     [viewer stopViewer];
     [session finish:@"Disconnected"]; rfbClientCleanup(client); close(pair[1]);
 }
+- (void)testVirtualStartupWaitsForTheImageMatchingTheSourceLayoutBeforeRequestingAnotherPreset {
+    int pair[2]; XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+    NSDictionary *source = self.fixture[@"rotatedVirtualPresetLayout"];
+    int width = [source[@"pixelWidth"] intValue], height = [source[@"pixelHeight"] intValue];
+    rfbClient *client = rfbGetClient(8, 3, 4);
+    client->sock = pair[0]; client->width = width; client->height = height + 40;
+    CompanionVNCSession *session = [CompanionVNCSession new];
+    [session configureClient:client]; XCTAssertTrue([session allocate:client]);
+    for (NSString *key in @[@"running", @"established", @"inputReady", @"appleGestureServer"]) [session setValue:@YES forKey:key];
+    session.displayHandoffInputBlocked = YES;
+    session.prioritizeVirtualDisplayHandoff = YES;
+
+    [session updatedX:0 y:0 width:1 height:1];
+    [self deliverLayout:source session:session client:client peer:pair[1]];
+    XCTAssertEqualObjects(session.diagnosticCounters[@"baselineReceivedPixels"], @0);
+    [session updatedX:0 y:0 width:client->width height:client->height];
+    [self queueFramebufferResizeOnPeer:pair[1] width:width height:height];
+    XCTAssertFalse([session shouldYieldForDisplayHandoff:client], @"The owner must read the pending size correction");
+    [session publishFrame:client];
+    XCTAssertFalse([[session valueForKey:@"framePending"] boolValue], @"The old image cannot complete startup");
+    XCTAssertFalse([session requestDesktopSizePresetForHandoff:1]);
+
+    XCTAssertTrue([session handleServerMessage:client]);
+    XCTAssertEqual(client->height, height);
+    [session updatedX:0 y:0 width:width height:height - 1];
+    XCTAssertFalse([session shouldYieldForDisplayHandoff:client]);
+    XCTAssertFalse([session requestDesktopSizePresetForHandoff:1]);
+    [session updatedX:0 y:height - 1 width:width height:1];
+    XCTAssertTrue([session shouldYieldForDisplayHandoff:client]);
+    XCTestExpectation *fresh = [self expectationWithDescription:@"Complete frame matching the reported virtual layout"];
+    session.frameHandler = ^(UIImage *image) {
+        XCTAssertEqual(CGImageGetWidth(image.CGImage), (size_t)width);
+        XCTAssertEqual(CGImageGetHeight(image.CGImage), (size_t)height);
+        [fresh fulfill];
+    };
+    [session publishFrame:client]; [self waitForExpectations:@[fresh] timeout:2];
+    XCTAssertEqualObjects(session.diagnosticCounters[@"presentedFrames"], @1);
+    XCTAssertTrue([session requestDesktopSizePresetForHandoff:1], @"A different preset is allowed after the source frame");
+    [session finish:@"Disconnected"]; rfbClientCleanup(client); close(pair[1]);
+}
 - (void)testVirtualReplacementKeepsReadingUntilCoverageMatchesTheLayout {
     int pair[2]; XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
     CompanionVNCSession *session = [CompanionVNCSession new];
@@ -2119,11 +2166,7 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     XCTAssertTrue([session allocate:client]);
     [session updatedX:0 y:0 width:client->width height:client->height];
     XCTAssertEqualObjects(session.diagnosticCounters[@"baselineReceivedPixels"], session.diagnosticCounters[@"baselineExpectedPixels"]);
-    uint32_t encoding = rfbEncodingNewFBSize;
-    const uint8_t resize[] = {rfbFramebufferUpdate, 0, 0, 1, 0, 0, 0, 0,
-        (uint8_t)(width >> 8), (uint8_t)width, (uint8_t)(height >> 8), (uint8_t)height,
-        (uint8_t)(encoding >> 24), (uint8_t)(encoding >> 16), (uint8_t)(encoding >> 8), (uint8_t)encoding};
-    XCTAssertEqual(write(pair[1], resize, sizeof(resize)), sizeof(resize));
+    [self queueFramebufferResizeOnPeer:pair[1] width:width height:height];
     XCTAssertFalse([session shouldYieldForDisplayHandoff:client], @"Old pixels must not block the queued resize");
     [session publishFrame:client];
     XCTAssertFalse(session.desktopFrameReady);
