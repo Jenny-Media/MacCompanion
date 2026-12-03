@@ -87,8 +87,8 @@ an explicit full refresh retry. Each retry requests the whole canvas once.
 An already virtual desktop still receives its complete new image. Mirror and
 non-Apple connections use their normal initial update.
 On a fresh authenticated Apple owner, a Virtual Display handoff may issue its
-preset request as soon as validated physical display metadata matches the
-current framebuffer geometry. If the server changes that geometry before the
+preset request after an update ends with validated physical display metadata
+matching the current framebuffer geometry. If the server changes that geometry before the
 first image, use its new dimensions to validate the layout and keep user input
 blocked. The first size-only announcement, even when it repeats the initial
 dimensions, solicits the layout with a non-incremental single-pixel request so
@@ -99,14 +99,17 @@ fallback deadline and do not trigger another non-incremental single-pixel reques
 A complete fallback image may arrive before display metadata. Until matching
 metadata arrives, the first same-size announcement still solicits the layout,
 and duplicates retain the presented image without requesting it again.
-A genuine change in framebuffer dimensions starts a new probe at the new size.
+A repeated physical catalogue whose dimensions disagree with the framebuffer
+cannot establish a new framebuffer size. A genuine change in framebuffer
+dimensions starts a new probe at the new size.
 While user input has remained blocked since connection, startup
 and geometry changes must not send a pointer event for a button the client
-never pressed. Once the matching layout arrives, the owner yields at that
-message boundary for the foreground viewer, before subscribing to automatic
-updates of the old desktop or waiting for its pixels. All input, review, pause and stop guards
-still apply. When the Mac already reports a virtual display, verification
-continues to require a complete fresh image matching that layout before the
+never pressed. Even after a fallback image is presented, the owner finishes
+decoding the entire framebuffer update. If the final layout is physical and
+matches the framebuffer, the owner yields to the foreground viewer before
+subscribing to updates or waiting for pixels from the old desktop. All input,
+review, pause and stop guards still apply. When the Mac already reports a virtual
+display, verification continues to require a complete fresh image matching that layout before the
 viewer accepts the mode or requests a different size. If metadata probes and
 full-refresh retries yielded no pixels, the first validated single-display
 virtual layout starts one fresh baseline with a new retry allowance. Repeated

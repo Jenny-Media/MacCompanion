@@ -322,11 +322,14 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     NSURL *url = [[NSBundle bundleForClass:self.class] URLForResource:@"ios-dynamic-resolution-prototype-v1" withExtension:@"json"];
     return [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:url] options:0 error:NULL];
 }
-- (void)deliverLayout:(NSDictionary *)row session:(CompanionVNCSession *)session client:(rfbClient *)client peer:(int)peer {
-    NSString *hex = row[@"bodyHex"]; NSMutableData *body = [NSMutableData new];
+- (void)writeLayoutBody:(NSString *)hex peer:(int)peer {
+    NSMutableData *body = [NSMutableData new];
     for (NSUInteger i=0; i<hex.length; i+=2) { unsigned int value=0; [[NSScanner scannerWithString:[hex substringWithRange:NSMakeRange(i,2)]] scanHexInt:&value]; uint8_t byte=value; [body appendBytes:&byte length:1]; }
     uint8_t prefix[2]={(uint8_t)(body.length>>8),(uint8_t)body.length};
     XCTAssertEqual(write(peer,prefix,2),2); XCTAssertEqual(write(peer,body.bytes,body.length),body.length);
+}
+- (void)deliverLayout:(NSDictionary *)row session:(CompanionVNCSession *)session client:(rfbClient *)client peer:(int)peer {
+    [self writeLayoutBody:row[@"bodyHex"] peer:peer];
     XCTAssertTrue([session displayLayout:client encoding:1105]);
     [session updatedX:0 y:0 width:0 height:0]; // Metadata contributes no pixel coverage.
 }
@@ -1069,6 +1072,7 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     [self queueFramebufferResizeOnPeer:pair[1] width:width height:height extendedScreenID:nil];
     XCTAssertTrue([session handleServerMessage:client]);
     XCTAssertTrue(session.desktopFrameReady);
+    [session setValue:@YES forKey:@"physicalHandoffAtBoundary"]; // The outer worker has completed this update.
     XCTAssertTrue([session requestDesktopSizePresetForHandoff:1], @"Start the virtual resize without another physical image");
     [session finish:@"Disconnected"]; rfbClientCleanup(client); close(pair[1]);
 }
@@ -2225,6 +2229,16 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     XCTAssertFalse([session tryClickX:1 y:1 mask:1]);
     return presented;
 }
+- (void)presentFullImage:(NSString *)description session:(CompanionVNCSession *)session client:(rfbClient *)client {
+    XCTestExpectation *presented = [self expectationWithDescription:description];
+    session.frameHandler = ^(UIImage *image) { [presented fulfill]; };
+    [session updatedX:0 y:0 width:client->width height:client->height];
+    [session setValue:@0 forKey:@"lastFrame"];
+    [session publishFrame:client];
+    [self waitForExpectations:@[presented] timeout:2];
+    session.frameHandler = nil;
+    XCTAssertTrue(session.desktopFrameReady);
+}
 - (void)testFallbackImageWaitsForMatchingPhysicalGeometryBeforeVirtualResize {
     NSDictionary *physical = self.fixture[@"layoutCases"][0];
     [self withVirtualStartupSession:^(CompanionVNCSession *session, rfbClient *client, int peer, NSDictionary *serverInit) {
@@ -2232,17 +2246,7 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
         XCTAssertNotEqualObjects(serverInit[@"pixelHeight"], physical[@"pixelHeight"]);
         XCTAssertEqualObjects(physical[@"virtual"], @NO);
 
-        void (^presentImage)(NSString *) = ^(NSString *description) {
-            XCTestExpectation *presented = [self expectationWithDescription:description];
-            session.frameHandler = ^(UIImage *image) { [presented fulfill]; };
-            [session updatedX:0 y:0 width:client->width height:client->height];
-            [session setValue:@0 forKey:@"lastFrame"];
-            [session publishFrame:client];
-            [self waitForExpectations:@[presented] timeout:2];
-            session.frameHandler = nil;
-            XCTAssertTrue(session.desktopFrameReady);
-        };
-        presentImage(@"Fallback image presented before display metadata");
+        [self presentFullImage:@"Fallback image presented before display metadata" session:session client:client];
         [self queueFramebufferResizeOnPeer:peer width:client->width height:client->height extendedScreenID:nil];
         XCTAssertTrue([session handleServerMessage:client]);
         XCTAssertTrue(session.desktopFrameReady);
@@ -2254,9 +2258,93 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
         XCTAssertTrue([session handleServerMessage:client]);
         XCTAssertEqual(client->width, width);
         XCTAssertEqual(client->height, height);
-        presentImage(@"Corrected physical image presented");
+        [self presentFullImage:@"Corrected physical image presented" session:session client:client];
+        [session setValue:@YES forKey:@"physicalHandoffAtBoundary"]; // The outer worker has completed this update.
         XCTAssertTrue([session requestDesktopSizePresetForHandoff:2]);
     }];
+}
+- (void)testFallbackImageWaitsForPhysicalUpdateBoundaryBeforeVirtualResize {
+    [self withVirtualStartupSession:^(CompanionVNCSession *session, rfbClient *client, int peer, NSDictionary *preset) {
+        [self presentFullImage:@"Fallback image" session:session client:client];
+        [self queueFramebufferResizeOnPeer:peer width:client->width height:client->height extendedScreenID:nil];
+        XCTAssertTrue([session handleServerMessage:client]);
+
+        // Deliver the physical and already-requested virtual layouts in one update. Hold the
+        // second rectangle until the main thread has tried to request the preset.
+        uint8_t update[] = {rfbFramebufferUpdate, 0, 0, 2};
+        rfbFramebufferUpdateRectHeader rect = {.r = {.w = htons(client->width), .h = htons(client->height)}, .encoding = htonl(1105)};
+        XCTAssertEqual(write(peer, update, sizeof(update)), sizeof(update));
+        XCTAssertEqual(write(peer, &rect, sizeof(rect)), sizeof(rect));
+        [self writeLayoutBody:preset[@"sameSizePhysicalBodyHex"] peer:peer];
+        XCTestExpectation *physicalSeen = [self expectationWithDescription:@"Physical layout delivered mid-update"];
+        session.displayLayoutHandler = ^(NSDictionary *layout) {
+            XCTAssertEqualObjects(layout[@"virtual"], @NO);
+            [physicalSeen fulfill];
+        };
+        XCTestExpectation *decoded = [self expectationWithDescription:@"Both layout rectangles decoded"];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            XCTAssertTrue([session handleServerMessage:client]);
+            [decoded fulfill];
+        });
+        [self waitForExpectations:@[physicalSeen] timeout:2];
+        XCTAssertFalse([session requestDesktopSizePresetForHandoff:[preset[@"preset"] integerValue]]);
+        session.displayLayoutHandler = nil;
+        XCTAssertEqual(write(peer, &rect, sizeof(rect)), sizeof(rect));
+        [self writeLayoutBody:preset[@"bodyHex"] peer:peer];
+        [self waitForExpectations:@[decoded] timeout:2];
+        XCTAssertEqualObjects(session.diagnosticCounters[@"layoutVirtual"], @YES);
+        [self presentFullImage:@"Requested virtual image" session:session client:client];
+        XCTAssertEqualObjects(session.diagnosticCounters[@"presentedFrames"], @2);
+        XCTAssertEqualObjects(session.diagnosticCounters[@"probeRequests"], @0);
+    }];
+}
+- (void)testRepeatedUnverifiedPhysicalCatalogueCannotTriggerVirtualResize {
+    DesktopSizeViewer *viewer = [DesktopSizeViewer new]; [viewer loadViewIfNeeded];
+    [viewer setValue:@(CompanionVNCDisplayHandoffPhaseConnecting) forKeyPath:@"displayHandoff.phase"];
+    [viewer setValue:@2 forKeyPath:@"displayHandoff.targetPreset"];
+    [viewer prepareConnection];
+    CompanionVNCSession *session = viewer.session;
+    int pair[2]; XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+    int peer = pair[1];
+    rfbClient *client = rfbGetClient(8, 3, 4);
+    client->sock = pair[0]; client->width = 2560; client->height = 1600;
+    [session configureClient:client]; XCTAssertTrue([session allocate:client]);
+    for (NSString *key in @[@"running", @"established", @"inputReady", @"appleGestureServer", @"inputBlockedSinceVirtualStartup"])
+        [session setValue:@YES forKey:key];
+    XCTestExpectation *finished = [self expectationWithDescription:@"Socket owner retired"];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        [session processConnectedClient:client];
+        [finished fulfill];
+    });
+    NSString *body = self.fixture[@"physicalCatalogueRecovery"][@"one"][@"bodyHex"];
+    uint8_t update[] = {rfbFramebufferUpdate, 0, 0, 1};
+    rfbFramebufferUpdateRectHeader rect = {.r = {.w = htons(1600), .h = htons(1200)}, .encoding = htonl(1105)};
+    for (int announcement = 0; announcement < 2; announcement++) {
+        XCTAssertEqual(write(peer, update, sizeof(update)), sizeof(update));
+        XCTAssertEqual(write(peer, &rect, sizeof(rect)), sizeof(rect));
+        [self writeLayoutBody:body peer:peer];
+    }
+    // Reaching the next empty update proves the worker has passed both layout boundaries.
+    uint8_t emptyUpdate[] = {rfbFramebufferUpdate, 0, 0, 0};
+    XCTAssertEqual(write(peer, emptyUpdate, sizeof(emptyUpdate)), sizeof(emptyUpdate));
+    XCTestExpectation *processed = [self expectationForPredicate:[NSPredicate predicateWithFormat:@"diagnosticCounters.serverMessages >= 3"]
+                                            evaluatedWithObject:session handler:nil];
+    [self waitForExpectations:@[processed] timeout:3];
+    NSDictionary *stats = session.diagnosticCounters;
+    XCTAssertEqualObjects(stats[@"layoutWidth"], @1600); XCTAssertEqualObjects(stats[@"layoutHeight"], @1200);
+    XCTAssertEqualObjects(stats[@"framebufferWidth"], @2560); XCTAssertEqualObjects(stats[@"framebufferHeight"], @1600);
+    XCTAssertEqualObjects(stats[@"physicalLayoutAdoptions"], @0);
+    XCTAssertEqualObjects(stats[@"probeRequestWritten"], @NO);
+    XCTAssertEqualObjects(stats[@"probeRequests"], @0);
+
+    [self queueFramebufferResizeOnPeer:peer width:1600 height:1200 extendedScreenID:nil];
+    XCTestExpectation *sent = [self expectationForPredicate:[NSPredicate predicateWithFormat:@"diagnosticCounters.probeRequestWritten == YES"]
+                                        evaluatedWithObject:session handler:nil];
+    [self waitForExpectations:@[sent] timeout:3];
+    XCTAssertEqualObjects(session.diagnosticCounters[@"probeRequests"], @1);
+    XCTAssertEqualObjects(session.diagnosticCounters[@"presentedFrames"], @0);
+    [viewer stopViewer]; shutdown(peer, SHUT_WR);
+    [self waitForExpectations:@[finished] timeout:3]; close(peer);
 }
 - (void)testFirstVirtualLayoutAfterPixelFreeDiscoveryRetriesRequestsFreshFrame {
     NSDictionary *baseline = self.fixture[@"baselineRefreshPolicy"];

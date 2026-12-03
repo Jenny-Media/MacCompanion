@@ -391,6 +391,14 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
         return [self hasPhysicalHandoffSourceLocked];
     return ![self hasMismatchedVirtualStartupGeometryLocked];
 }
+- (BOOL)canRequestDesktopSizeForHandoffLocked {
+    if (!_displayHandoffInputBlocked || !_coverageLayoutValid) return NO;
+    if ([self verifyingVirtualStartupSourceLocked] && !_desktopResizeVirtualLayout) {
+        // A later rectangle in this update can still identify the requested virtual display.
+        return _physicalHandoffAtBoundary && [self hasPhysicalHandoffSourceLocked];
+    }
+    return _baselinePresented && !_awaitingResumeFrame && !_overflow && ![self hasMismatchedVirtualStartupGeometryLocked];
+}
 - (BOOL)waitingForStartupSizeCorrectionLocked {
     return [self hasMismatchedVirtualStartupGeometryLocked] && ![self virtualImagePendingLocked];
 }
@@ -431,10 +439,7 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
     if (!CompanionVNCDesktopSizeForViewport(width, height, &size)) return NO;
     [_lock lock];
     BOOL permitted = ![self expireVirtualStartupIfNeededLocked:NSProcessInfo.processInfo.systemUptime] && [self canQueueDesktopResizeLocked]
-        && (handoff ? _displayHandoffInputBlocked && _coverageLayoutValid
-            && ((_baselinePresented && !_awaitingResumeFrame && !_overflow && [self handoffSourceGeometryMatchesLocked])
-                || (_physicalHandoffAtBoundary && [self hasPhysicalHandoffSourceLocked]))
-            : !_displayHandoffInputBlocked);
+        && (handoff ? [self canRequestDesktopSizeForHandoffLocked] : !_displayHandoffInputBlocked);
     if (permitted) {
         _virtualStartupDeadline = 0;
         _desktopResizeHandoff = handoff; _desktopResizeLateEligible = YES;
@@ -1782,7 +1787,10 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     _automaticUpdatePending = YES;
     [_lock lock];
     BOOL wasWaitingForCorrection = [self waitingForStartupSizeCorrectionLocked];
-    BOOL previousPhysicalCatalogue = _coverageLayoutValid && _desktopCatalogueLayout.count > 0 && !_desktopResizeVirtualLayout;
+    // Repeating unverified startup metadata cannot establish the framebuffer dimensions.
+    BOOL previousPhysicalCatalogue = _coverageLayoutValid && _desktopCatalogueLayout.count > 0 && !_desktopResizeVirtualLayout
+        && (![self verifyingVirtualStartupSourceLocked]
+            || (_coverageLayout.width == _framebufferWidth && _coverageLayout.height == _framebufferHeight));
     BOOL physicalCatalogueRecovery = parsed && !selectedCatalogue && previousPhysicalCatalogue && !probeNewVirtual
         && CompanionVNCBE32((const uint8_t *)body.bytes + 10) == UINT32_MAX
         && _running && _established && _appleGestureServer && !_inputOnly && !_paused && !_stopping
