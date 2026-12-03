@@ -2225,6 +2225,39 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     XCTAssertFalse([session tryClickX:1 y:1 mask:1]);
     return presented;
 }
+- (void)testFallbackImageWaitsForMatchingPhysicalGeometryBeforeVirtualResize {
+    NSDictionary *physical = self.fixture[@"layoutCases"][0];
+    [self withVirtualStartupSession:^(CompanionVNCSession *session, rfbClient *client, int peer, NSDictionary *serverInit) {
+        int width = [physical[@"pixelWidth"] intValue], height = [physical[@"pixelHeight"] intValue];
+        XCTAssertNotEqualObjects(serverInit[@"pixelHeight"], physical[@"pixelHeight"]);
+        XCTAssertEqualObjects(physical[@"virtual"], @NO);
+
+        void (^presentImage)(NSString *) = ^(NSString *description) {
+            XCTestExpectation *presented = [self expectationWithDescription:description];
+            session.frameHandler = ^(UIImage *image) { [presented fulfill]; };
+            [session updatedX:0 y:0 width:client->width height:client->height];
+            [session setValue:@0 forKey:@"lastFrame"];
+            [session publishFrame:client];
+            [self waitForExpectations:@[presented] timeout:2];
+            session.frameHandler = nil;
+            XCTAssertTrue(session.desktopFrameReady);
+        };
+        presentImage(@"Fallback image presented before display metadata");
+        [self queueFramebufferResizeOnPeer:peer width:client->width height:client->height extendedScreenID:nil];
+        XCTAssertTrue([session handleServerMessage:client]);
+        XCTAssertTrue(session.desktopFrameReady);
+
+        [self deliverLayout:physical session:session client:client peer:peer];
+        [self queueFramebufferResizeOnPeer:peer width:width height:height extendedScreenID:nil];
+        XCTAssertFalse([session shouldYieldForDisplayHandoff:client], @"Keep reading the queued size correction");
+        XCTAssertFalse([session requestDesktopSizePresetForHandoff:2]);
+        XCTAssertTrue([session handleServerMessage:client]);
+        XCTAssertEqual(client->width, width);
+        XCTAssertEqual(client->height, height);
+        presentImage(@"Corrected physical image presented");
+        XCTAssertTrue([session requestDesktopSizePresetForHandoff:2]);
+    }];
+}
 - (void)testFirstVirtualLayoutAfterPixelFreeDiscoveryRetriesRequestsFreshFrame {
     NSDictionary *baseline = self.fixture[@"baselineRefreshPolicy"];
     NSDictionary *policy = self.fixture[@"displayModeHandoffPolicy"][@"confirmedVirtualStartupImage"];

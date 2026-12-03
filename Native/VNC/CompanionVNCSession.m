@@ -386,6 +386,11 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
         && _coverageLayoutValid && _desktopResizeVirtualLayout
         && (_coverageLayout.width != _framebufferWidth || _coverageLayout.height != _framebufferHeight);
 }
+- (BOOL)handoffSourceGeometryMatchesLocked {
+    if ([self verifyingVirtualStartupSourceLocked] && !_desktopResizeVirtualLayout)
+        return [self hasPhysicalHandoffSourceLocked];
+    return ![self hasMismatchedVirtualStartupGeometryLocked];
+}
 - (BOOL)waitingForStartupSizeCorrectionLocked {
     return [self hasMismatchedVirtualStartupGeometryLocked] && ![self virtualImagePendingLocked];
 }
@@ -427,7 +432,7 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
     [_lock lock];
     BOOL permitted = ![self expireVirtualStartupIfNeededLocked:NSProcessInfo.processInfo.systemUptime] && [self canQueueDesktopResizeLocked]
         && (handoff ? _displayHandoffInputBlocked && _coverageLayoutValid
-            && ((_baselinePresented && !_awaitingResumeFrame && !_overflow && ![self hasMismatchedVirtualStartupGeometryLocked])
+            && ((_baselinePresented && !_awaitingResumeFrame && !_overflow && [self handoffSourceGeometryMatchesLocked])
                 || (_physicalHandoffAtBoundary && [self hasPhysicalHandoffSourceLocked]))
             : !_displayHandoffInputBlocked);
     if (permitted) {
@@ -1317,7 +1322,7 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
     if (!CompanionVNCCoverageReady(&_coverage)) return NO;
     [_lock lock];
     BOOL startupHandoff = [self verifyingVirtualStartupSourceLocked] && _appleGestureServer
-        && ![self hasMismatchedVirtualStartupGeometryLocked]
+        && [self handoffSourceGeometryMatchesLocked]
         && (![self waitingForReplacementVirtualImageLocked] || [self framebufferMatchesRequestedDesktopLayoutLocked:client]);
     BOOL targetReady = (_desktopResizeAwaiting || [self waitingForVirtualPresentationLocked]) && _virtualImageStarted > 0
         && [self framebufferMatchesRequestedDesktopLayoutLocked:client];
