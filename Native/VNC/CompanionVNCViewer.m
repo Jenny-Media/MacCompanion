@@ -2793,11 +2793,22 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (target == 0) [self restoreSavedDisplay];
 }
 - (void)expireDisplayModeVerification:(CompanionVNCSession *)owner generation:(NSUInteger)generation {
-    if (self.session != owner || ![self.displayHandoff.verificationDeadline isEqual:@(generation)]
-        || !self.displayHandoff.active || !self.connectionForegroundAvailable) return;
-    // Written requests and a matching replacement layout use phase deadlines.
+    CompanionVNCDisplayHandoff *handoff = self.displayHandoff;
+    if (self.session != owner || ![handoff.verificationDeadline isEqual:@(generation)]
+        || !handoff.active || !self.connectionForegroundAvailable) return;
+    if (handoff.targetPreset > 0 && !handoff.resizeRequested && owner.replacementVirtualDisplayPreset == 0) {
+        // The first image may already be presented while its readiness callback is queued.
+        [self updateDisplayModeRestoration];
+        if (self.session != owner || ![handoff.verificationDeadline isEqual:@(generation)]) return;
+        if (owner.waitingForVirtualStartupImage || handoff.resizeRequested) {
+            // The session bounds the image wait. Keep a guard for any subsequent unwritten request.
+            [handoff retireVerification];
+            [self armDisplayModeVerification];
+            return;
+        }
+    }
     if (owner.waitingForReplacementVirtualImage
-        || (self.displayHandoff.resizeRequested && [owner.diagnosticCounters[@"probeRequestWritten"] boolValue])) return;
+        || (handoff.resizeRequested && [owner.diagnosticCounters[@"probeRequestWritten"] boolValue])) return;
     NSInteger failure = self.displayHandoff.targetPreset > 0 ? 117 : 118;
     [self retireDisplayModeOwner]; [self showConnectionFailureStage:failure]; [self reportDiagnostics:self.latestCounters];
 }
@@ -2849,16 +2860,22 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         if (!self.session.running && [stats[@"probeRequestWritten"] isEqual:@NO]) failure = 119;
         [self finishDisplayModeAttemptWithFailure:failure]; return;
     }
-    if (!self.session.desktopFrameReady || self.restoreViewportPending || !stats[@"layoutVirtual"]) return;
+    if (!stats[@"layoutVirtual"]) return;
     BOOL virtual = [stats[@"layoutVirtual"] boolValue];
-    if ([stats[@"layoutCount"] unsignedIntegerValue] == 0) {
+    BOOL hasLayout = [stats[@"layoutCount"] unsignedIntegerValue] > 0;
+    BOOL freshFrame = self.session.desktopFrameReady && !self.restoreViewportPending;
+    if (!freshFrame && !(handoff.targetPreset > 0 && hasLayout && !virtual && self.session.established)) return;
+    if (!hasLayout) {
         // Initial legacy connections keep their ordinary behavior. A mode change
         // on a previously validated Apple host must wait for its new metadata.
         if (!self.displayHandoff.fullRestart && ![stats[@"appleDisplayProtocol"] boolValue]) [self completeDisplayModeVerified:NO];
         return;
     }
     if (self.displayHandoff.targetPreset > 0) {
-        if ([self desktopSizeMatchesPreset:self.displayHandoff.targetPreset]) { [self completeDisplayModeVerified:YES]; return; }
+        if ([self desktopSizeMatchesPreset:self.displayHandoff.targetPreset]) {
+            if (freshFrame) [self completeDisplayModeVerified:YES];
+            return;
+        }
         if (!handoff.resizeRequested && [self.session requestDesktopSizePresetForHandoff:handoff.targetPreset]) {
             handoff.phase = CompanionVNCDisplayHandoffPhaseWaitingForResize;
             if (self.session.replacementVirtualDisplayPreset == 0) {

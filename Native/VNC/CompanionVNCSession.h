@@ -32,6 +32,7 @@ typedef UIImage CompanionVNCImage;
 /// Requested preset carried by a replacement after a Virtual Display first-image timeout.
 @property(nonatomic) NSInteger replacementVirtualDisplayPreset;
 @property(nonatomic, readonly) BOOL waitingForReplacementVirtualImage;
+@property(nonatomic, readonly) BOOL waitingForVirtualStartupImage;
 /// The expired phase of a mode switch or its replacement, or zero while it can proceed.
 - (NSInteger)expiredVirtualDisplayHandoffStageAtTime:(NSTimeInterval)now;
 /// Tracks admitted local gestures independently from iOS host cursor observations.

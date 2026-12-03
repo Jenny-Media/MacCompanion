@@ -121,6 +121,32 @@ CompanionVNCRecordSocketRead''', 1),
   if (n && client->buffered) CompanionVNCRecordPixelProgress(client);
   if (n <= client->buffered) {''', 1),
 ]
+
+# A readable socket can wake select early for every fragment of one ARD field.
+# Use elapsed idle time before authentication and preserve the desktop retry policy.
+TRANSFORMS['src/libvncclient/sockets.c'] += [
+    (b'static int\nCompanionVNCWaitForRead', b'''static rfbBool
+CompanionVNCReadTimedOut(rfbClient *client, int *retries, int waitUsecs, double *idleSince)
+{
+  if (CompanionVNCGetReadService(client))
+    return ++(*retries) > (client->readTimeout * 1000 * 1000 / waitUsecs);
+
+  struct timespec now;
+  if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return TRUE;
+  double seconds = (double)now.tv_sec + now.tv_nsec / 1e9;
+  if (*idleSince < 0) *idleSince = seconds;
+  return seconds - *idleSince >= client->readTimeout;
+}
+static int
+CompanionVNCWaitForRead''', 1),
+    (b'  int retries = 0;', b'  int retries = 0;\n  double idleSince = -1;', 1),
+    (b'++retries > (client->readTimeout * 1000 * 1000 / USECS_WAIT_PER_RETRY)',
+     b'CompanionVNCReadTimedOut(client, &retries, USECS_WAIT_PER_RETRY, &idleSince)', 2),
+    (b'      if (i > 0) CompanionVNCRecordSocketRead(client, (unsigned int)i);', b'''      if (i > 0) {
+        idleSince = -1;
+        CompanionVNCRecordSocketRead(client, (unsigned int)i);
+      }''', 2),
+]
 TRANSFORMS['src/libvncclient/rfbclient.c'] += [
     (b'      switch (rect.encoding) {\n\n      case rfbEncodingRaw:', b'''      switch (rect.encoding) {
       case rfbEncodingRaw:
@@ -138,6 +164,42 @@ TRANSFORMS['src/libvncclient/rfbclient.c'] += [
     (b'      /* Now we may discard "soft cursor locks". */',
      b'''      CompanionVNCReadPixelRectangle(client, NULL);
       /* Now we may discard "soft cursor locks". */''', 1),
+]
+
+# Let a startup probe consume a redundant classic resize and observe a parsed
+# extended announcement even when the decoder does not retain its screen ID.
+TRANSFORMS['include/rfb/rfbclient.h'] += [
+    (b'} CompanionVNCReadService;', b'''  rfbBool (*startupSize)(rfbClient *client, int width, int height);
+} CompanionVNCReadService;''', 1),
+    (b'extern void CompanionVNCReadPixelRectangle', b'''extern rfbBool CompanionVNCHandleStartupSize(rfbClient *client, int width, int height);
+extern void CompanionVNCReadPixelRectangle''', 1),
+]
+TRANSFORMS['src/libvncclient/sockets.c'] += [
+    (b'void\nCompanionVNCReadPixelRectangle', b'''rfbBool
+CompanionVNCHandleStartupSize(rfbClient *client, int width, int height)
+{
+  const CompanionVNCReadService *service = CompanionVNCGetReadService(client);
+  return service && service->startupSize && service->startupSize(client, width, height);
+}
+void
+CompanionVNCReadPixelRectangle''', 1),
+]
+TRANSFORMS['src/libvncclient/rfbclient.c'] += [
+    (b'      if (rect.encoding == rfbEncodingNewFBSize) {', b'''      if (rect.encoding == rfbEncodingNewFBSize) {
+        if (client->width == rect.r.w && client->height == rect.r.h &&
+            CompanionVNCHandleStartupSize(client, rect.r.w, rect.r.h))
+          continue;''', 1),
+    (b'        rfbBool invalidScreen = FALSE;', b'''        rfbBool invalidScreen = FALSE;
+        rfbBool validScreenSizes = TRUE;''', 1),
+    (b'          if (screen.id != 0 && screen.width && screen.height) {', b'''          if (!screen.width || !screen.height)
+            validScreenSizes = FALSE;
+          if (screen.id != 0 && screen.width && screen.height) {''', 1),
+    (b'        if (!invalidScreen && (client->width != rect.r.w || client->height != rect.r.h)) {',
+     b'''        /* A startup size announcement may carry any opaque screen ID, including zero. */
+        if (screens > 0 && validScreenSizes && rect.r.w && rect.r.h &&
+            CompanionVNCHandleStartupSize(client, rect.r.w, rect.r.h))
+          invalidScreen = FALSE;
+        if (!invalidScreen && (client->width != rect.r.w || client->height != rect.r.h)) {''', 1),
 ]
 
 def adapted_read_service(original, policy):

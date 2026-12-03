@@ -223,6 +223,7 @@
     "pixelWidth": 1600,
     "pixelHeight": 2560,
     "virtual": true,
+    "sameSizePhysicalBodyHex": "00050320050006400a000000000000000000000100000000000000000000000000000000000000090000000005000320000000000a0006400000000000000000000000000000000000000000",
     "bodyHex": "00050320050006400a000000000000000001000100000000000000000000000000000000000000090000000005000320000000000a0006400000000000000000000000000000000000000000"
   },
   "virtualReplacementFirstImage": {
@@ -378,6 +379,12 @@
     }
   ],
   "monitorLayouts": {
+    "widePhysicalDesktop": {
+      "virtual": false,
+      "pixelWidth": 8144,
+      "pixelHeight": 2134,
+      "bodyHex": "00050fe8042b1fd008560000000000000004000200000000000000000000000000000000000000050000000003d605e80000000007ac0bd000000000000000000000000000000000000000000000000000000000000000000000000000000009000005e8042b0fe800000bd008561fd00000000000000000000000000000000000000000"
+    },
     "all": {
       "virtual": false,
       "pixelWidth": 3200,
@@ -700,6 +707,46 @@
       "metadataUnavailable": 118
     },
     "knownAppleWaitsForMetadata": true,
+    "virtualRequestBeforePhysicalPixels": true,
+    "pointerEventsDuringInputBlockedStartup": 0,
+    "virtualSourceImageMustMatchLayout": true,
+    "virtualLayoutFirstSizeCorrectionScreenID": 0,
+    "confirmedVirtualStartupImage": {
+      "presentationDeadlineSeconds": 20,
+      "maximumFreshBaselinesAfterMetadataRetries": 1,
+      "fullRefreshesWhileSizeMismatches": 0,
+      "duplicateNewFBSizePreservesCoverage": true,
+      "extraFullRefreshesForDuplicateNewFBSize": 0
+    },
+    "sizeOnlyStartupReplyProbe": {
+      "incremental": false,
+      "width": 1,
+      "height": 1,
+      "maxPerGeometry": 1,
+      "screenIDZeroAccepted": true,
+      "duplicateSizePreservesFallback": true,
+      "afterFallbackImage": {
+        "firstSameSizeProbeCount": 1,
+        "duplicateProbeCount": 0,
+        "additionalFullRefreshCount": 0
+      }
+    },
+    "appleVirtualStartupProbePixels": [
+      1,
+      1
+    ],
+    "appleVirtualStartupFallbackRequests": [
+      {
+        "incremental": false,
+        "width": 3200,
+        "height": 1200
+      },
+      {
+        "incremental": true,
+        "width": 1,
+        "height": 1
+      }
+    ],
     "legacyFallbackRequiresNonAppleProtocol": true,
     "mirrorRequiresMatchingFramebufferGeometry": true,
     "restoreSavedMonitorWhenGateOpens": true,

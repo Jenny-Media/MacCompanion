@@ -1,6 +1,6 @@
 --- a/include/rfb/rfbclient.h
 +++ b/include/rfb/rfbclient.h
-@@ -744,0 +745,14 @@
+@@ -744,0 +745,16 @@
 +
 +typedef struct {
 +  uint64_t socketBytes, deliveredBytes, waitCalls;
@@ -11,7 +11,9 @@
 +  void (*pixelRectangle)(rfbClient *client, const rfbRectangle *rect);
 +  void (*pixelProgress)(rfbClient *client);
 +  CompanionVNCReadMetrics *metrics; /* Optional, numeric-only, sole-owner storage. */
++  rfbBool (*startupSize)(rfbClient *client, int width, int height);
 +} CompanionVNCReadService;
 +/* The caller retains this descriptor until cleared on the sole socket owner. */
 +extern void CompanionVNCSetReadService(rfbClient *client, const CompanionVNCReadService *service);
++extern rfbBool CompanionVNCHandleStartupSize(rfbClient *client, int width, int height);
 +extern void CompanionVNCReadPixelRectangle(rfbClient *client, const rfbRectangle *rect);

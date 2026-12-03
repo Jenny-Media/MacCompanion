@@ -80,14 +80,62 @@ loop, helper, UDP negotiation, new wire packet or host process control is added.
 Another connection can reset the host's idle exit timer; do not infer its source.
 
 The independent native handoff gate blocks all user input while receiving frames.
-A narrowly admitted handoff-only preset request may create the virtual display
-without opening this gate: it still requires this established Apple owner's valid
-metadata, fresh baseline and all foreground/review/pause/stop guards. Generic
-resize APIs remain blocked during a mode handoff. Once the new socket owner has
-both the validated layout and complete source pixels, it yields at the message
-boundary until the viewer has verified the baseline and either queued the
-virtual request or verified that the requested mode is already active. The
-socket owner services an admitted request before decoding another update.
+A fresh Virtual Display connection to a verified Apple Screen Sharing protocol
+requests a single pixel at the origin to solicit display metadata. Retain that
+rectangle for routine pulls while waiting for the first layout, including after
+an explicit full refresh retry. Each retry requests the whole canvas once.
+An already virtual desktop still receives its complete new image. Mirror and
+non-Apple connections use their normal initial update.
+On a fresh authenticated Apple owner, a Virtual Display handoff may issue its
+preset request after an update ends with validated physical display metadata
+matching the current framebuffer geometry. If the server changes that geometry before the
+first image, use its new dimensions to validate the layout and keep user input
+blocked. The first size-only announcement, even when it repeats the initial
+dimensions, solicits the layout with a non-incremental single-pixel request so
+an idle host can answer it. This applies to both NewFBSize and ExtendedDesktopSize,
+including an extended screen with ID zero. At the same dimensions, subsequent
+size-only announcements preserve pixel coverage and the original full-refresh
+fallback deadline and do not trigger another non-incremental single-pixel request.
+A complete fallback image may arrive before display metadata. Until matching
+metadata arrives, the first same-size announcement still solicits the layout,
+and duplicates retain the presented image without requesting it again.
+A repeated physical catalogue whose dimensions disagree with the framebuffer
+cannot establish a new framebuffer size. A genuine change in framebuffer
+dimensions starts a new probe at the new size.
+While user input has remained blocked since connection, startup
+and geometry changes must not send a pointer event for a button the client
+never pressed. Even after a fallback image is presented, the owner finishes
+decoding the entire framebuffer update. If the final layout is physical and
+matches the framebuffer, the owner yields to the foreground viewer before
+subscribing to updates or waiting for pixels from the old desktop. All input,
+review, pause and stop guards still apply. When the Mac already reports a virtual
+display, verification continues to require a complete fresh image matching that layout before the
+viewer accepts the mode or requests a different size. If metadata probes and
+full-refresh retries yielded no pixels, the first validated single-display
+virtual layout starts one fresh baseline with a new retry allowance. Repeated
+matching layouts retain that allowance. Request the full image once the
+framebuffer dimensions match.
+On ordinary Virtual Display startup, the first validated single-display virtual
+layout starts one twenty-second deadline for presenting a complete image matching
+the current virtual layout. If the framebuffer dimensions differ, keep reading
+for a size correction with input blocked and suppress full refreshes for the
+obsolete size, including retries. Size corrections, repeated or changing display
+metadata, and pixel progress all use the time remaining from that first layout.
+If the Mac switches to a physical display during this wait, discard the partial
+image and keep reading for a virtual layout within the original deadline. Even
+at the same dimensions, the next virtual image needs fresh pixels for every
+part of the display before the client can present it or request another size.
+The deadline also applies while a socket read or write is blocked. At expiry,
+end the pending startup with its recoverable desktop loading error. Presentation,
+interruption or retirement disarms this owner's deadline. A late timer cannot
+interrupt a completed startup or a replacement connection. Explicit virtual-size
+requests and their replacement connections follow the image deadlines below.
+While assembling this first image, a classic NewFBSize announcement matching
+both the framebuffer and the validated layout preserves received pixels and the
+deadline without requesting another full image.
+An ExtendedDesktopSize correction matching that virtual layout may carry screen
+ID zero. Apply the corrected geometry and wait for a complete frame at that size.
+Generic resize APIs remain blocked during a handoff.
 When the requested image is complete, keep that message boundary until the
 viewer confirms the mode and enables input. Only a
 non-Apple protocol may take the initial metadata-free legacy fallback.

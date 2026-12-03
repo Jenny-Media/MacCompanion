@@ -801,7 +801,7 @@
       "path": "direct-screen-sharing-v1.json",
       "kind": "directScreenSharing.v1",
       "expect": "valid",
-      "canonicalSHA256": "64998011c51643ae43db8be66abb37cf5f0752e163e96f5762762d0998a948c5"
+      "canonicalSHA256": "646f1fe9b8e1dfb9fe8fc46c2cc4db914238aca6dfebca0e08979b8136e5a6ae"
     },
     {
       "path": "native-macos-client-v1.json",
@@ -831,7 +831,7 @@
       "path": "ios-dynamic-resolution-prototype-v1.json",
       "kind": "client.iosDynamicResolutionPrototype.v1",
       "expect": "valid",
-      "canonicalSHA256": "29e9a09261d158ed7898abac9867d6c3ae7c0c695973f97bc13f603d5cae9d81"
+      "canonicalSHA256": "ea3fbfdfa6007f29688d4fbae88ffd5c0e71900583bd50860aefe136e3b25f7f"
     },
     {
       "path": "terminal-compatibility-v1.json",

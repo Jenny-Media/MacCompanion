@@ -4,6 +4,7 @@
   "authentication": [
     30
   ],
+  "handshakeReadIdleSeconds": 8,
   "addressCases": [
     {
       "address": "10.1.2.3",

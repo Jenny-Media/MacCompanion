@@ -1,6 +1,22 @@
 --- a/src/libvncclient/rfbclient.c
 +++ b/src/libvncclient/rfbclient.c
-@@ -2266,0 +2267,23 @@
+@@ -2140,0 +2141,3 @@
++        if (client->width == rect.r.w && client->height == rect.r.h &&
++            CompanionVNCHandleStartupSize(client, rect.r.w, rect.r.h))
++          continue;
+@@ -2152,0 +2156 @@
++        rfbBool validScreenSizes = TRUE;
+@@ -2164,0 +2169,2 @@
++          if (!screen.width || !screen.height)
++            validScreenSizes = FALSE;
+@@ -2171,0 +2178,4 @@
++        /* A startup size announcement may carry any opaque screen ID, including zero. */
++        if (screens > 0 && validScreenSizes && rect.r.w && rect.r.h &&
++            CompanionVNCHandleStartupSize(client, rect.r.w, rect.r.h))
++          invalidScreen = FALSE;
+@@ -2264,0 +2275,23 @@
++      }
++
 +      /* Geometry-only input clients deliberately have no desktop backing store. */
 +      if (!client->frameBuffer) {
 +        switch (rect.encoding) {
@@ -22,7 +38,5 @@
 +      case rfbEncodingZRLE: case rfbEncodingZYWRLE:
 +        CompanionVNCReadPixelRectangle(client, &rect.r);
 +        break;
-+      }
-+
-@@ -2557,0 +2581 @@
+@@ -2557,0 +2591 @@
 +      CompanionVNCReadPixelRectangle(client, NULL);

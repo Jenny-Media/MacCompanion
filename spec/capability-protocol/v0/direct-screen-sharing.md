@@ -1043,8 +1043,10 @@ while waiting; queued images from an older allocation/lifecycle epoch are reject
 The existing initial nonincremental request remains. An incomplete baseline may
 request up to two additional nonincremental refreshes, at least one second apart.
 After eight seconds without a complete baseline, end with a recoverable desktop
-loading error. No infinite retries, content inspection, or input replay. Diagnostics
-contain only readiness, rectangle/pixel counts and refresh counts, never pixels.
+loading error. The iOS Virtual Display startup and resize exceptions use the
+deadlines in [iOS Desktop Size](ios-desktop-size.md). No infinite retries, content
+inspection, or input replay. Diagnostics contain only readiness, rectangle/pixel
+counts and refresh counts, never pixels.
 
 ## Saved login editing
 
@@ -1220,11 +1222,15 @@ decodes a cursor; they do not measure the host-to-client latency.
 
 ## Input service during desktop reads
 
-After the iOS or macOS direct-client RFB handshake succeeds, the sole socket owner installs a
-per-client read-service callback and places its RFB descriptor in nonblocking
-mode. While a desktop message is incomplete, LibVNCClient services the admitted
-input queue before reading more bytes and between waits, at most 10 milliseconds
-apart while no new bytes arrive. This is cooperative service on the existing
+The iOS and macOS direct clients place the forwarded RFB descriptor in nonblocking
+mode before reading the server greeting. During the handshake an incomplete read
+times out after eight seconds of continuous inactivity measured on a monotonic
+clock. Each new byte starts a fresh idle interval, including when a single
+authentication field arrives in fragments. After authentication the sole socket owner installs
+a per-client read-service callback. While a desktop message is incomplete,
+LibVNCClient services the admitted input queue before reading more bytes and
+between waits, at most 10 milliseconds apart while no new bytes arrive.
+This is cooperative service on the existing
 owner, never a concurrent writer or recursive server-message parser.
 
 Service preserves the existing FIFO, input epoch, held-key/button bookkeeping,

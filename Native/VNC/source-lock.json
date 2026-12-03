@@ -15,28 +15,28 @@
     "purpose": "Both native direct-client generated builds deliver empty standard cursor reports; historical key and adapter filename retained for exact patch admission."
   },
   "desktopReadInputService": {
-    "purpose": "Cooperative input service and optional numeric read counters on the sole direct-client socket owner, after authentication only; wire/authentication unchanged. Geometry-only input initialization rejects unsolicited pixel rectangles before built-in decoders, without changing authentication. Pixel-rectangle callbacks track progress during virtual first-image reads.",
+    "purpose": "Handshake reads measure elapsed idle time. After authentication the sole direct-client socket owner installs cooperative input service and optional numeric read counters. Geometry-only input initialization rejects unsolicited pixel rectangles before built-in decoders. Pixel-rectangle callbacks track progress during virtual first-image reads. Virtual Display startup observes classic and extended size announcements on the same socket owner.",
     "patches": [
       {
         "path": "include/rfb/rfbclient.h",
         "originalSHA256": "1dfd2c3050d4c92854e0c37c4e9825e5db966f594b834fd983383929d3deed7b",
-        "adaptedSHA256": "b3c3e55370ecc0249e5284d690aade0aeaf1d2feee5f043e1867baa41b7dd031",
+        "adaptedSHA256": "07db750fe2e90a21a6f205682e355c555769d79603bea323024d767aa8cf5adb",
         "patchPath": "Native/VNC/direct-read-service-header.patch",
-        "patchSHA256": "4fb658b71fba316aaa322800f681ed97974485a1d16241e4350947ab75f03597"
+        "patchSHA256": "48778970a93a647ad9a49665d50707017ed2da76b6118b52623c4bb17884d7d8"
       },
       {
         "path": "src/libvncclient/sockets.c",
         "originalSHA256": "5ce6cda0978c8ac4505b1d321724069ca074e4e049ab34991ad05a13337e221d",
-        "adaptedSHA256": "1600906ebb7d12699b660f606ac3ded08422baa48fd6e9aa6805e7f35eaf5f23",
+        "adaptedSHA256": "040e305d9cdbf39990ecba2522b979a4380574719427ff4e21eada1f50069e39",
         "patchPath": "Native/VNC/direct-read-service-sockets.patch",
-        "patchSHA256": "a84a23858b3020aa2380ea7d06b2a4ba89f2c81de58f84a731915a2b24395072"
+        "patchSHA256": "d04df7ce519c423e9ce76cf5fe5f6961475a833255cbf5c707753c4da9d32d1d"
       },
       {
         "path": "src/libvncclient/rfbclient.c",
         "originalSHA256": "7010aba9a90ab9eebf3cffa54125c28b152099cdf2bbf6a59a89bf3271377a42",
-        "adaptedSHA256": "d037df563579aeb8c527d773b0e407f77c034c81e31ebe6d52c62436a0207353",
+        "adaptedSHA256": "4d3da91f476ed05a608852f5c2ee865967e7f73cba3591480dd54020025ee128",
         "patchPath": "Native/VNC/direct-input-only-decoder.patch",
-        "patchSHA256": "82b8fb3b9c9409565025f3aa4cfb20ae25e1b573f4cd88bd5bc7e5dcc7bd30ee"
+        "patchSHA256": "3bbc55351b2241f3d33d43a055fe5d15df766dd3bfc766e0ffbae9f36949c0d6"
       }
     ]
   }
