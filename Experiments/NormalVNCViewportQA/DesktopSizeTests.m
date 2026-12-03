@@ -2389,6 +2389,49 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
         XCTAssertEqualObjects(@(fullRequests), policy[@"fullRefreshesWhileSizeMismatches"]);
     }];
 }
+- (void)testVirtualStartupSameSizeModeFlipRequiresFreshVirtualPixelsBeforeOriginalDeadline {
+    NSDictionary *physical = self.fixture[@"layoutCases"][0], *virtual = self.fixture[@"layoutCases"][1];
+    for (NSNumber *returnsToVirtual in @[@NO, @YES]) {
+        [self withVirtualStartupSession:^(CompanionVNCSession *session, rfbClient *client, int peer, NSDictionary *serverInit) {
+            int width = [virtual[@"pixelWidth"] intValue], height = [virtual[@"pixelHeight"] intValue], half = height / 2;
+            [self queueFramebufferResizeOnPeer:peer width:width height:height extendedScreenID:nil];
+            XCTAssertTrue([session handleServerMessage:client]);
+            [self deliverLayout:virtual session:session client:client peer:peer];
+            double deadline = [[session valueForKey:@"virtualStartupDeadline"] doubleValue];
+            XCTAssertGreaterThan(deadline, NSProcessInfo.processInfo.systemUptime);
+            [session updatedX:0 y:0 width:width height:half];
+            XCTAssertEqualObjects(session.diagnosticCounters[@"baselineReceivedPixels"], @(width * half));
+
+            [self deliverLayout:physical session:session client:client peer:peer];
+            XCTAssertEqualObjects(session.diagnosticCounters[@"baselineReceivedPixels"], @0);
+            [session updatedX:0 y:half width:width height:height - half];
+            [session publishFrame:client];
+            XCTAssertFalse([[session valueForKey:@"framePending"] boolValue], @"Halves from different displays cannot form one image");
+            [session updatedX:0 y:0 width:width height:half];
+            [session publishFrame:client];
+            XCTestExpectation *drained = [self expectationWithDescription:@"Physical frame delivery checked"];
+            dispatch_async(dispatch_get_main_queue(), ^{ [drained fulfill]; });
+            [self waitForExpectations:@[drained] timeout:2];
+            XCTAssertEqualObjects(session.diagnosticCounters[@"presentedFrames"], @0);
+            XCTAssertFalse([session shouldYieldForDisplayHandoff:client]);
+            XCTAssertFalse([session requestDesktopSizePresetForHandoff:2]);
+            XCTAssertEqualObjects([session valueForKey:@"virtualStartupDeadline"], @(deadline));
+            XCTAssertTrue([session maintainDesktopBaseline:client now:deadline - 0.25]);
+
+            if (returnsToVirtual.boolValue) {
+                [self deliverLayout:virtual session:session client:client peer:peer];
+                XCTAssertEqualObjects([session valueForKey:@"virtualStartupDeadline"], @(deadline));
+                XCTAssertEqualObjects(session.diagnosticCounters[@"baselineReceivedPixels"], @0);
+                [session updatedX:0 y:0 width:width height:height];
+                [self assertVirtualFramePresented:session client:client];
+                XCTAssertEqualObjects([session valueForKey:@"virtualStartupDeadline"], @0);
+            } else {
+                XCTAssertFalse([session maintainDesktopBaseline:client now:deadline]);
+                XCTAssertEqualObjects(session.diagnosticCounters[@"failureStage"], @102);
+            }
+        }];
+    }
+}
 - (void)testVirtualStartupKeepsOneDeadlineThroughPhysicalMetadataAndLateSizeCorrection {
     NSDictionary *source = self.fixture[@"layoutCases"][2];
     NSDictionary *physical = self.fixture[@"layoutCases"][0];

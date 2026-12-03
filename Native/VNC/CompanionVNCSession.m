@@ -372,14 +372,14 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
     return _prioritizeVirtualDisplayHandoff && _displayHandoffInputBlocked && _desktopResizeRequests == 0;
 }
 - (BOOL)hasPhysicalHandoffSourceLocked {
-    return [self verifyingVirtualStartupSourceLocked]
+    return _virtualStartupDeadline == 0 && [self verifyingVirtualStartupSourceLocked]
         && !_awaitingResumeFrame && !_overflow
         && _coverageLayoutValid && !_desktopResizeVirtualLayout && _coverageLayout.count > 0
         && _coverageLayout.width == _framebufferWidth && _coverageLayout.height == _framebufferHeight;
 }
 - (BOOL)hasMismatchedVirtualStartupGeometryLocked {
     if (_virtualStartupDeadline > 0) {
-        return !_coverageLayoutValid || (_desktopResizeVirtualLayout && _coverageLayout.count != 1)
+        return !_coverageLayoutValid || !_desktopResizeVirtualLayout || _coverageLayout.count != 1
             || _coverageLayout.width != _framebufferWidth || _coverageLayout.height != _framebufferHeight;
     }
     return [self verifyingVirtualStartupSourceLocked]
@@ -1789,10 +1789,10 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
         && !_desktopResizePending && !_desktopResizeAwaiting && (!_desktopResizeSelection || _desktopResizeDisplayID == 0);
     BOOL probeVirtualChanged = encoding == 1105 && (_desktopResizeRequests > 0 || [self waitingForReplacementVirtualImageLocked])
         && _desktopResizeVirtualLayout != probeNewVirtual;
-    // Retire earlier pixels on a virtual transition. A confirmed single display also
-    // gets its own image deadline when discovery spent its retries without any pixels.
-    BOOL firstVirtualSourceLayout = [self verifyingVirtualStartupSourceLocked] && probeNewVirtual && !_desktopResizeVirtualLayout
-        && (decoded.count == 1 || _receivedPixels > 0);
+    // Once the virtual layout is confirmed, either direction of a mode change
+    // retires the old image, even when both displays have identical dimensions.
+    BOOL startupSourceChanged = [self verifyingVirtualStartupSourceLocked] && _desktopResizeVirtualLayout != probeNewVirtual
+        && (_virtualStartupDeadline > 0 || (probeNewVirtual && (decoded.count == 1 || _receivedPixels > 0)));
     if (encoding == 1105) _desktopResizeVirtualLayout = probeNewVirtual;
     BOOL hadLayout = _coverageLayoutValid;
     BOOL changed = hadLayout && (!parsed || _coverageLayout.width != decoded.width || _coverageLayout.height != decoded.height || _coverageLayout.count != decoded.count || memcmp(_coverageLayout.displays, decoded.displays, sizeof(CompanionVNCDisplay) * decoded.count) != 0);
@@ -1822,11 +1822,11 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
         || (probeLayoutCandidate && !_desktopResizeSelection && matchingVirtualSize));
     if (_virtualStartupDeadline == 0 && [self verifyingVirtualStartupSourceLocked] && !_replacementVirtualDisplayPreset
         && !_desktopResizePending && !_desktopResizeAwaiting && _running && _established && !_stopping && !_inputOnly
-        && probeNewVirtual && decoded.count == 1 && (firstVirtualSourceLayout || changed || !_baselinePresented)) {
+        && probeNewVirtual && decoded.count == 1 && (startupSourceChanged || changed || !_baselinePresented)) {
         [self armVirtualStartupDeadlineLocked];
     }
-    if (firstVirtualSourceLayout || (startsVirtualImage && replacementLayout)) {
-        // Publish the virtual layout and retire pixels from before it atomically.
+    if (startupSourceChanged || (startsVirtualImage && replacementLayout)) {
+        // Retire queued frames before another thread can see the new layout.
         _baselinePresented = NO; _presentationEpoch++;
     }
     if (startsVirtualImage) _virtualImageStarted = _virtualImageLastProgress = NSProcessInfo.processInfo.systemUptime;
@@ -1864,7 +1864,7 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     _nativeGestureLayout = gestureLayout;
     BOOL waitingForCorrection = [self waitingForStartupSizeCorrectionLocked];
     [_lock unlock];
-    if ((changed || firstMatchingLayout || startsVirtualImage || firstVirtualSourceLayout) && _coverage.seen && !adoptedLayout) {
+    if ((changed || firstMatchingLayout || startsVirtualImage || startupSourceChanged) && _coverage.seen && !adoptedLayout) {
         // Hot-plug/rearrangement also retires the old baseline without blanking its image.
         if (![self resetBaseline:client continuingSizeCorrection:wasWaitingForCorrection && waitingForCorrection]) _extensionFailed = YES;
         else _desktopRefreshPending = YES;

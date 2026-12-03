@@ -118,6 +118,10 @@ the current virtual layout. If the framebuffer dimensions differ, keep reading
 for a size correction with input blocked and suppress full refreshes for the
 obsolete size, including retries. Size corrections, repeated or changing display
 metadata, and pixel progress all use the time remaining from that first layout.
+If the Mac switches to a physical display during this wait, discard the partial
+image and keep reading for a virtual layout within the original deadline. Even
+at the same dimensions, the next virtual image needs fresh pixels for every
+part of the display before the client can present it or request another size.
 The deadline also applies while a socket read or write is blocked. At expiry,
 end the pending startup with its recoverable desktop loading error. Presentation,
 interruption or retirement disarms this owner's deadline. A late timer cannot
