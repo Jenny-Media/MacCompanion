@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Managed development build workspaces; evidence is retained, deletion is never automatic."""
+"""Run builds in reusable compiler workspaces, retain evidence, and report cache usage."""
 import argparse
 from contextlib import contextmanager
 import fcntl
@@ -321,7 +321,9 @@ def cache_status(root, budget_gib=40, inactive_days=2):
     total = sum(r['allocatedBytes'] for r in rows)
     return {'cacheRoot': str(root), 'workspaces': rows, 'totalAllocatedBytes': total,
             'budgetBytes': budget_gib * 2**30, 'overBudget': total > budget_gib * 2**30,
-            'deletionEnabled': False, 'note': 'Allocated sizes can overcount APFS shared blocks. Candidates require explicit approval.'}
+            'deletionEnabled': False,
+            'note': ('Status is read-only. Idle caches reproducible from source can be removed without approval. '
+                     'Allocated sizes can overcount APFS shared blocks.')}
 
 
 def main():

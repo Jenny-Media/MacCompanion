@@ -137,13 +137,17 @@ fresh compilation is required. It creates a new isolated workspace and retains
 all previous ones. Routine validation should use the default reusable slot.
 
 `python3 scripts/build_cache.py status --budget-gib 40 --inactive-days 2` reports
-allocated size, current locks, budget status, and inactive/cold review candidates
-under this managed root. The budget is advisory, not a hard limit. Scanning is
-explicit; builds do not rescan the whole disk. APFS shared blocks may be counted
-more than once by `du`. There is no prune/delete command, timer or scheduled
-cleanup. Review and explicit approval are still required before removing caches
-or evidence. The two-day Simulator-data rule does not automatically authorize
-build-cache deletion.
+allocated size and current locks. The budget and age flags help prioritize cleanup.
+Even a cache created today can be removed at task closeout or when space is needed.
+The command only reports usage. APFS shared blocks can be counted more than once by `du`.
+
+Proactively remove idle project compiler workspaces, SwiftPM build output, and
+Xcode intermediates without asking when source and pinned dependencies can
+recreate their contents. Before removal, check that no build, test, or archive
+job is using the directory. When removing a whole managed workspace, verify its
+identity marker and hold the registry and workspace locks. Keep any local edits
+or unique inputs found inside a cache. Preserve dated evidence, including test results, app
+snapshots, and release archives, unless the user explicitly approves its removal.
 
 Other repositories can use the same layout and lock policy, with their own
 build entry points and namespace. This change is local to MacCompanion's build
