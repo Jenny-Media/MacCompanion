@@ -48,6 +48,48 @@ import Security
         olderBackup.macs[0].applyPreferences(to: restored.id)
         XCTAssertFalse(VNCSessionPreferences.precisionAndReach(restored.id))
     }
+
+    func testVirtualSizesSurviveSameDeviceRecoveryAndFailedImport() async throws {
+        for failCommit in [false, true] {
+            let fixture = try BackupFixture(name: "Virtual Display Mac")
+            defer { fixture.clean() }
+            let mac = fixture.original.id
+            VNCSessionPreferences.setDesktopSize(4, mac: mac)
+            VNCSessionPreferences.setVirtualDesktopSize(5, mac: mac)
+            VNCSessionPreferences.setVerifiedVirtualDesktopSize(5, mac: mac)
+            VNCSessionPreferences.saveEditedDesktopSize(4, virtualSize: 4, mac: mac)
+
+            var files = DirectLocalBackupStore.FileStorage()
+            if failCommit { files.commit = { _, _ in throw BackupFixture.TestFailure.injected } }
+            let service = DirectLocalBackupStore(library: fixture.library, stores: fixture.stores,
+                directory: fixture.recoveryDirectory, files: files, canAccess: { true },
+                sessionsActive: { false }, pauseSync: {})
+            let backup = try DirectLocalBackup.decode(service.makeBackup().encoded())
+            XCTAssertEqual(backup.macs.first?.desktopSize, 2)
+            XCTAssertEqual(backup.macs.first?.virtualDesktopSize, 2)
+            await service.restore(backup)
+            if failCommit {
+                XCTAssertNotNil(service.problem)
+                XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.pending.path))
+            } else {
+                XCTAssertNil(service.problem)
+                let imported = try XCTUnwrap(fixture.library.macs.first?.id)
+                XCTAssertNotEqual(imported, mac)
+                defer { VNCSessionPreferences.clear(imported) }
+                XCTAssertEqual(VNCSessionPreferences.desktopSize(imported), 2)
+                XCTAssertNil(VNCSessionPreferences.requestedDeviceDesktopSize(imported))
+                // Recover from disk, including values absent from the current defaults.
+                VNCSessionPreferences.clear(mac)
+                await service.restorePrevious()
+                XCTAssertNil(service.problem)
+            }
+            XCTAssertEqual(fixture.library.macs.map(\.id), [mac])
+            XCTAssertEqual(VNCSessionPreferences.desktopSize(mac), 4)
+            XCTAssertEqual(VNCSessionPreferences.virtualDesktopSize(mac), 5)
+            XCTAssertEqual(VNCSessionPreferences.requestedDeviceDesktopSize(mac), 4)
+            XCTAssertEqual(VNCSessionPreferences.verifiedVirtualDesktopSize(mac), 5)
+        }
+    }
     func testInvalidOrNewerBackupsAreRejectedBeforeRestore() async throws {
         let fixture = try BackupFixture(name: "Current Mac"); defer { fixture.clean() }
         let backup = try fixture.service.makeBackup()

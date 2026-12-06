@@ -813,7 +813,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         if (!strong.displayHandoff.active && strong.pendingDesktopSizePreset) {
             NSDictionary *current = owner.diagnosticCounters;
             NSInteger outcome = [current[@"probeOutcome"] integerValue];
-            if ((outcome == 3 || outcome == 4 || [current[@"failureStage"] integerValue] == 102)
+            if ([current[@"probeVerificationFailed"] boolValue] && ![current[@"probeInterrupted"] boolValue]
+                && (outcome == 3 || outcome == 4 || [current[@"failureStage"] integerValue] == 102)
                 && [strong retryWithWorkingSizeAfterPreset:strong.pendingDesktopSizePreset]) return;
         }
         if (strong.displayHandoff.active) {
@@ -822,7 +823,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
                 if (strong.displayHandoff.targetPreset > 0) {
                     NSDictionary *current = strong.session.diagnosticCounters;
                     if (failure == 0 && [stats[@"handshakeStage"] integerValue] >= 5 && ![current[@"probeRequestWritten"] boolValue]) failure = 119;
-                    else if (failure == 102) failure = 117;
+                    else if (failure == 102 && !CompanionVNCDesktopUsesDeviceSize((int)strong.displayHandoff.targetPreset)) failure = 117;
                 }
                 [strong finishDisplayModeAttemptWithFailure:failure]; return;
             } else {
@@ -2906,7 +2907,12 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 }
 - (void)finishDisplayModeAttemptWithFailure:(NSInteger)stage {
     CompanionVNCDisplayHandoff *handoff = self.displayHandoff;
-    if ((stage == 117 || stage == 120) && [self retryWithWorkingSizeAfterPreset:handoff.targetPreset]) return;
+    if (stage == 117 || stage == 120) {
+        NSDictionary *stats = self.session.diagnosticCounters;
+        BOOL attempted = [stats[@"probeRequestWritten"] boolValue] || (stage == 120 && self.session.waitingForReplacementVirtualImage);
+        if (attempted && ![stats[@"probeInterrupted"] boolValue]
+            && [self retryWithWorkingSizeAfterPreset:handoff.targetPreset]) return;
+    }
     BOOL retryImage = stage == 120 && handoff.recoveryAttempts == 0 && !handoff.fallbackFromPreset;
     BOOL replace = handoff.resizeRequested && handoff.targetPreset > 0 && (stage == 121 || retryImage)
         && self.connectionForegroundAvailable && [self.credentialState loginForResume] != nil;
@@ -3001,6 +3007,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (owner.waitingForReplacementVirtualImage
         || (handoff.resizeRequested && [owner.diagnosticCounters[@"probeRequestWritten"] boolValue])) return;
     NSInteger failure = self.displayHandoff.targetPreset > 0 ? 117 : 118;
+    if (CompanionVNCDesktopUsesDeviceSize((int)handoff.targetPreset)) failure = 119;
     [self finishDisplayModeAttemptWithFailure:failure];
 }
 - (void)scheduleVirtualDisplayHandoffDeadline:(CompanionVNCSession *)owner generation:(NSUInteger)generation {
@@ -3047,9 +3054,13 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self armDisplayModeVerification];
     if (self.displayHandoff.targetPreset > 0 && self.displayHandoff.resizeRequested
         && ([stats[@"probeOutcome"] integerValue] == 3 || [stats[@"probeOutcome"] integerValue] == 4)) {
-        NSInteger failure = [stats[@"failureStage"] integerValue] == 120 ? 120 : 117;
-        if (!self.session.running && [stats[@"probeRequestWritten"] isEqual:@NO]) failure = 119;
-        [self finishDisplayModeAttemptWithFailure:failure]; return;
+        NSInteger stage = [stats[@"failureStage"] integerValue];
+        if (!CompanionVNCDesktopUsesDeviceSize((int)handoff.targetPreset) || stage == 117 || stage == 120
+            || [stats[@"probeVerificationFailed"] boolValue]) {
+            NSInteger failure = stage == 120 ? 120 : 117;
+            if (!self.session.running && [stats[@"probeRequestWritten"] isEqual:@NO]) failure = 119;
+            [self finishDisplayModeAttemptWithFailure:failure]; return;
+        }
     }
     if (!stats[@"layoutVirtual"]) return;
     BOOL virtual = [stats[@"layoutVirtual"] boolValue];

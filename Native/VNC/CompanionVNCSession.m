@@ -103,7 +103,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCInputAdmission) {
     NSArray *_desktopResizeDisplays;
     CompanionVNCDisplayLayout _desktopCatalogueLayout;
     NSDictionary *_desktopCatalogue;
-    BOOL _desktopResizeLayoutSeen, _desktopResizeLateEligible, _desktopResizeRequestWritten, _desktopResizeInterrupted;
+    BOOL _desktopResizeLayoutSeen, _desktopResizeLateEligible, _desktopResizeRequestWritten, _desktopResizeInterrupted, _desktopResizeVerificationFailed;
     NSUInteger _desktopResizeLayoutProbes, _desktopResizeLayoutsAtWrite, _physicalLayoutAdoptions, _selectionDeliveryPreserved;
     double _desktopResizeStarted, _desktopResizeLayoutMS, _desktopResizeCompleteMS;
     // Physical entries include zero-cost cleanup barriers. All producers use
@@ -454,7 +454,7 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
         _desktopResizeAdmitted = NSProcessInfo.processInfo.systemUptime; _desktopResizeSampleRecorded = NO;
         _desktopResizeSize = size; _desktopResizeRequiresOrientation = requiresOrientation;
         _desktopResizeSelection = NO; _desktopResizePending = YES; _desktopResizeOutcome = 1;
-        _desktopResizeRequestWritten = _desktopResizeInterrupted = NO;
+        _desktopResizeRequestWritten = _desktopResizeInterrupted = _desktopResizeVerificationFailed = NO;
         _inputReady = NO; _releaseInputRequested = YES; _inputEpoch++; _presentationEpoch++;
         [_events removeAllObjects]; [self retireNativeGesturesLocked]; [self retirePointerInteractionLocked];
     }
@@ -482,7 +482,7 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
         _desktopResizeAdmitted = NSProcessInfo.processInfo.systemUptime; _desktopResizeSampleRecorded = NO;
         _desktopResizeLateEligible = NO; _desktopResizeHandoff = NO;
         _desktopResizeDisplayID = identifier; _desktopResizeSelection = YES; _desktopResizePending = YES; _desktopResizeOutcome = 1;
-        _desktopResizeRequestWritten = _desktopResizeInterrupted = NO;
+        _desktopResizeRequestWritten = _desktopResizeInterrupted = _desktopResizeVerificationFailed = NO;
         _desktopResizePixelWidth = identifier ? [display[@"pixelWidth"] intValue] : _desktopCatalogueLayout.width;
         _desktopResizePixelHeight = identifier ? [display[@"pixelHeight"] intValue] : _desktopCatalogueLayout.height;
         _desktopResizeLayoutSeen = NO;
@@ -513,6 +513,7 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
     if (cancel || timedOut) {
         _virtualImageStarted = 0;
         if (cancel) _desktopResizeLateEligible = NO;
+        _desktopResizeVerificationFailed = timedOut && !cancel && !_desktopResizeSelection && _desktopResizeRequestWritten;
         BOOL differentVirtualSize = timedOut && !_desktopResizeSelection && _desktopResizeVirtualLayout && _coverageLayoutValid
             && _coverageLayout.count == 1 && _coverageLayout.width == client->width && _coverageLayout.height == client->height
             && ![self matchesRequestedWidth:client->width height:client->height];
@@ -913,7 +914,7 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
     _desktopResizeUnreadAtWrite = _desktopResizeRefreshRequests = _desktopResizePreLayoutRects = 0; _desktopResizePreLayoutCPU = 0;
     _desktopResizeDisplayID = 0; _desktopResizePixelWidth = _desktopResizePixelHeight = 0;
     _desktopResizeHandoff = _desktopResizeLateEligible = _physicalHandoffAtBoundary = NO;
-    _desktopResizeRequestWritten = _desktopResizeInterrupted = NO;
+    _desktopResizeRequestWritten = _desktopResizeInterrupted = _desktopResizeVerificationFailed = NO;
     _virtualImageStarted = 0;
     _readingVirtualImagePixels = NO;
     _handshakeStage = 0; _layoutDiagnostics = @{}; _layoutMessages = 0; _baselinePresented = NO; _coverageLayoutValid = NO; _metadataCallback = NO;
@@ -1294,6 +1295,7 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
 - (void)recordVirtualImageTimeoutLocked {
     NSInteger stage = _desktopResizeHandoff || [self waitingForReplacementVirtualImageLocked] ? 120 : 102;
     if (_failureStage == stage) return;
+    _desktopResizeVerificationFailed = _desktopResizeRequestWritten;
     _failureStage = stage;
     _desktopResizeTimedOut++;
 }
@@ -2183,6 +2185,7 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     stats[@"appleDisplayProtocol"] = @(_appleGestureServer);
     stats[@"probeRequests"] = @(_desktopResizeRequests); stats[@"probeAccepted"] = @(_desktopResizeAccepted);
     stats[@"probeRequestWritten"] = @(_desktopResizeRequestWritten); stats[@"serverReadFailure"] = @(_readFailure);
+    stats[@"probeVerificationFailed"] = @(_desktopResizeVerificationFailed);
     stats[@"probeInterrupted"] = @(_desktopResizeInterrupted);
     stats[@"switches"] = [_desktopSwitchSamples copy] ?: @[];
     stats[@"fullRefreshRequests"] = @(_fullRefreshRequests); stats[@"coalescedFullRefreshes"] = @(_coalescedFullRefreshes);

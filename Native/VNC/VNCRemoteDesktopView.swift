@@ -112,9 +112,7 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
         }
         viewer.desktopSizeSelectionHandler = { selected in
             MainActor.assumeIsolated {
-                if displayMode == nil { VNCSessionPreferences.setDesktopSize(selected, mac: mac.id) }
-                else if selected > 0 { VNCSessionPreferences.setVirtualDesktopSize(selected, mac: mac.id) }
-                if selected > 0 { VNCSessionPreferences.finishRequestedDesktopSize(selected, mac: mac.id) }
+                VNCSessionPreferences.saveVerifiedDesktopSize(selected, launchMode: displayMode, mac: mac.id)
             }
         }
         viewer.fullscreen = VNCSessionPreferences.fullscreen(mac.id)

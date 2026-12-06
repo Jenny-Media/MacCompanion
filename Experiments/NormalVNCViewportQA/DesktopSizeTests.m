@@ -190,6 +190,7 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
         viewer.desktopSizeSelectionHandler = ^(NSInteger preset) { saved = preset; };
         viewer.desktopSizeVerifiedHandler = ^(NSInteger preset) { verified = preset; };
 
+        session.snapshot = @{@"probeRequestWritten": @YES};
         [viewer finishDisplayModeAttemptWithFailure:117];
         XCTAssertTrue(viewer.requestedResume);
         NSInteger fallback = lastSize.integerValue == 3 ? 3 : 2;
@@ -209,6 +210,44 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
         XCTAssertEqual(verified, fallback);
         NSString *dimensions = [NSString stringWithFormat:@"%ld × %ld", (long)width, (long)height];
         XCTAssertTrue([((UILabel *)[viewer valueForKey:@"status"]).text containsString:dimensions]);
+        [viewer stopViewer];
+    }
+}
+
+- (void)testUnwrittenDeviceSizeSurvivesStartupTimeoutAndLiveDisconnect {
+    for (NSNumber *startup in @[@YES, @NO]) {
+        DesktopSizeViewer *viewer = [self viewerWithSession:[DesktopSizeSession new]];
+        [viewer prepareConnection];
+        CompanionVNCSession *session = viewer.session;
+        viewer.restoredDesktopSizePreset = 3;
+        viewer.requestedVirtualDesktopSizePreset = 4;
+        viewer.preferredVirtualDesktopSizePreset = 4;
+        __block NSInteger rejected = 0;
+        viewer.desktopSizeRejectedHandler = ^(NSInteger preset) { rejected = preset; };
+        if (startup.boolValue) {
+            [viewer setValue:@(CompanionVNCDisplayHandoffPhaseVerifying) forKeyPath:@"displayHandoff.phase"];
+            [viewer setValue:@4 forKeyPath:@"displayHandoff.targetPreset"];
+            [viewer setValue:@3 forKeyPath:@"displayHandoff.previousPreset"];
+            [session setValue:@1 forKey:@"virtualStartupDeadline"];
+            XCTAssertTrue([session expireVirtualStartupIfNeededLocked:1]);
+        } else {
+            [viewer setValue:@4 forKey:@"pendingDesktopSizePreset"];
+            [session setValue:@YES forKey:@"desktopResizePending"];
+            [session finish:@"Connection ended — reconnect"];
+            XCTAssertEqualObjects(session.diagnosticCounters[@"probeOutcome"], @3);
+        }
+        XCTAssertEqualObjects(session.diagnosticCounters[@"probeRequestWritten"], @NO);
+        XCTAssertEqualObjects(session.diagnosticCounters[@"probeVerificationFailed"], @NO);
+
+        session.stateHandler(@"Connection ended — reconnect", session.diagnosticCounters);
+
+        XCTAssertEqual(viewer.startCount, 0u);
+        XCTAssertEqual(rejected, 0);
+        XCTAssertEqual(viewer.requestedVirtualDesktopSizePreset, 4);
+        if (startup.boolValue) {
+            XCTAssertEqualObjects([viewer valueForKeyPath:@"displayHandoff.failedPreset"], @4);
+            XCTAssertEqualObjects([viewer valueForKey:@"lastConnectionFailure"][@"displayModeFailureStage"], @102);
+        }
         [viewer stopViewer];
     }
 }
@@ -512,9 +551,11 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     XCTAssertTrue(CompanionVNCDesktopDisplayPacket((CompanionVNCDesktopSize){1132,600}, expected, sizeof(expected)));
     XCTAssertEqual(memcmp(bytes, expected, 196), 0);
     XCTAssertEqualObjects(session.diagnosticCounters[@"probeRequests"], @1);
+    XCTAssertEqualObjects(session.diagnosticCounters[@"probeVerificationFailed"], @NO);
     [session setValue:@(NSProcessInfo.processInfo.systemUptime - 21) forKey:@"desktopResizeStarted"];
     XCTAssertTrue([session processDesktopSizeChange:client]);
     XCTAssertEqualObjects(session.diagnosticCounters[@"probeTimedOut"], @1);
+    XCTAssertEqualObjects(session.diagnosticCounters[@"probeVerificationFailed"], @YES);
     XCTAssertFalse([session tryClickX:1 y:1 mask:1]);
     [session setValue:@NO forKey:@"running"]; [session stop]; rfbClientCleanup(client); close(pair[1]);
 }
