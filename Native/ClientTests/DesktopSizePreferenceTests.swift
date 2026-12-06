@@ -8,12 +8,13 @@ import XCTest
         let first = UUID(), second = UUID()
         defer { VNCSessionPreferences.clear(first); VNCSessionPreferences.clear(second) }
         XCTAssertEqual(VNCSessionPreferences.desktopSize(first), 2)
-        for choice in [0, 1, 2, 3] {
+        for choice in [0, 1, 2, 3, 4, 5] {
             VNCSessionPreferences.setDesktopSize(choice, mac: first)
             XCTAssertEqual(VNCSessionPreferences.desktopSize(first), choice)
             XCTAssertEqual(VNCSessionPreferences.desktopSize(second), 2)
         }
-        for invalid in [-1, 4, Int.max] {
+        VNCSessionPreferences.setDesktopSize(3, mac: first)
+        for invalid in [-1, 6, Int.max] {
             VNCSessionPreferences.setDesktopSize(invalid, mac: first)
             XCTAssertEqual(VNCSessionPreferences.desktopSize(first), 3)
         }
@@ -60,6 +61,36 @@ import XCTest
         XCTAssertEqual(DirectDesktopLaunchMode.virtual.preset(virtualSize: VNCSessionPreferences.virtualDesktopSize(id)), 1)
         VNCSessionPreferences.setVirtualDesktopSize(nil, mac: id)
         XCTAssertEqual(VNCSessionPreferences.virtualDesktopSize(id), 2)
+    }
+
+    func testWorkingSizeIsIndependentOfTheRequestedDeviceSize() {
+        let first = UUID(), second = UUID()
+        defer { VNCSessionPreferences.clear(first); VNCSessionPreferences.clear(second) }
+        VNCSessionPreferences.setDesktopSize(5, mac: first)
+        XCTAssertEqual(VNCSessionPreferences.verifiedVirtualDesktopSize(first), 0)
+        VNCSessionPreferences.setVerifiedVirtualDesktopSize(3, mac: first)
+        XCTAssertEqual(VNCSessionPreferences.desktopSize(first), 5)
+        XCTAssertEqual(VNCSessionPreferences.virtualDesktopSize(first), 5)
+        XCTAssertEqual(VNCSessionPreferences.verifiedVirtualDesktopSize(first), 3)
+        XCTAssertEqual(VNCSessionPreferences.verifiedVirtualDesktopSize(second), 0)
+        VNCSessionPreferences.clear(first)
+        XCTAssertEqual(VNCSessionPreferences.verifiedVirtualDesktopSize(first), 0)
+    }
+
+    func testEditedDeviceSizeStaysPendingUntilItIsVerified() {
+        let mac = UUID()
+        defer { VNCSessionPreferences.clear(mac) }
+        VNCSessionPreferences.setDesktopSize(3, mac: mac)
+        VNCSessionPreferences.saveEditedDesktopSize(5, virtualSize: 5, mac: mac)
+        XCTAssertEqual(VNCSessionPreferences.requestedDeviceDesktopSize(mac), 5)
+        XCTAssertEqual(VNCSessionPreferences.desktopSize(mac), 3)
+        XCTAssertEqual(VNCSessionPreferences.virtualDesktopSize(mac), 3)
+
+        VNCSessionPreferences.finishRequestedDesktopSize(4, mac: mac)
+        XCTAssertEqual(VNCSessionPreferences.requestedDeviceDesktopSize(mac), 5)
+        VNCSessionPreferences.finishRequestedDesktopSize(5, mac: mac)
+        XCTAssertNil(VNCSessionPreferences.requestedDeviceDesktopSize(mac))
+        XCTAssertEqual(VNCSessionPreferences.desktopSize(mac), 3)
     }
 }
 #endif

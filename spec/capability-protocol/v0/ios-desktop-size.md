@@ -14,8 +14,7 @@ isolated experiment; no `Experiments/` source is linked into the application.
 
 Edit Mac → Screen Sharing Display remembers a device-local choice for each Mac:
 Virtual Display (recommended, Balanced by default) or Mirror Mac Screen (value 0).
-Virtual Display requests a landscape desktop. The Mac may apply a portrait
-rotation, and its physical screen may go dark.
+The Mac’s physical screen may go dark in Virtual Display.
 Mirror Mac Screen preserves its physical resolution and layout. Existing stored
 presets 1–3 retain their meaning. A missing or invalid setting defaults to Balanced;
 an explicit zero means mirror. Cancel in Edit Mac must not save a draft choice.
@@ -23,8 +22,35 @@ an explicit zero means mirror. Cancel in Edit Mac must not save a draft choice.
 Display directly offers the same two choices on supported Apple hosts.
 Desktop Size is shown directly in Display only for Virtual Display and offers Larger Text
 (1024 × 640 points), Balanced (1280 × 800, recommended), and More Space
-(1440 × 900), all landscape 16:10 at density 2. Rotation, keyboard, composer,
-Fit and Zoom never request a resize. Explicit successful virtual changes are saved
+(1440 × 900), all landscape 16:10 at density 2. Match This Device requests a
+landscape display based on the client screen’s native pixels. On iPhone,
+Portrait requests those dimensions in portrait order. Both use the same
+bounded message-29 builder: convert pixels to density-2 points, preserve the
+aspect ratio when scaling to fit the validated range, and round down to the
+four-point alignment. Use the scene’s screen at connection time. The requested
+orientation must match the Mac’s layout for these choices. Older presets
+continue to accept host-rotated layouts. A portable backup represents the
+device-specific choices as Balanced.
+
+Edit Mac can stage a device-specific request for the next Virtual Display
+connection. A verified layout and complete image promote the request to the
+saved size. A rejected request leaves the previous saved size in place.
+
+Rotation, keyboard, composer, Fit and Zoom never request a resize. The client
+refits its viewport and preserves the session and host window positions.
+For a verified virtual display, show Full desktop visible when the viewport
+contains the desktop, including letterboxing. When it clips any desktop edge,
+show Cropped view, an overview of the visible part, and Show full desktop.
+
+If a device-specific request fails verification, try one replacement connection
+at the last verified size if different, or Balanced otherwise. Preserve the
+saved preference and report the effective size after the fallback frame.
+Skip automatic replacement while a borrowed Files transfer is active. Transport
+failures before the display attempt, trust failures, and interruptions keep the
+existing recovery paths. A fallback that also fails uses normal connection
+recovery.
+
+Explicit successful virtual changes are saved
 only after matching layout and a fresh complete frame; failures retain the previous
 choice. A configured virtual choice is restored at most once per replacement owner.
 

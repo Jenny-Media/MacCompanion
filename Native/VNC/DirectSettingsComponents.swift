@@ -94,7 +94,7 @@ struct DirectDesktopDisplaySection: View {
     @Binding var virtualSize: Int
     var body: some View {
         Section {
-            choice("Virtual Display", detail: "Landscape desktop sized for remote use.", symbol: "display", selected: selection != 0) {
+            choice("Virtual Display", detail: "A desktop sized for remote use.", symbol: "display", selected: selection != 0) {
                 if selection == 0 { selection = virtualSize }
             }
             choice("Mirror Mac Screen", detail: "Use the Mac’s screen resolution and layout.", symbol: "display.2", selected: selection == 0) { selection = 0 }
@@ -106,6 +106,8 @@ struct DirectDesktopDisplaySection: View {
                     Text("Larger Text").tag(1)
                     Text("Balanced").tag(2)
                     Text("More Space").tag(3)
+                    Text("Match This Device").tag(4)
+                    if UIDevice.current.userInterfaceIdiom == .phone { Text("Portrait").tag(5) }
                 }.accessibilityIdentifier("mac-desktop-size")
             }
         } header: { Text("Screen Sharing Display") }

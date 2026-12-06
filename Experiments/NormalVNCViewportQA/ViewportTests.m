@@ -28,10 +28,15 @@
 @end
 @interface ViewportSession : CompanionVNCSession
 @property NSMutableArray *sent;
+@property BOOL virtualDisplay;
+@property NSUInteger sizeRequests;
 @end
 @implementation ViewportSession
 - (BOOL)running { return YES; }
 - (BOOL)connected { return YES; }
+- (BOOL)desktopFrameReady { return self.virtualDisplay || [super desktopFrameReady]; }
+- (NSDictionary *)diagnosticCounters { return self.virtualDisplay ? @{@"layoutVirtual": @YES} : [super diagnosticCounters]; }
+- (BOOL)requestDesktopSizePreset:(NSInteger)preset { self.sizeRequests++; return NO; }
 - (BOOL)tryClickX:(NSInteger)x y:(NSInteger)y mask:(NSInteger)mask { [self pointerX:x y:y mask:mask]; [self pointerX:x y:y mask:0]; return YES; }
 - (void)pointerX:(NSInteger)x y:(NSInteger)y mask:(NSInteger)mask {
     [self.sent addObject:@[@(x), @(y), @(mask)]];
@@ -66,6 +71,34 @@
 @interface ViewportTests : XCTestCase
 @end
 @implementation ViewportTests
+- (void)testVirtualDesktopIndicatorTracksFitZoomAndRotationWithoutRemoteResize {
+    CompanionVNCViewer *viewer = [CompanionVNCViewer new]; [viewer loadViewIfNeeded];
+    ViewportSession *session = [ViewportSession new]; session.virtualDisplay = YES;
+    viewer.session = session;
+    viewer.view.frame = CGRectMake(0, 0, 440, 956);
+    [(UIView *)[viewer valueForKey:@"login"] setHidden:YES];
+    [viewer frame:[self syntheticFrame:CGSizeMake(960, 440)]];
+    [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
+    UIView *bar = [viewer valueForKey:@"desktopVisibilityBar"];
+    UILabel *label = [viewer valueForKey:@"desktopVisibilityLabel"];
+    UIButton *showFull = [viewer valueForKey:@"showFullDesktopButton"];
+    UIView *overview = [viewer valueForKey:@"desktopOverview"];
+    XCTAssertFalse(bar.hidden);
+    XCTAssertEqualObjects(label.text, @"Full desktop visible");
+    XCTAssertTrue(showFull.hidden);
+    [viewer applyViewportRatio:2 center:CGPointMake(.65, .5)];
+    XCTAssertEqualObjects(label.text, @"Cropped view");
+    XCTAssertFalse(overview.hidden);
+    [showFull sendActionsForControlEvents:UIControlEventTouchUpInside];
+    XCTAssertEqualObjects(label.text, @"Full desktop visible");
+    viewer.view.frame = CGRectMake(0, 0, 956, 440);
+    [viewer.view setNeedsLayout]; [viewer.view layoutIfNeeded];
+    XCTAssertEqualObjects(label.text, @"Full desktop visible");
+    XCTAssertEqual(viewer.session, session);
+    XCTAssertEqual(session.sizeRequests, 0);
+    [viewer stopViewer];
+}
+
 - (void)testDisplayPickerShowsArrangementDimensionsSelectionAndResolvesUpdatedIDs {
     CompanionVNCViewer *viewer = [CompanionVNCViewer new]; [viewer loadViewIfNeeded];
     viewer.view.frame = CGRectMake(0, 0, 440, 956); [viewer.view layoutIfNeeded];

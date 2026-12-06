@@ -32,11 +32,33 @@
 }
 @end
 
+@interface CompanionVNCDesktopOverview : UIView
+@property CGRect visiblePortion;
+@property CGSize desktopSize;
+@end
+
+@implementation CompanionVNCDesktopOverview
+- (void)drawRect:(CGRect)rect {
+    if (CGRectIsNull(self.visiblePortion) || self.desktopSize.width <= 0 || self.desktopSize.height <= 0) return;
+    CGRect bounds = CGRectInset(self.bounds, 2, 2);
+    CGFloat scale = MIN(CGRectGetWidth(bounds) / self.desktopSize.width, CGRectGetHeight(bounds) / self.desktopSize.height);
+    CGSize size = CGSizeMake(self.desktopSize.width * scale, self.desktopSize.height * scale);
+    CGRect desktop = CGRectMake(CGRectGetMidX(bounds) - size.width / 2, CGRectGetMidY(bounds) - size.height / 2,
+                                size.width, size.height);
+    [UIColor.tertiaryLabelColor setFill]; UIRectFill(desktop);
+    CGRect visible = self.visiblePortion;
+    CGRect area = CGRectMake(desktop.origin.x + visible.origin.x * size.width, desktop.origin.y + visible.origin.y * size.height,
+                             visible.size.width * size.width, visible.size.height * size.height);
+    [UIColor.systemOrangeColor setFill]; UIRectFill(area);
+    [UIColor.labelColor setStroke]; [[UIBezierPath bezierPathWithRect:desktop] stroke];
+}
+@end
+
 // One object owns the mode intent. An RFB owner and verification generation
 // distinguish each connection attempt within it.
 @interface CompanionVNCDisplayHandoff : NSObject
 @property CompanionVNCDisplayHandoffPhase phase;
-@property NSInteger targetPreset, previousPreset;
+@property NSInteger targetPreset, previousPreset, fallbackFromPreset;
 @property BOOL fullRestart;
 @property NSUInteger attempts, outcome, cleanupRemaining, recoveryAttempts;
 @property NSMutableArray<NSNumber *> *observedLayouts;
@@ -209,6 +231,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 @property CGFloat displayAspect;
 @property CGSize framebufferSize;
 @property BOOL trackpadMode, foreground, fixtureExercised, starting;
+@property BOOL waitingForAutomaticConnectionScene;
 @property BOOL textSendInterrupted;
 @property NSMutableArray<UIButton *> *modifiers;
 @property CompanionVNCKeyboard *remoteKeyboard;
@@ -232,6 +255,10 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 @property UIImage *pendingRestorationFrame;
 @property NSUInteger statusGeneration;
 @property UIStackView *statusRow;
+@property UIStackView *desktopVisibilityBar;
+@property UILabel *desktopVisibilityLabel;
+@property UIButton *showFullDesktopButton;
+@property CompanionVNCDesktopOverview *desktopOverview;
 @property UIVisualEffectView *statusBackdrop;
 @property UIActivityIndicatorView *statusSpinner;
 @property NSDictionary *latestCounters;
@@ -256,6 +283,12 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (BOOL)composedTextAvailable;
 - (BOOL)sessionKeyInputAvailable;
 - (BOOL)remotePointerInputAvailable;
+- (BOOL)resolveDesktopSizePreset:(NSInteger)preset size:(CompanionVNCDesktopSize *)size;
+- (NSInteger)desktopSizeFallbackForPreset:(NSInteger)preset;
+- (void)recordVerifiedDesktopSize:(NSInteger)preset;
+- (BOOL)retryWithWorkingSizeAfterPreset:(NSInteger)preset;
+- (void)updateDesktopViewportIndicator;
+- (void)discardRequestedDesktopSize:(NSInteger)preset;
 - (void)retireSessionMenu;
 - (BOOL)acceptDisplayModeConfirmation:(CompanionVNCDisplayConfirmation *)confirmation;
 @end
@@ -347,6 +380,37 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         [self.statusRow.trailingAnchor constraintEqualToAnchor:self.statusBackdrop.contentView.trailingAnchor],
         [self.statusRow.topAnchor constraintEqualToAnchor:self.statusBackdrop.contentView.topAnchor],
         [self.statusRow.bottomAnchor constraintEqualToAnchor:self.statusBackdrop.contentView.bottomAnchor]]];
+    self.desktopVisibilityLabel = [UILabel new];
+    self.desktopVisibilityLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    self.desktopVisibilityLabel.adjustsFontForContentSizeCategory = YES;
+    self.desktopVisibilityLabel.adjustsFontSizeToFitWidth = YES;
+    self.desktopVisibilityLabel.minimumScaleFactor = 0.75;
+    self.desktopVisibilityLabel.text = @"Full desktop visible";
+    self.desktopVisibilityLabel.accessibilityIdentifier = @"desktop-viewport-visibility";
+    self.desktopOverview = [CompanionVNCDesktopOverview new];
+    self.desktopOverview.backgroundColor = UIColor.clearColor;
+    self.desktopOverview.isAccessibilityElement = NO;
+    self.desktopOverview.hidden = YES;
+    self.showFullDesktopButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIButtonConfiguration *fit = UIButtonConfiguration.borderlessButtonConfiguration;
+    fit.title = @"Show full desktop";
+    fit.contentInsets = NSDirectionalEdgeInsetsMake(0, 6, 0, 6);
+    self.showFullDesktopButton.configuration = fit;
+    self.showFullDesktopButton.accessibilityIdentifier = @"desktop-show-full";
+    [self.showFullDesktopButton addTarget:self action:@selector(fitDesktop) forControlEvents:UIControlEventTouchUpInside];
+    self.showFullDesktopButton.hidden = YES;
+    self.desktopVisibilityBar = [[UIStackView alloc] initWithArrangedSubviews:
+        @[self.desktopVisibilityLabel, self.desktopOverview, self.showFullDesktopButton]];
+    self.desktopVisibilityBar.alignment = UIStackViewAlignmentFill;
+    self.desktopVisibilityBar.spacing = 6;
+    self.desktopVisibilityBar.layoutMarginsRelativeArrangement = YES;
+    self.desktopVisibilityBar.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(0, 12, 0, 4);
+    self.desktopVisibilityBar.backgroundColor = UIColor.secondarySystemBackgroundColor;
+    self.desktopVisibilityBar.layer.cornerRadius = 12;
+    self.desktopVisibilityBar.hidden = YES;
+    NSLayoutConstraint *overviewWidth = [self.desktopOverview.widthAnchor constraintEqualToConstant:36];
+    overviewWidth.priority = UILayoutPriorityDefaultHigh;
+    overviewWidth.active = YES;
     self.connect = [self button:@"Connect" action:@selector(connectionAction)];
     self.pan = [self button:@"Pointer" action:@selector(chooseInputMode)];
     self.controls = [CompanionVNCControls new]; self.controls.translatesAutoresizingMaskIntoConstraints = NO;
@@ -550,7 +614,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.loginMaxWidth = [self.login.widthAnchor constraintLessThanOrEqualToConstant:440];
     self.loginContentTop = [self.login.topAnchor constraintEqualToAnchor:self.loginScroll.contentLayoutGuide.topAnchor constant:12];
     self.toolbarBottom = [toolbar.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-4];
-    [self.view addSubview:self.statusBackdrop]; [self.view addSubview:self.controls];
+    [self.view addSubview:self.desktopVisibilityBar]; [self.view addSubview:self.statusBackdrop]; [self.view addSubview:self.controls];
     self.canvasToolbarBottom = [self.canvas.bottomAnchor constraintEqualToAnchor:toolbar.topAnchor constant:-8];
     self.canvasFullscreenBottom = [self.canvas.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor];
     self.tabletopCanvasBottom = [self.canvas.bottomAnchor constraintEqualToAnchor:self.view.topAnchor];
@@ -639,9 +703,31 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     }
     [self applyPresentation];
     [self setTrackpadModeEnabled:self.preferredTrackpad || self.inputOnly]; [self updateConnectionChrome];
-    if (self.password.text.length && !self.preventsAutomaticConnection) dispatch_async(dispatch_get_main_queue(), ^{ [weak start]; });
+    if (self.password.text.length && !self.preventsAutomaticConnection) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [weak startAutomatically]; });
+    }
+}
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    if (self.waitingForAutomaticConnectionScene) [self startAutomatically];
+}
+- (NSInteger)desktopPresetForNewConnection {
+    return self.restoredDesktopSizePreset > 0 && self.requestedVirtualDesktopSizePreset > 0
+        ? self.requestedVirtualDesktopSizePreset : self.restoredDesktopSizePreset;
+}
+- (void)startAutomatically {
+    if (self.exited || self.starting || self.session.running || self.preventsAutomaticConnection) return;
+    // A preloaded viewer has not yet joined a window scene. Its chosen screen
+    // is known when it appears, including when presented on an external display.
+    if (!self.inputOnly && CompanionVNCDesktopUsesDeviceSize((int)[self desktopPresetForNewConnection])
+        && !self.view.window.windowScene.screen) {
+        self.waitingForAutomaticConnectionScene = YES;
+        return;
+    }
+    [self start];
 }
 - (NSString *)connectionProgressMessage {
+    if (self.displayHandoff.active && self.displayHandoff.fallbackFromPreset) return @"Connecting with a supported desktop size…";
     if (self.displayHandoff.active && self.displayHandoff.fullRestart) return @"Switching display mode…";
     return self.inputOnly ? @"Connecting to Trackpad & Keyboard…" : @"Connecting to Screen Sharing…";
 }
@@ -675,6 +761,15 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self invalidateTextReview:NO]; self.textReviewViewportPending=NO;
     self.session = [CompanionVNCSession new];
     self.session.inputOnly = self.inputOnly;
+    UIScreen *screen = self.view.window.windowScene.screen;
+    self.session.deviceDesktopPixelSize = screen ? screen.nativeBounds.size : CGSizeZero;
+    CompanionVNCDesktopSize requestedSize;
+    if (self.displayHandoff.active && CompanionVNCDesktopUsesDeviceSize((int)self.displayHandoff.targetPreset)
+        && ![self resolveDesktopSizePreset:self.displayHandoff.targetPreset size:&requestedSize]) {
+        [self discardRequestedDesktopSize:self.displayHandoff.targetPreset];
+        self.displayHandoff.fallbackFromPreset = self.displayHandoff.targetPreset;
+        self.displayHandoff.targetPreset = [self desktopSizeFallbackForPreset:self.displayHandoff.targetPreset];
+    }
     if (self.inputOnly) [self discardInputOnlyPresentation];
     self.session.displayHandoffInputBlocked = self.displayHandoff.active;
     self.session.prioritizeVirtualDisplayHandoff = self.displayHandoff.active && self.displayHandoff.targetPreset > 0;
@@ -715,6 +810,12 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         if (strong.displayHandoff.active && strong.foreground && !strong.inputInactive) [strong updateDisplayModeRestoration];
         if (strong.session != owner || !owner.stateHandler) return;
         if (strong.displayHandoff.retryScheduled || strong.displayHandoff.failedPreset) { [strong reportDiagnostics:stats]; return; }
+        if (!strong.displayHandoff.active && strong.pendingDesktopSizePreset) {
+            NSDictionary *current = owner.diagnosticCounters;
+            NSInteger outcome = [current[@"probeOutcome"] integerValue];
+            if ((outcome == 3 || outcome == 4 || [current[@"failureStage"] integerValue] == 102)
+                && [strong retryWithWorkingSizeAfterPreset:strong.pendingDesktopSizePreset]) return;
+        }
         if (strong.displayHandoff.active) {
             if (!strong.session.running) {
                 NSInteger failure = [stats[@"failureStage"] integerValue];
@@ -725,7 +826,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
                 }
                 [strong finishDisplayModeAttemptWithFailure:failure]; return;
             } else {
-                strong.status.text = @"Switching display mode…"; strong.status.hidden = NO;
+                strong.status.text = [strong connectionProgressMessage]; strong.status.hidden = NO;
                 [strong updateConnectionChrome];
             }
             [strong reportDiagnostics:stats]; return;
@@ -826,7 +927,10 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self.credentialState endedWithActive:self.foreground allowed:self.credentialState.accessAllowed];
     [self renderCredentialForm];
 }
-- (void)start { [self startResuming:NO]; }
+- (void)start {
+    self.waitingForAutomaticConnectionScene = NO;
+    [self startResuming:NO];
+}
 - (void)startResuming:(BOOL)resuming {
     NSDictionary *login;
     if (resuming) login = [self.credentialState loginForResume];
@@ -839,7 +943,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     }
     if (!resuming) {
         self.displayHandoff = [CompanionVNCDisplayHandoff new];
-        self.displayHandoff.targetPreset = self.displayHandoff.previousPreset = self.restoredDesktopSizePreset;
+        self.displayHandoff.previousPreset = self.restoredDesktopSizePreset;
+        self.displayHandoff.targetPreset = [self desktopPresetForNewConnection];
         if (!self.inputOnly) self.displayHandoff.phase = CompanionVNCDisplayHandoffPhaseConnecting;
     }
     [self invalidateTextReview:NO]; self.textReviewViewportPending=NO; self.deferredTextReviewFailure=nil;
@@ -849,7 +954,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (self.inputOnly) { self.restoreViewportPending = self.awaitingReplacementLayout = NO; self.pendingRestorationFrame = nil; }
     self.starting = YES; self.exited = NO;
     [self.connectionProgress beginWaitingForDisplays:self.mirrorRetirementDelay > 0];
-    if (self.lastFramebuffer) [self scheduleResumeIndicator:self.displayHandoff.active && self.displayHandoff.fullRestart ? @"Switching display mode…" : @"Reconnecting…"];
+    if (self.lastFramebuffer) [self scheduleResumeIndicator:self.displayHandoff.active && self.displayHandoff.fullRestart
+        ? [self connectionProgressMessage] : @"Reconnecting…"];
     if (self.sessionPhaseHandler) self.sessionPhaseHandler(@"reconnecting");
     [self.view endEditing:YES]; [self.loginScroll endEditing:YES]; self.status.text = [self connectionProgressMessage];
     self.connect.enabled = NO; self.progressLabel.text = @"Contacting Mac…"; self.status.hidden = YES; [self updateConnectionChrome];
@@ -1002,8 +1108,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (void)showConnectionProgress:(NSString *)message {
     if (!self.starting || self.exited) return;
     [self.connectionProgress recordTransportMessage:message];
-    if (self.displayHandoff.active && self.displayHandoff.fullRestart) message = @"Switching display mode…";
-    self.progressLabel.text = self.displayHandoff.active && self.displayHandoff.fullRestart ? @"Switching display mode…" : @"Connecting…";
+    if (self.displayHandoff.active && self.displayHandoff.fullRestart) message = [self connectionProgressMessage];
+    self.progressLabel.text = self.displayHandoff.active && self.displayHandoff.fullRestart ? message : @"Connecting…";
     if (self.displayHandoff.active) { self.statusGeneration++; self.status.text = message; self.status.hidden = NO; }
     [self updateConnectionChrome];
 }
@@ -1235,6 +1341,14 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.statusBackdrop.hidden = self.status.hidden;
     self.statusSpinner.hidden = !busy || self.status.hidden;
     if (!self.statusSpinner.hidden) [self.statusSpinner startAnimating]; else [self.statusSpinner stopAnimating];
+    BOOL showDesktopVisibility = !busy && self.status.hidden && self.connectionForegroundAvailable
+        && !self.inputOnly && self.login.hidden && !self.recoveryPanel && !self.textReview
+        && self.session.desktopFrameReady && [self.session.diagnosticCounters[@"layoutVirtual"] boolValue];
+    if (self.desktopVisibilityBar.hidden == showDesktopVisibility) {
+        self.desktopVisibilityBar.hidden = !showDesktopVisibility;
+        [self.view setNeedsLayout];
+    }
+    [self updateDesktopViewportIndicator];
 }
 - (void)renderFramebuffer:(BOOL)reset {
     if (!self.lastFramebuffer || self.restoreViewportPending) return;
@@ -1280,6 +1394,18 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     // use only the unobscured region. Panning remains owned by UIScrollView.
     return UIEdgeInsetsInsetRect(self.canvas.bounds, self.canvas.contentInset);
 }
+- (void)updateDesktopViewportIndicator {
+    if (self.desktopVisibilityBar.hidden || !self.image.image) return;
+    CGRect visible = CompanionVNCVisibleDesktop(self.image.frame, [self canvasViewportBounds], 0.5);
+    BOOL full = CGRectEqualToRect(visible, CGRectMake(0, 0, 1, 1));
+    NSString *label = full ? @"Full desktop visible" : @"Cropped view";
+    if (![self.desktopVisibilityLabel.text isEqualToString:label]) self.desktopVisibilityLabel.text = label;
+    self.showFullDesktopButton.hidden = full;
+    self.desktopOverview.hidden = full;
+    self.desktopOverview.desktopSize = self.activeCrop.size;
+    self.desktopOverview.visiblePortion = visible;
+    if (!full) [self.desktopOverview setNeedsDisplay];
+}
 - (CGPoint)clampedCanvasOffset:(CGPoint)offset {
     UIEdgeInsets inset = self.canvas.contentInset;
     CGFloat minX = -inset.left, minY = -inset.top;
@@ -1293,10 +1419,12 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     CGFloat y = MAX(0, (visible.height - self.image.frame.size.height) / 2);
     self.image.center = CGPointMake(self.image.frame.size.width / 2 + x, self.image.frame.size.height / 2 + y);
     [self updateCursor]; [self rememberLayoutViewport];
+    [self updateDesktopViewportIndicator];
 }
 - (void)scrollViewDidScroll:(UIScrollView *)scrollView {
     if (scrollView != self.canvas) return;
     [self updateCursor]; [self rememberLayoutViewport];
+    [self updateDesktopViewportIndicator];
 }
 - (void)scrollViewWillBeginDragging:(UIScrollView *)scrollView { if (scrollView == self.canvas) self.cursorFollowingSuspended = YES; }
 - (void)scrollViewWillBeginZooming:(UIScrollView *)scrollView withView:(UIView *)view { if (scrollView == self.canvas) self.cursorFollowingSuspended = YES; }
@@ -1337,11 +1465,13 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (void)viewWillLayoutSubviews {
     [super viewWillLayoutSubviews];
     CGRect safe = UIEdgeInsetsInsetRect(self.view.bounds, self.view.safeAreaInsets), content = CGRectNull, input = CGRectNull;
-    self.canvasTop.constant = self.immersiveChrome ? 0 : CGRectGetMinY(safe) + 8;
+    CGFloat visibilitySpace = self.desktopVisibilityBar.hidden ? 0 : 48;
+    self.canvasTop.constant = self.immersiveChrome ? 0 : CGRectGetMinY(safe) + 8 + visibilitySpace;
     CGFloat leading = 0;
     if (self.immersiveChrome) {
         UIWindow *window = self.view.window;
         leading = window ? MAX(0, window.safeAreaInsets.top - [self.view convertPoint:CGPointZero toView:window].y) + 8 : CGRectGetMinY(safe) + 8;
+        leading += visibilitySpace;
     }
     if (self.canvas.contentInset.top != leading) {
         BOOL wasAdapting = self.adaptingViewport;
@@ -1436,6 +1566,11 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         self.tabletopLabel.frame = CGRectMake(20, 12, MAX(0, self.tabletopPad.bounds.size.width - 40), MAX(0, self.tabletopPad.bounds.size.height - 24));
     }
     [self updateTrackpadFeedback];
+    if (!self.desktopVisibilityBar.hidden) {
+        CGFloat top = CGRectGetMinY(self.canvas.frame) + self.canvas.contentInset.top - 48;
+        self.desktopVisibilityBar.frame = CGRectMake(CGRectGetMinX(self.canvas.frame) + 4, top,
+                                                    MAX(0, CGRectGetWidth(self.canvas.frame) - 8), 44);
+    }
     if (CGRectIsNull(self.activeCrop) || CGRectIsEmpty(self.activeCrop)) return;
     CGSize size = self.canvas.bounds.size;
     if (size.width <= 0 || size.height <= 0) return;
@@ -1477,6 +1612,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
             self.layoutZoomRatio = ratio; self.layoutCenter = center; self.layoutCrop = self.activeCrop;
         } else if (!savedViewportValid || self.smartZoomed) [self rememberLayoutViewport];
     }
+    [self updateDesktopViewportIndicator];
     [self updateCursor];
 }
 - (void)prepareTabletopPad {
@@ -2307,7 +2443,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if ([kind isEqual:@"mirrorDisplay"]) { [self confirmDisplayModePreset:0]; return; }
     if ([kind isEqual:@"virtualDisplay"]) {
         NSInteger preset = self.restoredDesktopSizePreset > 0 ? self.restoredDesktopSizePreset : self.preferredVirtualDesktopSizePreset;
-        [self confirmDisplayModePreset:(preset >= 1 && preset <= 3) ? preset : 2]; return;
+        [self confirmDisplayModePreset:CompanionVNCDesktopPresetValid((int)preset) ? preset : CompanionVNCDesktopBalanced]; return;
     }
     if ([kind isEqual:@"desktopSize"]) {
         NSInteger preset = [action[@"preset"] integerValue];
@@ -2700,7 +2836,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
                              message:@"File transfers using this connection will stop." action:@"Continue"];
 }
 - (UIAlertController *)displayModeConfirmationForPreset:(NSInteger)preset {
-    if (preset < 0 || preset > 3 || ![self displayChangeAllowed]
+    if (preset < 0 || preset > CompanionVNCDesktopPortrait || ![self displayChangeAllowed]
         || ([self.session.diagnosticCounters[@"layoutVirtual"] boolValue] == (preset > 0))) return nil;
     BOOL filesActive = self.filesTransferActiveHandler && self.filesTransferActiveHandler();
     NSString *message = preset > 0 ? @"Your connection will restart. Your Mac’s screen may go dark."
@@ -2738,9 +2874,40 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self.session stop];
     if (self.disconnectHandler) self.disconnectHandler();
 }
+- (NSInteger)desktopSizeFallbackForPreset:(NSInteger)preset {
+    NSInteger fallback = CompanionVNCDesktopFallback((int)preset, (int)self.verifiedVirtualDesktopSizePreset);
+    CompanionVNCDesktopSize size;
+    if (fallback && ![self resolveDesktopSizePreset:fallback size:&size]) return CompanionVNCDesktopBalanced;
+    return fallback;
+}
+- (BOOL)retryWithWorkingSizeAfterPreset:(NSInteger)preset {
+    if ((self.displayHandoff.active && self.displayHandoff.fallbackFromPreset) || !self.connectionForegroundAvailable
+        || ![self.credentialState loginForResume] || self.inputOnly || self.textReview
+        || (self.filesTransferActiveHandler && self.filesTransferActiveHandler())) return NO;
+    NSInteger fallback = [self desktopSizeFallbackForPreset:preset];
+    if (!fallback) return NO;
+    [self discardRequestedDesktopSize:preset];
+    CompanionVNCDisplayHandoff *handoff = self.displayHandoff;
+    if (!handoff.active) {
+        handoff = [CompanionVNCDisplayHandoff new];
+        handoff.previousPreset = self.restoredDesktopSizePreset;
+        self.displayHandoff = handoff;
+    }
+    handoff.fallbackFromPreset = preset;
+    handoff.targetPreset = fallback;
+    handoff.recoveryAttempts = 0;
+    [handoff retireVerification];
+    handoff.phase = CompanionVNCDisplayHandoffPhaseConnecting;
+    handoff.fullRestart = YES;
+    [self retireDisplayModeOwner];
+    [self advanceRecoveryTo:CompanionVNCRecoveryPhaseReplacing];
+    [self startResuming:YES];
+    return YES;
+}
 - (void)finishDisplayModeAttemptWithFailure:(NSInteger)stage {
     CompanionVNCDisplayHandoff *handoff = self.displayHandoff;
-    BOOL retryImage = stage == 120 && handoff.recoveryAttempts == 0;
+    if ((stage == 117 || stage == 120) && [self retryWithWorkingSizeAfterPreset:handoff.targetPreset]) return;
+    BOOL retryImage = stage == 120 && handoff.recoveryAttempts == 0 && !handoff.fallbackFromPreset;
     BOOL replace = handoff.resizeRequested && handoff.targetPreset > 0 && (stage == 121 || retryImage)
         && self.connectionForegroundAvailable && [self.credentialState loginForResume] != nil;
     [self retireDisplayModeOwner];
@@ -2757,7 +2924,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self startResuming:YES];
 }
 - (BOOL)restartDisplayModePreset:(NSInteger)preset {
-    if (preset < 0 || preset > 3 || !self.connectionForegroundAvailable || self.inputOnly || self.textReview) return NO;
+    if (preset < 0 || preset > CompanionVNCDesktopPortrait || !self.connectionForegroundAvailable || self.inputOnly || self.textReview) return NO;
     if (!self.displayHandoff.failedPreset && ![self displayChangeAllowed]) return NO;
     if (!self.displayHandoff.failedPreset && [self.session.diagnosticCounters[@"layoutVirtual"] boolValue] == (preset > 0)) return YES;
     BOOL wasVirtual = [self.session.diagnosticCounters[@"layoutVirtual"] boolValue]
@@ -2767,7 +2934,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         if (!self.credentialState.username.length || !self.credentialState.password.length) { [self showInvalidLogin]; return NO; }
         [self.credentialState beginLogin];
     }
+    NSInteger fallbackFrom = self.displayHandoff.failedPreset ? self.displayHandoff.fallbackFromPreset : 0;
     self.displayHandoff = [CompanionVNCDisplayHandoff new];
+    self.displayHandoff.fallbackFromPreset = fallbackFrom;
     self.displayHandoff.previousPreset = self.restoredDesktopSizePreset;
     self.displayHandoff.targetPreset = preset;
     self.displayHandoff.fullRestart = YES;
@@ -2783,13 +2952,35 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self startResuming:YES]; return self.starting;
 }
 - (BOOL)applyMirrorDisplay { return [self restartDisplayModePreset:0]; }
+- (void)showDesktopSizeFallbackNotice {
+    NSDictionary *stats = self.session.diagnosticCounters;
+    NSInteger width = [stats[@"framebufferWidth"] integerValue], height = [stats[@"framebufferHeight"] integerValue];
+    if (width <= 0 || height <= 0) return;
+    NSString *notice = [NSString stringWithFormat:@"Requested size unavailable. Showing %ld × %ld pixels.", (long)width, (long)height];
+    self.displayNoticeUntil = NSProcessInfo.processInfo.systemUptime + 5;
+    self.status.text = notice;
+    self.status.hidden = NO;
+    [self updateStatusPresentation];
+    UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, notice);
+    __weak CompanionVNCViewer *weak = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        CompanionVNCViewer *strong = weak;
+        if (strong && [strong.status.text isEqualToString:notice]) [strong updateConnectionChrome];
+    });
+}
 - (void)completeDisplayModeVerified:(BOOL)verified {
     if (!self.displayHandoff.active) return;
     NSInteger target = self.displayHandoff.targetPreset;
     [self.displayHandoff finishWithOutcome:verified ? 2 : 1];
     self.desktopSizeRestored = YES;
     self.session.displayHandoffInputBlocked = NO; self.statusGeneration++;
-    if (verified) [self retainDesktopSizePreset:target];
+    if (verified && !self.displayHandoff.fallbackFromPreset) [self retainDesktopSizePreset:target];
+    else if (CompanionVNCDesktopUsesDeviceSize((int)target) || self.displayHandoff.fallbackFromPreset) {
+        [self discardRequestedDesktopSize:target];
+        self.restoredDesktopSizePreset = self.displayHandoff.previousPreset;
+        if (verified) [self recordVerifiedDesktopSize:target];
+        [self showDesktopSizeFallbackNotice];
+    }
     if (target == 0) [self restoreSavedDisplay];
 }
 - (void)expireDisplayModeVerification:(CompanionVNCSession *)owner generation:(NSUInteger)generation {
@@ -2810,7 +3001,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (owner.waitingForReplacementVirtualImage
         || (handoff.resizeRequested && [owner.diagnosticCounters[@"probeRequestWritten"] boolValue])) return;
     NSInteger failure = self.displayHandoff.targetPreset > 0 ? 117 : 118;
-    [self retireDisplayModeOwner]; [self showConnectionFailureStage:failure]; [self reportDiagnostics:self.latestCounters];
+    [self finishDisplayModeAttemptWithFailure:failure];
 }
 - (void)scheduleVirtualDisplayHandoffDeadline:(CompanionVNCSession *)owner generation:(NSUInteger)generation {
     __weak CompanionVNCViewer *weak = self; __weak CompanionVNCSession *weakOwner = owner;
@@ -2908,25 +3099,50 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         [strong startResuming:YES];
     });
 }
+- (BOOL)resolveDesktopSizePreset:(NSInteger)preset size:(CompanionVNCDesktopSize *)size {
+    if (preset < CompanionVNCDesktopLargerText || preset > CompanionVNCDesktopPortrait
+        || (preset == CompanionVNCDesktopPortrait && UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone)) return NO;
+    CGSize pixels = self.session.deviceDesktopPixelSize;
+    return CompanionVNCDesktopSizeForDevice((int)preset, pixels.width, pixels.height, size);
+}
 - (BOOL)desktopSizeMatchesPreset:(NSInteger)preset {
     CompanionVNCDesktopSize size;
-    if (preset < 1 || preset > 3 || !CompanionVNCDesktopSizeForPreset((int)preset, &size)) return NO;
+    if (![self resolveDesktopSizePreset:preset size:&size]) return NO;
     NSDictionary *stats = self.session.diagnosticCounters;
     int layoutWidth = [stats[@"layoutWidth"] intValue], layoutHeight = [stats[@"layoutHeight"] intValue];
     return [stats[@"layoutVirtual"] boolValue] && [stats[@"layoutCount"] integerValue] == 1
-        && CompanionVNCVirtualSizeMatches(layoutWidth, layoutHeight, size.width * 2, size.height * 2)
+        && CompanionVNCDesktopSizeMatches(layoutWidth, layoutHeight, size.width * 2, size.height * 2,
+                                          CompanionVNCDesktopUsesDeviceSize((int)preset))
         && [stats[@"framebufferWidth"] intValue] == layoutWidth && [stats[@"framebufferHeight"] intValue] == layoutHeight
         && self.session.desktopFrameReady;
+}
+- (void)recordVerifiedDesktopSize:(NSInteger)preset {
+    if (preset <= 0) return;
+    self.verifiedVirtualDesktopSizePreset = preset;
+    if (self.desktopSizeVerifiedHandler) self.desktopSizeVerifiedHandler(preset);
+}
+- (void)discardRequestedDesktopSize:(NSInteger)preset {
+    if (preset != self.requestedVirtualDesktopSizePreset || preset <= 0) return;
+    self.requestedVirtualDesktopSizePreset = 0;
+    if (self.preferredVirtualDesktopSizePreset == preset) {
+        NSInteger working = self.verifiedVirtualDesktopSizePreset ?: self.restoredDesktopSizePreset;
+        self.preferredVirtualDesktopSizePreset = working > 0 ? working : CompanionVNCDesktopBalanced;
+    }
+    if (self.desktopSizeRejectedHandler) self.desktopSizeRejectedHandler(preset);
 }
 - (void)retainDesktopSizePreset:(NSInteger)preset {
     self.desktopSizeRestored = YES;
     self.restoredDesktopSizePreset = preset;
-    if (preset > 0) self.preferredVirtualDesktopSizePreset = preset;
+    if (preset > 0) {
+        self.preferredVirtualDesktopSizePreset = preset;
+        if (self.requestedVirtualDesktopSizePreset == preset) self.requestedVirtualDesktopSizePreset = 0;
+        [self recordVerifiedDesktopSize:preset];
+    }
     if (self.desktopSizeSelectionHandler) self.desktopSizeSelectionHandler(preset);
 }
 - (BOOL)applyDesktopSizePreset:(NSInteger)preset {
     CompanionVNCDesktopSize size;
-    if (preset < 1 || preset > 3 || !CompanionVNCDesktopSizeForPreset((int)preset, &size) || ![self displayChangeAllowed]) return NO;
+    if (![self resolveDesktopSizePreset:preset size:&size] || ![self displayChangeAllowed]) return NO;
     if ([self desktopSizeMatchesPreset:preset]) { [self retainDesktopSizePreset:preset]; return YES; }
     [self releasePointer]; [self cancelTrackpadTouches]; [self resetModifiers];
     if (![self.session requestDesktopSizePreset:preset]) return NO;
@@ -2997,15 +3213,19 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (self.inputOnly || ![self.session.diagnosticCounters[@"layoutVirtual"] boolValue]
         || ![self.session.desktopDisplayLayout[@"views"] count]) return;
     NSMutableArray *items = [NSMutableArray new];
-    NSArray *titles = @[@"Larger Text", @"Balanced", @"More Space"];
-    for (NSInteger preset = 1; preset <= 3; preset++) {
-        CompanionVNCDesktopSize size; CompanionVNCDesktopSizeForPreset((int)preset, &size);
+    NSArray *titles = @[@"Larger Text", @"Balanced", @"More Space", @"Match This Device", @"Portrait"];
+    for (NSInteger preset = CompanionVNCDesktopLargerText; preset <= CompanionVNCDesktopPortrait; preset++) {
+        CompanionVNCDesktopSize size;
+        if (![self resolveDesktopSizePreset:preset size:&size]) continue;
+        BOOL deviceSize = CompanionVNCDesktopUsesDeviceSize((int)preset);
+        NSString *detail = deviceSize ? @" px" : preset == CompanionVNCDesktopBalanced ? @" · Recommended" : @"";
         [items addObject:@{@"kind": @"desktopSize", @"preset": @(preset), @"title": titles[preset-1],
-            @"subtitle": [NSString stringWithFormat:@"%u × %u%@", size.width, size.height, preset == 2 ? @" · Recommended" : @""],
+            @"subtitle": [NSString stringWithFormat:@"%u × %u%@", deviceSize ? size.width * 2u : size.width,
+                          deviceSize ? size.height * 2u : size.height, detail],
             @"symbol": @"display", @"selected": @([self desktopSizeMatchesPreset:preset]),
             @"disabled": @(!self.session.desktopSizeAvailable || self.inputOnly || self.restoreViewportPending || self.inputInactive)}];
     }
-    [self presentMenu:@"Desktop Size" sections:@[@{@"title": @"Desktop Size · Landscape", @"items": items}]];
+    [self presentMenu:@"Desktop Size" sections:@[@{@"title": @"Desktop Size", @"items": items}]];
 }
 // Build one immutable menu snapshot when it opens. Live frames and readiness
 // changes must not replace a row while the user is reaching for it.
@@ -3024,7 +3244,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         NSMutableArray *modeItems = [NSMutableArray new];
         if (sizingSupported) {
             [modeItems addObjectsFromArray:@[
-                @{@"kind": @"virtualDisplay", @"title": @"Virtual Display", @"subtitle": @"Landscape desktop · Mac screen may go dark", @"symbol": @"display", @"selected": @(virtualDisplay), @"disabled": @(unavailable)},
+                @{@"kind": @"virtualDisplay", @"title": @"Virtual Display", @"subtitle": @"Remote desktop · Mac screen may go dark", @"symbol": @"display", @"selected": @(virtualDisplay), @"disabled": @(unavailable)},
                 @{@"kind": @"mirrorDisplay", @"title": @"Mirror Mac Screen", @"subtitle": @"Original resolution · Mac screen stays visible", @"symbol": @"display.2", @"selected": @(!virtualDisplay && self.session.desktopFrameReady), @"disabled": @(unavailable)}]];
             if (virtualDisplay) [modeItems addObject:@{@"kind": @"desktopSizeMenu", @"title": @"Desktop Size", @"symbol": @"arrow.up.left.and.arrow.down.right", @"submenu": @YES, @"push": @YES, @"disabled": @(unavailable)}];
         }

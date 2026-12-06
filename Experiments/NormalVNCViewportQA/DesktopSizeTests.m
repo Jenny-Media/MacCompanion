@@ -83,9 +83,12 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
 - (void)connectionAction;
 - (void)loginEdited;
 - (void)startResuming:(BOOL)resuming;
+- (void)startAutomatically;
 - (void)restoreSavedDisplay;
 - (void)completeResumeReadiness;
 - (void)completeDisplayModeVerified:(BOOL)verified;
+- (void)finishDisplayModeAttemptWithFailure:(NSInteger)stage;
+- (BOOL)desktopSizeMatchesPreset:(NSInteger)preset;
 @end
 @implementation CompanionVNCViewer (DesktopSizeTesting)
 - (BOOL)acceptCurrentDisplayModeConfirmation {
@@ -123,14 +126,93 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
 @property NSString *menuTitle;
 @property NSArray *menuSections;
 @property BOOL requestedResume;
+@property NSUInteger startCount;
 @end
 @implementation DesktopSizeViewer
 - (void)presentMenu:(NSString *)title sections:(NSArray *)sections { self.menuTitle=title; self.menuSections=sections; }
-- (void)startResuming:(BOOL)resuming { self.requestedResume=resuming; [self setValue:@YES forKey:@"starting"]; }
+- (void)startResuming:(BOOL)resuming { self.startCount++; self.requestedResume=resuming; [self setValue:@YES forKey:@"starting"]; }
 @end
 @interface DesktopSizeTests : XCTestCase
+- (DesktopSizeViewer *)viewerWithSession:(DesktopSizeSession *)session;
 @end
 @implementation DesktopSizeTests
+- (void)testAutomaticDeviceSizeWaitsForThePresentationScreen {
+    DesktopSizeViewer *viewer = [DesktopSizeViewer new]; [viewer loadViewIfNeeded];
+    viewer.restoredDesktopSizePreset = 2;
+    viewer.requestedVirtualDesktopSizePreset = 4;
+    XCTAssertNil(viewer.view.window);
+    [viewer startAutomatically];
+    XCTAssertTrue([[viewer valueForKey:@"waitingForAutomaticConnectionScene"] boolValue]);
+    XCTAssertEqual(viewer.startCount, 0);
+
+    UIWindowScene *scene = (id)UIApplication.sharedApplication.connectedScenes.anyObject;
+    if (!scene) { XCTFail(@"The hosted test must have a window scene"); return; }
+    UIWindow *window = [[UIWindow alloc] initWithWindowScene:scene];
+    window.rootViewController = viewer;
+    window.hidden = NO;
+    [viewer viewDidAppear:NO];
+    XCTAssertEqual(viewer.startCount, 1);
+    XCTAssertFalse([[viewer valueForKey:@"waitingForAutomaticConnectionScene"] boolValue]);
+    window.hidden = YES; window.rootViewController = nil;
+    [viewer stopViewer];
+}
+
+- (void)testPortraitRequiresPortraitGeometryAndFreshPixels {
+    if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone) return;
+    DesktopSizeSession *session = [DesktopSizeSession new];
+    session.deviceDesktopPixelSize = CGSizeMake(1320, 2868);
+    DesktopSizeViewer *viewer = [self viewerWithSession:session];
+    session.snapshot = @{@"layoutVirtual": @YES, @"layoutCount": @1, @"layoutWidth": @2864, @"layoutHeight": @1320,
+                         @"framebufferWidth": @2864, @"framebufferHeight": @1320};
+    XCTAssertTrue([viewer desktopSizeMatchesPreset:4]);
+    XCTAssertFalse([viewer desktopSizeMatchesPreset:5]);
+    session.snapshot = @{@"layoutVirtual": @YES, @"layoutCount": @1, @"layoutWidth": @1320, @"layoutHeight": @2864,
+                         @"framebufferWidth": @1320, @"framebufferHeight": @2864};
+    session.awaitingFirstFrame = YES;
+    XCTAssertFalse([viewer desktopSizeMatchesPreset:5]);
+    session.awaitingFirstFrame = NO;
+    XCTAssertTrue([viewer desktopSizeMatchesPreset:5]);
+    XCTAssertFalse([viewer desktopSizeMatchesPreset:4]);
+    [viewer stopViewer];
+}
+
+- (void)testRejectedDeviceSizeRetriesLastVerifiedSizeAndPreservesTheSavedChoice {
+    for (NSNumber *lastSize in @[@0, @3, @4]) {
+        DesktopSizeSession *session = [DesktopSizeSession new];
+        session.deviceDesktopPixelSize = CGSizeMake(1320, 2868);
+        DesktopSizeViewer *viewer = [self viewerWithSession:session];
+        viewer.restoredDesktopSizePreset = 4;
+        viewer.verifiedVirtualDesktopSizePreset = lastSize.integerValue;
+        [viewer setValue:@(CompanionVNCDisplayHandoffPhaseWaitingForResize) forKeyPath:@"displayHandoff.phase"];
+        [viewer setValue:@4 forKeyPath:@"displayHandoff.targetPreset"];
+        [viewer setValue:@4 forKeyPath:@"displayHandoff.previousPreset"];
+        __block NSInteger saved = 0, verified = 0;
+        viewer.desktopSizeSelectionHandler = ^(NSInteger preset) { saved = preset; };
+        viewer.desktopSizeVerifiedHandler = ^(NSInteger preset) { verified = preset; };
+
+        [viewer finishDisplayModeAttemptWithFailure:117];
+        XCTAssertTrue(viewer.requestedResume);
+        NSInteger fallback = lastSize.integerValue == 3 ? 3 : 2;
+        XCTAssertEqualObjects([viewer valueForKeyPath:@"displayHandoff.targetPreset"], @(fallback));
+        XCTAssertEqual(saved, 0);
+        XCTAssertEqual(verified, 0);
+        NSInteger width = fallback == 3 ? 2880 : 2560, height = fallback == 3 ? 1800 : 1600;
+        session.snapshot = @{@"layoutVirtual": @YES, @"layoutCount": @1, @"layoutWidth": @(width), @"layoutHeight": @(height),
+                             @"framebufferWidth": @(width), @"framebufferHeight": @(height)};
+        session.awaitingFirstFrame = YES;
+        [viewer updateDisplayModeRestoration];
+        XCTAssertEqual(verified, 0);
+        session.awaitingFirstFrame = NO;
+        [viewer updateDisplayModeRestoration];
+        XCTAssertEqual(viewer.restoredDesktopSizePreset, 4);
+        XCTAssertEqual(saved, 0);
+        XCTAssertEqual(verified, fallback);
+        NSString *dimensions = [NSString stringWithFormat:@"%ld × %ld", (long)width, (long)height];
+        XCTAssertTrue([((UILabel *)[viewer valueForKey:@"status"]).text containsString:dimensions]);
+        [viewer stopViewer];
+    }
+}
+
 - (DesktopSizeViewer *)viewerWithSession:(DesktopSizeSession *)session {
     DesktopSizeViewer *viewer=[DesktopSizeViewer new]; [viewer loadViewIfNeeded];
     [viewer setValue:session forKey:@"session"]; session.available=YES; session.usable=YES;

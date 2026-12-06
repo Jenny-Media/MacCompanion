@@ -29,6 +29,17 @@ static inline CGRect CompanionVNCWindowInCrop(CGRect crop, CGRect window) {
     return CGRectOffset(visible, -crop.origin.x, -crop.origin.y);
 }
 
+// Express the visible portion in desktop coordinates normalized from zero to one.
+static inline CGRect CompanionVNCVisibleDesktop(CGRect desktop, CGRect viewport, CGFloat edgeTolerance) {
+    if (CGRectIsEmpty(desktop) || CGRectIsNull(desktop) || CGRectIsEmpty(viewport) || CGRectIsNull(viewport)) return CGRectNull;
+    if (CGRectContainsRect(CGRectInset(viewport, -edgeTolerance, -edgeTolerance), desktop)) return CGRectMake(0, 0, 1, 1);
+    CGRect visible = CGRectIntersection(desktop, viewport);
+    if (CGRectIsEmpty(visible) || CGRectIsNull(visible)) return CGRectNull;
+    return CGRectMake((CGRectGetMinX(visible) - CGRectGetMinX(desktop)) / CGRectGetWidth(desktop),
+                      (CGRectGetMinY(visible) - CGRectGetMinY(desktop)) / CGRectGetHeight(desktop),
+                      CGRectGetWidth(visible) / CGRectGetWidth(desktop), CGRectGetHeight(visible) / CGRectGetHeight(desktop));
+}
+
 static inline CGPoint CompanionVNCFollowOffset(CGSize content, CGRect viewport, CGPoint cursor) {
     if (!isfinite(content.width) || !isfinite(content.height) || content.width < 0 || content.height < 0
         || !isfinite(viewport.origin.x) || !isfinite(viewport.origin.y)

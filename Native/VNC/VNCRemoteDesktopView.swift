@@ -99,12 +99,22 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
         viewer.trackpadHapticsEnabled = VNCSessionPreferences.trackpadHaptics
         viewer.restoredDisplayID = VNCSessionPreferences.display(mac.id)
         let virtualSize = VNCSessionPreferences.virtualDesktopSize(mac.id)
-        viewer.preferredVirtualDesktopSizePreset = virtualSize
+        let requestedSize = VNCSessionPreferences.requestedDeviceDesktopSize(mac.id)
+        viewer.preferredVirtualDesktopSizePreset = requestedSize ?? virtualSize
+        viewer.requestedVirtualDesktopSizePreset = requestedSize ?? 0
         viewer.restoredDesktopSizePreset = displayMode?.preset(virtualSize: virtualSize) ?? VNCSessionPreferences.desktopSize(mac.id)
+        viewer.verifiedVirtualDesktopSizePreset = VNCSessionPreferences.verifiedVirtualDesktopSize(mac.id)
+        viewer.desktopSizeVerifiedHandler = { selected in
+            MainActor.assumeIsolated { VNCSessionPreferences.setVerifiedVirtualDesktopSize(selected, mac: mac.id) }
+        }
+        viewer.desktopSizeRejectedHandler = { rejected in
+            MainActor.assumeIsolated { VNCSessionPreferences.finishRequestedDesktopSize(rejected, mac: mac.id) }
+        }
         viewer.desktopSizeSelectionHandler = { selected in
             MainActor.assumeIsolated {
                 if displayMode == nil { VNCSessionPreferences.setDesktopSize(selected, mac: mac.id) }
                 else if selected > 0 { VNCSessionPreferences.setVirtualDesktopSize(selected, mac: mac.id) }
+                if selected > 0 { VNCSessionPreferences.finishRequestedDesktopSize(selected, mac: mac.id) }
             }
         }
         viewer.fullscreen = VNCSessionPreferences.fullscreen(mac.id)

@@ -46,10 +46,14 @@ typedef NS_ENUM(NSInteger, CompanionVNCRecoveryPhase) {
 @property(nonatomic) BOOL preferredTrackpad;
 @property(nonatomic) BOOL followCursorEnabled;
 @property(nonatomic, copy, nullable) NSNumber *restoredDisplayID;
-/// Device-local choice: zero mirrors the Mac; 1–3 select a virtual landscape size.
+/// Device-local choice: zero mirrors the Mac; positive values select a virtual size.
 @property(nonatomic) NSInteger restoredDesktopSizePreset;
 @property(nonatomic) NSInteger preferredVirtualDesktopSizePreset;
+@property(nonatomic) NSInteger verifiedVirtualDesktopSizePreset;
+@property(nonatomic) NSInteger requestedVirtualDesktopSizePreset;
 @property(nonatomic, copy, nullable) void (^desktopSizeSelectionHandler)(NSInteger preset);
+@property(nonatomic, copy, nullable) void (^desktopSizeVerifiedHandler)(NSInteger preset);
+@property(nonatomic, copy, nullable) void (^desktopSizeRejectedHandler)(NSInteger preset);
 @property(nonatomic, copy) NSArray<NSDictionary *> *quickActions;
 @property(nonatomic, copy, nullable) NSArray<NSDictionary *> * (^quickActionsProvider)(BOOL inputOnly);
 @property(nonatomic, copy, nullable) void (^settingsHandler)(void);

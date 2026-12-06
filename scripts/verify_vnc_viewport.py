@@ -58,7 +58,13 @@ for case in direct['followCursorCases']:
     call = f"CompanionVNCFollowOffset({size(case['content'])}, {rect(case['viewport'])}, {point(case['cursor'])})"
     checks.append(f"mapped = {call}; assert(fabs(mapped.x - {case['offset'][0]}) < .0001 && fabs(mapped.y - {case['offset'][1]}) < .0001);")
 source = '\n'.join(['#include <assert.h>', '#include <string.h>', '#include "CompanionVNCAppleUpdates.h"', '#include "CompanionVNCViewport.h"', '#include "CompanionVNCCursor.h"',
-    'int main(void) { CGPoint mapped;', *checks, 'return 0; }'])
+    'int main(void) { CGPoint mapped;', *checks,
+    'CGRect desktop=CGRectMake(0,0,200,100);',
+    'assert(CGRectEqualToRect(CompanionVNCVisibleDesktop(desktop,CGRectMake(-20,-100,240,300),.5),CGRectMake(0,0,1,1)));',
+    'assert(CGRectEqualToRect(CompanionVNCVisibleDesktop(desktop,CGRectMake(50,-100,100,300),.5),CGRectMake(.25,0,.5,1)));',
+    'assert(CGRectEqualToRect(CompanionVNCVisibleDesktop(desktop,CGRectMake(-50,25,300,50),.5),CGRectMake(0,.25,1,.5)));',
+    'assert(CGRectIsNull(CompanionVNCVisibleDesktop(desktop,CGRectMake(400,50,100,200),.5)));',
+    'return 0; }'])
 with tempfile.TemporaryDirectory(prefix='maccompanion-vnc-viewport-') as directory:
     path = Path(directory); (path/'test.c').write_text(source)
     subprocess.run(['xcrun', 'clang', '-std=c11', '-Wall', '-Wextra', '-Werror',

@@ -50,8 +50,11 @@ struct DirectLocalBackup: Codable {
             fullscreen = VNCSessionPreferences.fullscreen(record.id)
             trackpad = VNCSessionPreferences.trackpad(record.id)
             followCursor = VNCSessionPreferences.followCursor(record.id)
-            desktopSize = VNCSessionPreferences.desktopSize(record.id)
-            virtualDesktopSize = VNCSessionPreferences.virtualDesktopSize(record.id)
+            // A device-matched shape is local to that screen. Keep the existing portable format.
+            let preferredSize = VNCSessionPreferences.desktopSize(record.id)
+            let virtualSize = VNCSessionPreferences.virtualDesktopSize(record.id)
+            desktopSize = preferredSize <= 3 ? preferredSize : 2
+            virtualDesktopSize = virtualSize <= 3 ? virtualSize : 2
             let shortcuts = VNCSessionPreferences.displayShortcuts(record.id).matching(record)
             displayShortcuts = shortcuts == .init() ? nil : shortcuts
         }

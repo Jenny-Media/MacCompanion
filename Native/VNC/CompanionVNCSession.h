@@ -39,7 +39,8 @@ typedef UIImage CompanionVNCImage;
 @property(nonatomic) BOOL localPointerInteractionActive;
 /// A ready foreground Apple desktop with validated display metadata.
 @property(nonatomic, readonly) BOOL desktopSizeAvailable;
-/// Only the three indexed landscape presets are admitted; no device-size matching.
+/// Native screen pixels captured by the viewer before starting this owner.
+@property(nonatomic) CGSize deviceDesktopPixelSize;
 - (BOOL)requestDesktopSizePreset:(NSInteger)preset;
 /// Fresh-owner mode transition only; does not release the independent input gate.
 - (BOOL)requestDesktopSizePresetForHandoff:(NSInteger)preset;

@@ -7,7 +7,13 @@
 #include "CompanionVNCDisplayLayout.h"
 
 typedef struct { uint16_t width, height; } CompanionVNCDesktopSize;
-enum { CompanionVNCDesktopLargerText = 1, CompanionVNCDesktopBalanced = 2, CompanionVNCDesktopMoreSpace = 3 };
+enum {
+    CompanionVNCDesktopLargerText = 1,
+    CompanionVNCDesktopBalanced = 2,
+    CompanionVNCDesktopMoreSpace = 3,
+    CompanionVNCDesktopMatchDevice = 4,
+    CompanionVNCDesktopPortrait = 5,
+};
 static inline bool CompanionVNCDesktopSizeForPreset(int preset, CompanionVNCDesktopSize *out) {
     if (!out) return false;
     switch (preset) {
@@ -22,6 +28,11 @@ static inline bool CompanionVNCDesktopSizeForPreset(int preset, CompanionVNCDesk
 static inline bool CompanionVNCVirtualSizeMatches(int width, int height, int requestedWidth, int requestedHeight) {
     return width > 0 && height > 0 && ((width == requestedWidth && height == requestedHeight)
         || (width == requestedHeight && height == requestedWidth));
+}
+static inline bool CompanionVNCDesktopSizeMatches(int width, int height, int requestedWidth, int requestedHeight,
+                                                  bool requiresOrientation) {
+    return requiresOrientation ? width > 0 && height > 0 && width == requestedWidth && height == requestedHeight
+        : CompanionVNCVirtualSizeMatches(width, height, requestedWidth, requestedHeight);
 }
 enum { CompanionVNCDesktopPacketBytes = 196 };
 static inline void CompanionVNCDesktopSelectionPacket(uint32_t identifier, uint8_t packet[8]) {
@@ -42,6 +53,26 @@ static inline bool CompanionVNCDesktopSizeForViewport(double width, double heigh
     CompanionVNCDesktopSize size = {(uint16_t)(floor((width * factor + 1e-9) / 4) * 4), (uint16_t)(floor((height * factor + 1e-9) / 4) * 4)};
     if (!CompanionVNCDesktopSizeValid(size)) return false;
     *out = size; return true;
+}
+static inline bool CompanionVNCDesktopUsesDeviceSize(int preset) {
+    return preset == CompanionVNCDesktopMatchDevice || preset == CompanionVNCDesktopPortrait;
+}
+static inline bool CompanionVNCDesktopPresetValid(int preset) {
+    return preset >= CompanionVNCDesktopLargerText && preset <= CompanionVNCDesktopPortrait;
+}
+static inline bool CompanionVNCDesktopSizeForDevice(int preset, double pixelWidth, double pixelHeight,
+                                                    CompanionVNCDesktopSize *out) {
+    if (!CompanionVNCDesktopUsesDeviceSize(preset)) return CompanionVNCDesktopSizeForPreset(preset, out);
+    if (!isfinite(pixelWidth) || !isfinite(pixelHeight) || pixelWidth <= 0 || pixelHeight <= 0) return false;
+    double shorter = fmin(pixelWidth, pixelHeight) / 2;
+    double longer = fmax(pixelWidth, pixelHeight) / 2;
+    return preset == CompanionVNCDesktopPortrait ? CompanionVNCDesktopSizeForViewport(shorter, longer, out)
+        : CompanionVNCDesktopSizeForViewport(longer, shorter, out);
+}
+static inline int CompanionVNCDesktopFallback(int requested, int lastVerified) {
+    if (!CompanionVNCDesktopUsesDeviceSize(requested)) return 0;
+    return CompanionVNCDesktopPresetValid(lastVerified) && lastVerified != requested
+        ? lastVerified : CompanionVNCDesktopBalanced;
 }
 static inline void CompanionVNCDesktopPut16(uint8_t *p, uint16_t v) { p[0] = v >> 8; p[1] = v; }
 static inline void CompanionVNCDesktopPut32(uint8_t *p, uint32_t v) {
