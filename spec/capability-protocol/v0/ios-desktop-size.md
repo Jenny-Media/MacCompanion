@@ -268,6 +268,10 @@ Fixed presets allow their requested dimensions in either orientation. Match
 This Device and Portrait require the requested width and height in order. The
 accepted framebuffer must match the validated layout dimensions. Physical selection
 still requires its exact catalogue geometry in order.
+While a device-size resize is pending, a virtual layout at a different size or
+orientation does not acknowledge the request or change the framebuffer allocation.
+Keep the existing bounded one-pixel layout probes available until the requested
+layout arrives. A stale reply keeps the original twenty-second layout deadline.
 A different host-selected size is reported as different, not accepted. Physical
 monitor selection retains its six-second layout bound. Virtual display creation
 and same-mode virtual resizing allow twenty seconds for layout; do not apply the

@@ -504,6 +504,11 @@
     "present-fresh-baseline"
   ],
   "layoutProbePacketHex": "03000000000000010001",
+  "deviceSizeLayoutProbe": {
+    "initialLayoutCase": 2,
+    "matchingLayout": "rotatedVirtualPresetLayout",
+    "probeAges": [0, 0.6, 1.6]
+  },
   "baselineRefreshPolicy": {
     "stallSeconds": 1,
     "deadlineSeconds": 8,

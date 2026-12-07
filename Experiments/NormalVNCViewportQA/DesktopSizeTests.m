@@ -788,6 +788,83 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     XCTAssertTrue(session.connected); XCTAssertEqualObjects(session.diagnosticCounters[@"probeAccepted"],@1);
     [session setValue:@NO forKey:@"running"]; [session stop]; session.frameHandler=nil; rfbClientCleanup(client); close(pair[1]);
 }
+- (void)testDeviceSizeKeepsProbingAfterStaleLayoutUntilMatchOrDeadline {
+    NSDictionary *policy = self.fixture[@"deviceSizeLayoutProbe"];
+    NSDictionary *stale = self.fixture[@"layoutCases"][[policy[@"initialLayoutCase"] unsignedIntegerValue]];
+    NSDictionary *portrait = self.fixture[policy[@"matchingLayout"]];
+    int width = [portrait[@"pixelWidth"] intValue], height = [portrait[@"pixelHeight"] intValue];
+    double deadline = [self.fixture[@"displayModeHandoffPolicy"][@"virtualLayoutDeadlineSeconds"] doubleValue];
+
+    for (NSNumber *receivesMatchingLayout in @[@YES, @NO]) {
+        int pair[2];
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+        CompanionVNCSession *session = [CompanionVNCSession new];
+        rfbClient *client = rfbGetClient(8, 3, 4);
+        client->sock = pair[0];
+        client->width = [stale[@"pixelWidth"] intValue];
+        client->height = [stale[@"pixelHeight"] intValue];
+        [session configureClient:client];
+        XCTAssertTrue([session allocate:client]);
+        [self deliverLayout:stale session:session client:client peer:pair[1]];
+        for (NSString *key in @[@"running", @"established", @"inputReady", @"appleGestureServer"])
+            [session setValue:@YES forKey:key];
+        session.devicePortraitViewportPixels = CGSizeMake(width, height);
+        XCTAssertTrue([session requestDesktopSizePreset:CompanionVNCDesktopPortrait]);
+        [session setValue:@NO forKey:@"releaseInputRequested"];
+        XCTAssertTrue([session processDesktopSizeChange:client]);
+        uint8_t packet[CompanionVNCDesktopPacketBytes];
+        XCTAssertEqual(recv(pair[1], packet, sizeof(packet), MSG_DONTWAIT), sizeof(packet));
+
+        // The framebuffer switches to portrait before the matching layout reaches the client.
+        client->width = width;
+        client->height = height;
+        XCTAssertTrue([session allocate:client]);
+        for (NSNumber *age in policy[@"probeAges"]) {
+            [session setValue:@(NSProcessInfo.processInfo.systemUptime - age.doubleValue) forKey:@"desktopResizeStarted"];
+            NSNumber *started = [session valueForKey:@"desktopResizeStarted"];
+            [self deliverLayout:stale session:session client:client peer:pair[1]];
+            XCTAssertEqualObjects([session valueForKey:@"desktopResizeStarted"], started);
+            XCTAssertEqual(client->height, height);
+            XCTAssertEqualObjects(session.diagnosticCounters[@"probeLayoutSeen"], @NO);
+            XCTAssertFalse(session.desktopFrameReady);
+            XCTAssertTrue([session requestPendingDesktopLayout:client]);
+            ssize_t count = recv(pair[1], packet, sizeof(packet), MSG_DONTWAIT);
+            XCTAssertEqual(count, 10);
+            if (count == 10) {
+                NSMutableString *hex = [NSMutableString new];
+                for (NSUInteger byte = 0; byte < 10; byte++) [hex appendFormat:@"%02x", packet[byte]];
+                XCTAssertEqualObjects(hex, self.fixture[@"layoutProbePacketHex"]);
+            }
+            if (receivesMatchingLayout.boolValue) break;
+        }
+        if (receivesMatchingLayout.boolValue) {
+            [self deliverLayout:portrait session:session client:client peer:pair[1]];
+            [session setValue:@(NSProcessInfo.processInfo.systemUptime - 2) forKey:@"desktopResizeStarted"];
+            XCTAssertTrue([session requestPendingDesktopLayout:client]);
+            XCTAssertEqual(recv(pair[1], packet, sizeof(packet), MSG_DONTWAIT), -1);
+            XCTAssertEqualObjects(session.diagnosticCounters[@"probeLayoutSeen"], @YES);
+            XCTAssertFalse(session.desktopFrameReady);
+            XCTAssertFalse([session tryClickX:1 y:1 mask:1]);
+            [self presentFullImage:@"Complete portrait frame" session:session client:client];
+            XCTAssertEqualObjects(session.diagnosticCounters[@"probeAccepted"], @1);
+        } else {
+            [session setValue:@(NSProcessInfo.processInfo.systemUptime - deadline + 0.25) forKey:@"desktopResizeStarted"];
+            XCTAssertTrue([session requestPendingDesktopLayout:client]);
+            XCTAssertEqual(recv(pair[1], packet, sizeof(packet), MSG_DONTWAIT), -1);
+            XCTAssertTrue([session processDesktopSizeChange:client]);
+            XCTAssertEqualObjects(session.diagnosticCounters[@"probeAwaiting"], @YES);
+            [session setValue:@(NSProcessInfo.processInfo.systemUptime - deadline) forKey:@"desktopResizeStarted"];
+            XCTAssertTrue([session processDesktopSizeChange:client]);
+            XCTAssertEqualObjects(session.diagnosticCounters[@"probeAwaiting"], @NO);
+            XCTAssertEqualObjects(session.diagnosticCounters[@"probeVerificationFailed"], @YES);
+            XCTAssertEqualObjects(session.diagnosticCounters[@"probeAccepted"], @0);
+        }
+        XCTAssertEqualObjects(session.diagnosticCounters[@"probeRequests"], @1);
+        [session finish:@"Disconnected"];
+        rfbClientCleanup(client);
+        close(pair[1]);
+    }
+}
 - (void)testDifferentHostSizeRecoversFreshPixelsWithoutClaimingAcceptance {
     int pair[2]; XCTAssertEqual(socketpair(AF_UNIX,SOCK_STREAM,0,pair),0);
     CompanionVNCSession *session=[CompanionVNCSession new];

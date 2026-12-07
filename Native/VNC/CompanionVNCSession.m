@@ -1508,9 +1508,11 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     [_lock lock];
     double elapsed = NSProcessInfo.processInfo.systemUptime - _desktopResizeStarted;
     double nextAge = _desktopResizeLayoutProbes == 0 ? 0 : _desktopResizeLayoutProbes == 1 ? 0.5 : 1.5;
+    BOOL needsLayout = !_desktopResizeLayoutSeen || (_desktopResizeRequiresOrientation && !_desktopResizeSelection
+        && ![self matchesRequestedDesktopLayoutLocked]);
     BOOL send = _running && _established && !_paused && !_stopping && !_inputOnly
         && !_reviewInputSuspended && (!_displayHandoffInputBlocked || _desktopResizeHandoff) && !_interruptionInputSuspended
-        && _desktopResizeAwaiting && !_desktopResizeLayoutSeen && _desktopResizeLayoutProbes < 3
+        && _desktopResizeAwaiting && needsLayout && _desktopResizeLayoutProbes < 3
         && isfinite(elapsed) && elapsed >= nextAge && elapsed < (_desktopResizeSelection ? 6 : 20);
     if (send) _desktopResizeLayoutProbes++;
     [_lock unlock];
@@ -1824,12 +1826,12 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     // Explicit changes, matching replacement layouts, and validated All Displays recovery may adopt it.
     BOOL lateResultAllowed = _desktopResizeSelection || (_desktopResizeLateEligible && NSProcessInfo.processInfo.systemUptime - _desktopResizeStarted <= 30
         && !_paused && !_stopping && !_reviewInputSuspended && !_interruptionInputSuspended);
+    BOOL matchingVirtualSize = [self matchesRequestedWidth:decoded.width height:decoded.height];
     BOOL probeLayoutCandidate = _desktopResizeRequests > 0 && (_desktopResizeAwaiting || (lateResultAllowed && (_desktopResizeOutcome == 3 || _desktopResizeOutcome == 4)))
         && parsed
         && (_desktopResizeSelection ? CompanionVNCDesktopSelectionMatches(&decoded, &_desktopCatalogueLayout, _desktopResizeDisplayID)
-            : (decoded.count == 1 && _desktopResizeVirtualLayout))
+            : (decoded.count == 1 && _desktopResizeVirtualLayout && (!_desktopResizeRequiresOrientation || matchingVirtualSize)))
         && (_desktopResizeSelection || (uint64_t)decoded.width * decoded.height <= 6000000);
-    BOOL matchingVirtualSize = [self matchesRequestedWidth:decoded.width height:decoded.height];
     BOOL lateVirtual = probeLayoutCandidate && !_desktopResizeSelection && !_desktopResizeAwaiting
         && (_desktopResizeOutcome == 3 || _desktopResizeOutcome == 4) && _desktopResizeLateEligible && !_paused && !_stopping && !_reviewInputSuspended && !_interruptionInputSuspended
         && NSProcessInfo.processInfo.systemUptime - _desktopResizeStarted <= 30
