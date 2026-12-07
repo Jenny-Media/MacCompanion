@@ -120,6 +120,7 @@ static const CGFloat DesktopToolbarBottomMargin = 4;
 typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     CompanionVNCDisplayConfirmationSwitchMode,
     CompanionVNCDisplayConfirmationInputOnly,
+    CompanionVNCDisplayConfirmationResize,
 };
 
 @interface CompanionVNCDisplayConfirmation : NSObject
@@ -263,6 +264,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 @property CompanionVNCDesktopOverview *desktopOverview;
 @property CGSize lastVisibilityFramebufferSize, lastVisibilityViewportSize;
 @property NSUInteger desktopVisibilityGeneration;
+@property BOOL desktopVisibilityZooming;
 @property UIButton *desktopRotationButton;
 @property NSInteger lastDeviceOrientationPreset, desktopRotationPreset;
 @property NSUInteger desktopRotationGeneration;
@@ -407,9 +409,14 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self.desktopVisibilityBadge.contentView addSubview:self.desktopOverview];
     [self.desktopVisibilityBadge.contentView addSubview:self.desktopVisibilityLabel];
     self.desktopRotationButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    UIButtonConfiguration *rotationStyle = UIButtonConfiguration.filledButtonConfiguration;
-    rotationStyle.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-    rotationStyle.baseBackgroundColor = UIColor.systemBlueColor;
+    UIButtonConfiguration *rotationStyle = UIButtonConfiguration.plainButtonConfiguration;
+    UIBackgroundConfiguration *rotationBackground = UIBackgroundConfiguration.clearConfiguration;
+    rotationBackground.backgroundColor = [UIColor colorWithRed:.15 green:.20 blue:.28 alpha:1];
+    rotationBackground.strokeColor = [UIColor colorWithRed:.39 green:.48 blue:.62 alpha:1];
+    rotationBackground.strokeWidth = 1;
+    rotationBackground.cornerRadius = 13;
+    rotationStyle.background = rotationBackground;
+    rotationStyle.cornerStyle = UIButtonConfigurationCornerStyleFixed;
     rotationStyle.baseForegroundColor = UIColor.whiteColor;
     rotationStyle.contentInsets = NSDirectionalEdgeInsetsMake(8, 12, 8, 12);
     rotationStyle.imagePadding = 6;
@@ -419,7 +426,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.desktopRotationButton.titleLabel.minimumScaleFactor = .75;
     self.desktopRotationButton.accessibilityIdentifier = @"desktop-rotation-shortcut";
     self.desktopRotationButton.hidden = YES;
-    [self.desktopRotationButton addTarget:self action:@selector(acceptDesktopRotationShortcut) forControlEvents:UIControlEventTouchUpInside];
+    [self.desktopRotationButton addTarget:self action:@selector(confirmDesktopRotationShortcut) forControlEvents:UIControlEventTouchUpInside];
     self.connect = [self button:@"Connect" action:@selector(connectionAction)];
     self.pan = [self button:@"Pointer" action:@selector(chooseInputMode)];
     self.controls = [CompanionVNCControls new]; self.controls.translatesAutoresizingMaskIntoConstraints = NO;
@@ -496,6 +503,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.secondaryTap.delegate = self;
     [self.canvas addGestureRecognizer:self.secondaryTap];
     self.canvas.panGestureRecognizer.minimumNumberOfTouches = 2;
+    [self.canvas.pinchGestureRecognizer addTarget:self action:@selector(desktopZoomGestureChanged:)];
     self.host = [self field:@"Paired Mac"]; self.host.hidden = YES;
     self.host.keyboardType = UIKeyboardTypeASCIICapable;
     self.username = [self field:@"Username"]; self.username.accessibilityLabel = @"Username";
@@ -759,6 +767,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 }
 - (void)prepareConnection {
     [self retireSessionMenu];
+    if (self.displayConfirmation.kind == CompanionVNCDisplayConfirmationResize) [self cancelDisplayModeConfirmation];
     [self hideDesktopRotationShortcut];
     self.lastDeviceOrientationPreset = 0;
     [self.displayHandoff prepareReplacement];
@@ -1211,6 +1220,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (void)background { [self backgroundWithCompletion:nil]; }
 - (void)backgroundWithCompletion:(void (^)(void))completion {
     [self retireSessionMenu];
+    if (self.displayConfirmation.kind == CompanionVNCDisplayConfirmationResize) [self cancelDisplayModeConfirmation];
     [self retireTextDraft];
     self.controlsCustomization = NO; self.restoresControlsKeyboard = NO;
     if (!self.foreground || self.exited) { if (completion) completion(); return; }
@@ -1371,6 +1381,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (!self.statusSpinner.hidden) [self.statusSpinner startAnimating]; else [self.statusSpinner stopAnimating];
     if (self.desktopRotationPreset && ![self canOfferDesktopRotationToPreset:self.desktopRotationPreset])
         [self hideDesktopRotationShortcut];
+    if (self.displayConfirmation.kind == CompanionVNCDisplayConfirmationResize
+        && ![self canOfferDesktopRotationToPreset:self.displayConfirmation.targetPreset]) [self cancelDisplayModeConfirmation];
     if (![self canShowDesktopVisibility]) [self hideDesktopVisibilityBadge];
     else if (!CGSizeEqualToSize(self.lastVisibilityFramebufferSize, self.framebufferSize)
         || !CGSizeEqualToSize(self.lastVisibilityViewportSize, [self canvasViewportBounds].size)) [self.view setNeedsLayout];
@@ -1445,6 +1457,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.desktopVisibilityLabel.frame = CGRectMake(labelStart, 0, MAX(0, width - labelStart - padding), height);
 }
 - (void)hideDesktopVisibilityBadge {
+    self.desktopVisibilityZooming = NO;
     if (self.desktopVisibilityBadge.hidden) return;
     self.desktopVisibilityGeneration++;
     self.desktopVisibilityBadge.hidden = YES;
@@ -1459,13 +1472,22 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     }
     self.lastVisibilityViewportSize = viewportSize;
     self.lastVisibilityFramebufferSize = self.framebufferSize;
-    NSUInteger generation = ++self.desktopVisibilityGeneration;
+    [self showDesktopVisibilityBadge];
+}
+- (void)showDesktopVisibilityBadge {
+    if (![self canShowDesktopVisibility]) return;
+    BOOL wasHidden = self.desktopVisibilityBadge.hidden;
     [self.desktopVisibilityBadge.layer removeAllAnimations];
     self.desktopVisibilityBadge.hidden = NO;
     self.desktopVisibilityBadge.alpha = 1;
     [self layoutDesktopVisibilityBadge];
-    if (UIAccessibilityIsVoiceOverRunning())
+    if (wasHidden && UIAccessibilityIsVoiceOverRunning())
         UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, self.desktopVisibilityLabel.text);
+    if (self.desktopVisibilityZooming) self.desktopVisibilityGeneration++;
+    else [self scheduleDesktopVisibilityHide];
+}
+- (void)scheduleDesktopVisibilityHide {
+    NSUInteger generation = ++self.desktopVisibilityGeneration;
     __weak typeof(self) weak = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         typeof(self) viewer = weak;
@@ -1475,6 +1497,18 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
             if (viewer.desktopVisibilityGeneration == generation) [viewer hideDesktopVisibilityBadge];
         }];
     });
+}
+- (void)desktopZoomGestureChanged:(UIPinchGestureRecognizer *)gesture {
+    if (gesture.state == UIGestureRecognizerStateBegan) {
+        if (![self canShowDesktopVisibility]) return;
+        self.desktopVisibilityZooming = YES;
+        [self showDesktopVisibilityBadge];
+    } else if (self.desktopVisibilityZooming && (gesture.state == UIGestureRecognizerStateEnded
+        || gesture.state == UIGestureRecognizerStateCancelled || gesture.state == UIGestureRecognizerStateFailed)) {
+        self.desktopVisibilityZooming = NO;
+        [self layoutDesktopVisibilityBadge];
+        [self scheduleDesktopVisibilityHide];
+    }
 }
 - (NSInteger)devicePresetForSceneOrientation {
     if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone) return 0;
@@ -1508,7 +1542,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if ([self devicePresetForSceneOrientation] != preset || ![self canOfferDesktopRotationToPreset:preset]) {
         [self hideDesktopRotationShortcut]; return;
     }
-    NSString *title = preset == CompanionVNCDesktopPortrait ? @"Use Portrait Desktop" : @"Use Landscape Desktop";
+    NSString *title = preset == CompanionVNCDesktopPortrait ? @"Switch to Portrait" : @"Switch to Landscape";
     UIButtonConfiguration *style = self.desktopRotationButton.configuration;
     style.title = title;
     style.image = [UIImage systemImageNamed:preset == CompanionVNCDesktopPortrait ? @"rectangle.portrait" : @"rectangle"];
@@ -1527,6 +1561,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     NSInteger previous = self.lastDeviceOrientationPreset;
     if (preset == previous) { [self layoutDesktopRotationShortcut]; return; }
     self.lastDeviceOrientationPreset = preset;
+    if (self.displayConfirmation.kind == CompanionVNCDisplayConfirmationResize
+        && self.displayConfirmation.targetPreset != preset) [self cancelDisplayModeConfirmation];
     [self hideDesktopRotationShortcut];
     if (!previous || ![self canOfferDesktopRotationToPreset:preset]) return;
 
@@ -1539,12 +1575,17 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         else [viewer showDesktopRotationShortcutForGeneration:generation];
     }]) [self showDesktopRotationShortcutForGeneration:generation];
 }
-- (void)acceptDesktopRotationShortcut {
-    if (self.desktopRotationButton.hidden) return;
+- (void)confirmDesktopRotationShortcut {
+    if (self.desktopRotationButton.hidden || self.presentedViewController) return;
     NSInteger preset = self.desktopRotationPreset;
-    [self hideDesktopRotationShortcut];
-    if ([self devicePresetForSceneOrientation] == preset && [self canOfferDesktopRotationToPreset:preset])
-        [self performControlAction:@{@"kind": @"desktopSize", @"preset": @(preset)}];
+    if ([self devicePresetForSceneOrientation] != preset || ![self canOfferDesktopRotationToPreset:preset]) return;
+    NSString *title = preset == CompanionVNCDesktopPortrait ? @"Switch to Portrait?" : @"Switch to Landscape?";
+    UIAlertController *sheet = [self displayConfirmation:CompanionVNCDisplayConfirmationResize preset:preset title:title
+        message:@"Screen sharing may pause while your Mac resizes. Open windows may move." action:@"Switch Display"];
+    sheet.overrideUserInterfaceStyle = self.overrideUserInterfaceStyle;
+    sheet.popoverPresentationController.sourceView = self.view;
+    sheet.popoverPresentationController.sourceRect = self.desktopRotationButton.frame;
+    [self presentViewController:sheet animated:YES completion:nil];
 }
 - (CGPoint)clampedCanvasOffset:(CGPoint)offset {
     UIEdgeInsets inset = self.canvas.contentInset;
@@ -2225,7 +2266,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 }
 - (void)smartZoom:(UITapGestureRecognizer *)gesture { [self smartZoomAt:[gesture locationInView:self.image]]; }
 - (void)smartZoomAt:(CGPoint)point {
-    if (self.smartZoomed || self.smartZoomPending || self.canvas.zoomScale > self.canvas.minimumZoomScale * 1.01) { [self fitDesktop]; return; }
+    if (self.smartZoomed || self.smartZoomPending || self.canvas.zoomScale > self.canvas.minimumZoomScale * 1.01) {
+        [self fitDesktop]; [self showDesktopVisibilityBadge]; return;
+    }
     CGPoint remote = CGPointZero;
     if (!CompanionVNCPointerPoint(self.activeCrop, point, false, &remote)) return;
     NSUInteger generation = ++self.zoomGeneration; CGSize pixels = self.framebufferSize;
@@ -2244,6 +2287,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         if (CGRectIsNull(local)) return;
         strong.smartZoomed = YES; strong.smartWindow = local;
         [strong.canvas zoomToRect:local animated:YES];
+        [strong showDesktopVisibilityBadge];
     };
     if (self.windowBoundsHandler) self.windowBoundsHandler(remote, pixels, reply);
     else reply(CGRectNull);
@@ -2616,7 +2660,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if ([kind isEqual:@"keyboard"]) { [self toggleKeyboardWithFeedback:feedback]; return; }
     if ([kind isEqual:@"displays"]) { [self chooseView]; return; }
     if ([kind isEqual:@"input"]) { if (self.settingsHandler) self.settingsHandler(); return; }
-    if ([kind isEqual:@"fit"]) { [self fitDesktop]; return; }
+    if ([kind isEqual:@"fit"]) { [self fitDesktop]; [self showDesktopVisibilityBadge]; return; }
     if ([kind isEqual:@"keys"]) { [self.remoteControls showKeypad]; return; }
     if ([kind isEqual:@"remoteControls"]) { [self.remoteControls showSettings]; return; }
     if ([kind isEqual:@"session"]) { [self showSessionMenu]; return; }
@@ -2955,10 +2999,13 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     confirmation.targetPreset = preset;
     confirmation.owner = self.session;
     self.displayConfirmation = confirmation;
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertControllerStyle style = kind == CompanionVNCDisplayConfirmationResize ? UIAlertControllerStyleActionSheet : UIAlertControllerStyleAlert;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:style];
     confirmation.alert = alert;
     __weak CompanionVNCViewer *weak = self;
-    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) {
+    // A landscape popover suppresses actions with the Cancel style.
+    UIAlertActionStyle cancelStyle = kind == CompanionVNCDisplayConfirmationResize ? UIAlertActionStyleDefault : UIAlertActionStyleCancel;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:cancelStyle handler:^(UIAlertAction *action) {
         if (weak.displayConfirmation == confirmation) [weak cancelDisplayModeConfirmation];
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:action style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
@@ -2996,6 +3043,13 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         [self restartInputOnlyConnection]; [self.keyFeedback feedback:@"selection"]; return YES;
     }
     NSInteger target = confirmation.targetPreset;
+    if (confirmation.kind == CompanionVNCDisplayConfirmationResize) {
+        if ([self devicePresetForSceneOrientation] != target || ![self canOfferDesktopRotationToPreset:target]) return NO;
+        [self hideDesktopRotationShortcut];
+        BOOL accepted = [self applyDesktopSizePreset:target];
+        if (accepted && self.pendingDesktopSizePreset) [self.keyFeedback feedback:@"selection"];
+        return accepted;
+    }
     if (![self displayChangeAllowed]) return NO;
     BOOL changed = [self.session.diagnosticCounters[@"layoutVirtual"] boolValue] != (target > 0);
     BOOL accepted = [self restartDisplayModePreset:target];

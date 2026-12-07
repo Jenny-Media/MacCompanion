@@ -49,18 +49,23 @@ Mirror. A rejected request leaves the previous saved sizes in place.
 
 Rotation, keyboard, composer, Fit and Zoom refit the local viewport and preserve
 the session and host window positions. On iPhone, after rotating to a different
-orientation while a verified device-size preset is active, briefly offer **Use
-Landscape Desktop** or **Use Portrait Desktop** at the bottom of the viewport.
-The shortcut disappears after five seconds or when rotating back. A tap
-uses the same explicit resize and verification as Display → Desktop Size.
+orientation while a verified device-size preset is active, briefly offer **Switch to
+Landscape** or **Switch to Portrait** at the bottom of the viewport. The shortcut
+disappears after five seconds or when rotating back. A tap opens a confirmation
+sheet explaining that screen sharing may pause and open windows may move. Cancel
+keeps the current desktop. Switch Display uses the same explicit resize and
+verification as Display → Desktop Size. Revalidate the connection and orientation
+before sending the resize.
 After the first verified virtual frame, and when the actual framebuffer or
 available viewport dimensions change, briefly overlay Full desktop visible
 when all edges are visible (including letterboxing), or Cropped view when an
 edge is clipped. The upper-right badge shows a small schematic of the visible
 portion and can appear alongside the rotation shortcut. It fades after two
 seconds and takes no layout space.
-Repeated frames at the same size, scrolling and zooming do not restart it.
-Fit to Window remains available in Display.
+During a pinch the badge reappears and tracks the visible portion. It fades two
+seconds after the gesture ends. User-initiated smart zoom and Fit to Window
+also bring it back. Repeated frames, panning alone, and automatic viewport
+fitting do not restart it.
 
 If a device-specific request fails verification, try one replacement connection
 at the last verified size if different, or Balanced otherwise. Preserve the

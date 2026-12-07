@@ -10,6 +10,8 @@
 - (void)clickAt:(UITapGestureRecognizer *)gesture;
 - (void)receivedCursor:(UIImage *)image hotspot:(CGPoint)hotspot position:(CGPoint)position known:(BOOL)known;
 - (void)fitDesktop;
+- (void)desktopZoomGestureChanged:(UIPinchGestureRecognizer *)gesture;
+- (void)hideDesktopVisibilityBadge;
 - (void)updateConnectionChrome;
 - (void)rememberViewport;
 - (void)restoreViewport;
@@ -48,6 +50,12 @@
 @implementation ViewportTap
 - (CGPoint)locationInView:(UIView *)view { return self.sample; }
 @end
+@interface ViewportPinch : UIPinchGestureRecognizer
+@property UIGestureRecognizerState sampleState;
+@end
+@implementation ViewportPinch
+- (UIGestureRecognizerState)state { return self.sampleState; }
+@end
 
 @interface ViewportPan : UIPanGestureRecognizer
 @property CGPoint sample, delta;
@@ -71,6 +79,40 @@
 @interface ViewportTests : XCTestCase
 @end
 @implementation ViewportTests
+- (void)testVirtualDesktopVisibilityReturnsForUserZoomAndHidesAfterTheGesture {
+    CompanionVNCViewer *viewer = [CompanionVNCViewer new]; [viewer loadViewIfNeeded];
+    ViewportSession *session = [ViewportSession new]; session.virtualDisplay = YES;
+    viewer.session = session;
+    viewer.view.frame = CGRectMake(0, 0, 440, 956);
+    [(UIView *)[viewer valueForKey:@"login"] setHidden:YES];
+    [viewer frame:[self syntheticFrame:CGSizeMake(960, 440)]];
+    [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
+    UIView *badge = [viewer valueForKey:@"desktopVisibilityBadge"];
+    UILabel *label = [viewer valueForKey:@"desktopVisibilityLabel"];
+    [viewer hideDesktopVisibilityBadge];
+
+    ViewportPinch *pinch = [ViewportPinch new];
+    pinch.sampleState = UIGestureRecognizerStateBegan;
+    [viewer desktopZoomGestureChanged:pinch];
+    [viewer applyViewportRatio:2 center:CGPointMake(.65, .5)];
+    XCTAssertFalse(badge.hidden);
+    XCTAssertEqualObjects(label.text, @"Cropped view");
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:2.25]];
+    XCTAssertFalse(badge.hidden);
+    pinch.sampleState = UIGestureRecognizerStateEnded;
+    [viewer desktopZoomGestureChanged:pinch];
+    NSPredicate *hidden = [NSPredicate predicateWithFormat:@"hidden == YES"];
+    XCTestExpectation *dismissed = [self expectationForPredicate:hidden evaluatedWithObject:badge handler:nil];
+    [self waitForExpectations:@[dismissed] timeout:4];
+
+    pinch.sampleState = UIGestureRecognizerStateBegan;
+    [viewer desktopZoomGestureChanged:pinch];
+    [viewer fitDesktop];
+    XCTAssertFalse(badge.hidden);
+    XCTAssertEqualObjects(label.text, @"Full desktop visible");
+    XCTAssertEqual(session.sizeRequests, 0);
+    [viewer stopViewer];
+}
 - (void)testVirtualDesktopIndicatorOverlaysTheCanvasAfterVerifiedGeometryChanges {
     CompanionVNCViewer *viewer = [CompanionVNCViewer new]; [viewer loadViewIfNeeded];
     ViewportSession *session = [ViewportSession new]; session.virtualDisplay = YES; session.waitingForFrame = YES;

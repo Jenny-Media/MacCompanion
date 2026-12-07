@@ -131,11 +131,20 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
 @property BOOL requestedResume;
 @property NSUInteger startCount;
 @property NSInteger simulatedOrientationPreset;
+@property BOOL captureRotationSheet;
+@property UIAlertController *rotationSheet;
 @end
 @implementation DesktopSizeViewer
 - (void)presentMenu:(NSString *)title sections:(NSArray *)sections { self.menuTitle=title; self.menuSections=sections; }
 - (void)startResuming:(BOOL)resuming { self.startCount++; self.requestedResume=resuming; [self setValue:@YES forKey:@"starting"]; }
 - (NSInteger)devicePresetForSceneOrientation { return self.simulatedOrientationPreset; }
+- (void)presentViewController:(UIViewController *)controller animated:(BOOL)animated completion:(void (^)(void))completion {
+    if (self.captureRotationSheet && [controller isKindOfClass:UIAlertController.class]) {
+        self.rotationSheet = (UIAlertController *)controller;
+        return;
+    }
+    [super presentViewController:controller animated:animated completion:completion];
+}
 @end
 @interface DesktopSizeTests : XCTestCase
 - (DesktopSizeViewer *)viewerWithSession:(DesktopSizeSession *)session;
@@ -384,7 +393,7 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     [self layoutViewer:viewer inDeviceOrientation:CompanionVNCDesktopMatchDevice];
     [self layoutViewer:viewer inDeviceOrientation:CompanionVNCDesktopPortrait];
     XCTAssertFalse(shortcut.hidden);
-    XCTAssertEqualObjects(shortcut.configuration.title, @"Use Portrait Desktop");
+    XCTAssertEqualObjects(shortcut.configuration.title, @"Switch to Portrait");
     XCTAssertNotNil(shortcut.configuration.image);
     XCTAssertFalse(badge.hidden);
     XCTAssertLessThan(CGRectGetMaxY(badge.frame), CGRectGetMinY(shortcut.frame));
@@ -395,8 +404,30 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     [self layoutViewer:viewer inDeviceOrientation:CompanionVNCDesktopMatchDevice];
     XCTAssertTrue(shortcut.hidden);
     [self layoutViewer:viewer inDeviceOrientation:CompanionVNCDesktopPortrait];
+    viewer.captureRotationSheet = YES;
     [shortcut sendActionsForControlEvents:UIControlEventTouchUpInside];
-    XCTAssertTrue(shortcut.hidden);
+    XCTAssertEqual(session.requests, 0);
+    XCTAssertEqual(viewer.rotationSheet.preferredStyle, UIAlertControllerStyleActionSheet);
+    XCTAssertEqualObjects(viewer.rotationSheet.title, @"Switch to Portrait?");
+    XCTAssertTrue([viewer.rotationSheet.message containsString:@"Screen sharing may pause"]);
+    XCTAssertEqualObjects([viewer.rotationSheet.actions valueForKey:@"title"], (@[@"Cancel", @"Switch Display"]));
+    XCTAssertEqual(viewer.rotationSheet.actions.firstObject.style, UIAlertActionStyleDefault);
+    [viewer cancelDisplayModeConfirmation];
+    XCTAssertFalse([viewer acceptCurrentDisplayModeConfirmation]);
+    XCTAssertFalse(shortcut.hidden);
+    XCTAssertEqual(session.requests, 0);
+
+    [self layoutViewer:viewer inDeviceOrientation:CompanionVNCDesktopMatchDevice];
+    [self layoutViewer:viewer inDeviceOrientation:CompanionVNCDesktopPortrait];
+    [shortcut sendActionsForControlEvents:UIControlEventTouchUpInside];
+    XCTAssertNotNil([viewer valueForKey:@"displayConfirmation"]);
+    [self layoutViewer:viewer inDeviceOrientation:CompanionVNCDesktopMatchDevice];
+    XCTAssertFalse([viewer acceptCurrentDisplayModeConfirmation]);
+    XCTAssertEqual(session.requests, 0);
+
+    [self layoutViewer:viewer inDeviceOrientation:CompanionVNCDesktopPortrait];
+    [shortcut sendActionsForControlEvents:UIControlEventTouchUpInside];
+    XCTAssertTrue([viewer acceptCurrentDisplayModeConfirmation]);
     XCTAssertEqual(session.requests, 1);
     XCTAssertEqual(session.lastPreset, CompanionVNCDesktopPortrait);
     [viewer stopViewer];
