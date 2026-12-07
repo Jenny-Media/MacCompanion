@@ -130,10 +130,12 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
 @property NSArray *menuSections;
 @property BOOL requestedResume;
 @property NSUInteger startCount;
+@property NSInteger simulatedOrientationPreset;
 @end
 @implementation DesktopSizeViewer
 - (void)presentMenu:(NSString *)title sections:(NSArray *)sections { self.menuTitle=title; self.menuSections=sections; }
 - (void)startResuming:(BOOL)resuming { self.startCount++; self.requestedResume=resuming; [self setValue:@YES forKey:@"starting"]; }
+- (NSInteger)devicePresetForSceneOrientation { return self.simulatedOrientationPreset; }
 @end
 @interface DesktopSizeTests : XCTestCase
 - (DesktopSizeViewer *)viewerWithSession:(DesktopSizeSession *)session;
@@ -336,6 +338,88 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     XCTAssertTrue(CompanionVNCDesktopSizeForDeviceViewport(CompanionVNCDesktopPortrait, 750, 2700, &size));
     XCTAssertEqual(size.width, CompanionVNCDesktopMinAxis);
     XCTAssertEqual(size.height, CompanionVNCDesktopMaxAxis);
+}
+- (void)layoutViewer:(DesktopSizeViewer *)viewer inDeviceOrientation:(NSInteger)preset {
+    viewer.simulatedOrientationPreset = preset;
+    viewer.view.frame = preset == CompanionVNCDesktopPortrait ? CGRectMake(0, 0, 440, 956) : CGRectMake(0, 0, 956, 440);
+    [viewer.view setNeedsLayout]; [viewer.view layoutIfNeeded];
+}
+- (DesktopSizeViewer *)viewerWithDeviceLandscape:(DesktopSizeSession *)session {
+    DesktopSizeViewer *viewer = [self viewerWithSession:session];
+    session.deviceLandscapeViewportPixels = CGSizeMake(2528, 1248);
+    session.devicePortraitViewportPixels = CGSizeMake(1320, 2376);
+    session.snapshot = @{@"layoutVirtual": @YES, @"layoutCount": @1, @"layoutWidth": @2528, @"layoutHeight": @1248,
+        @"framebufferWidth": @2528, @"framebufferHeight": @1248};
+    viewer.verifiedVirtualDesktopSizePreset = CompanionVNCDesktopMatchDevice;
+    [(UIView *)[viewer valueForKey:@"login"] setHidden:YES];
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(100, 50)];
+    [viewer frame:[renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {}]];
+    [viewer updateConnectionChrome];
+    return viewer;
+}
+- (void)testDeviceSizeRotationShortcutRequiresRotationAndAnEligibleVirtualPreset {
+    if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone) return;
+    DesktopSizeSession *session = [DesktopSizeSession new];
+    DesktopSizeViewer *viewer = [self viewerWithDeviceLandscape:session];
+    UIButton *shortcut = [viewer valueForKey:@"desktopRotationButton"];
+    UIView *badge = [viewer valueForKey:@"desktopVisibilityBadge"];
+    [self layoutViewer:viewer inDeviceOrientation:CompanionVNCDesktopPortrait];
+    XCTAssertTrue(shortcut.hidden);
+    [self layoutViewer:viewer inDeviceOrientation:CompanionVNCDesktopMatchDevice];
+    XCTAssertTrue(shortcut.hidden);
+
+    viewer.verifiedVirtualDesktopSizePreset = CompanionVNCDesktopBalanced;
+    [self layoutViewer:viewer inDeviceOrientation:CompanionVNCDesktopPortrait];
+    XCTAssertTrue(shortcut.hidden);
+    viewer.verifiedVirtualDesktopSizePreset = CompanionVNCDesktopMatchDevice;
+    [self layoutViewer:viewer inDeviceOrientation:CompanionVNCDesktopMatchDevice];
+    NSDictionary *virtualLayout = session.snapshot;
+    session.snapshot = [self physicalSnapshot];
+    [self layoutViewer:viewer inDeviceOrientation:CompanionVNCDesktopPortrait];
+    XCTAssertTrue(shortcut.hidden);
+
+    session.snapshot = virtualLayout;
+    [self layoutViewer:viewer inDeviceOrientation:CompanionVNCDesktopPortrait];
+    XCTAssertTrue(shortcut.hidden);
+    [self layoutViewer:viewer inDeviceOrientation:CompanionVNCDesktopMatchDevice];
+    [self layoutViewer:viewer inDeviceOrientation:CompanionVNCDesktopPortrait];
+    XCTAssertFalse(shortcut.hidden);
+    XCTAssertEqualObjects(shortcut.currentTitle, @"Use Portrait Desktop");
+    XCTAssertTrue(badge.hidden);
+    CGPoint center = [shortcut convertPoint:CGPointMake(CGRectGetMidX(shortcut.bounds), CGRectGetMidY(shortcut.bounds)) toView:viewer.view];
+    XCTAssertEqual([viewer.view hitTest:center withEvent:nil], shortcut);
+    XCTAssertEqual(session.requests, 0);
+
+    [self layoutViewer:viewer inDeviceOrientation:CompanionVNCDesktopMatchDevice];
+    XCTAssertTrue(shortcut.hidden);
+    [self layoutViewer:viewer inDeviceOrientation:CompanionVNCDesktopPortrait];
+    [shortcut sendActionsForControlEvents:UIControlEventTouchUpInside];
+    XCTAssertTrue(shortcut.hidden);
+    XCTAssertEqual(session.requests, 1);
+    XCTAssertEqual(session.lastPreset, CompanionVNCDesktopPortrait);
+    [viewer stopViewer];
+}
+- (void)testDeviceSizeRotationShortcutExpiresAndStaysHiddenUntilAnotherRotation {
+    if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone) return;
+    DesktopSizeSession *session = [DesktopSizeSession new];
+    DesktopSizeViewer *viewer = [self viewerWithDeviceLandscape:session];
+    UIButton *shortcut = [viewer valueForKey:@"desktopRotationButton"];
+    [self layoutViewer:viewer inDeviceOrientation:CompanionVNCDesktopMatchDevice];
+    NSTimeInterval started = NSProcessInfo.processInfo.systemUptime;
+    [self layoutViewer:viewer inDeviceOrientation:CompanionVNCDesktopPortrait];
+    XCTAssertFalse(shortcut.hidden);
+    NSPredicate *hidden = [NSPredicate predicateWithFormat:@"hidden == YES"];
+    XCTestExpectation *dismissed = [self expectationForPredicate:hidden evaluatedWithObject:shortcut handler:nil];
+    [self waitForExpectations:@[dismissed] timeout:7];
+    XCTAssertGreaterThanOrEqual(NSProcessInfo.processInfo.systemUptime - started, 4.9);
+    [self layoutViewer:viewer inDeviceOrientation:CompanionVNCDesktopPortrait];
+    XCTAssertTrue(shortcut.hidden);
+    XCTAssertEqual(session.requests, 0);
+    [self layoutViewer:viewer inDeviceOrientation:CompanionVNCDesktopMatchDevice];
+    [self layoutViewer:viewer inDeviceOrientation:CompanionVNCDesktopPortrait];
+    XCTAssertFalse(shortcut.hidden);
+    [viewer stopViewer];
+    XCTAssertTrue(shortcut.hidden);
 }
 - (NSArray *)kindsInSections:(NSArray *)sections {
     NSMutableArray *kinds=[NSMutableArray new];

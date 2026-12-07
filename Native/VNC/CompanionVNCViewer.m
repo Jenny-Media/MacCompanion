@@ -240,6 +240,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 @property UILabel *desktopVisibilityLabel;
 @property CGSize lastVisibilityFramebufferSize, lastVisibilityViewportSize;
 @property NSUInteger desktopVisibilityGeneration;
+@property UIButton *desktopRotationButton;
+@property NSInteger lastDeviceOrientationPreset, desktopRotationPreset;
+@property NSUInteger desktopRotationGeneration;
 @property UIVisualEffectView *statusBackdrop;
 @property UIActivityIndicatorView *statusSpinner;
 @property NSDictionary *latestCounters;
@@ -266,6 +269,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (BOOL)remotePointerInputAvailable;
 - (BOOL)resolveDesktopSizePreset:(NSInteger)preset size:(CompanionVNCDesktopSize *)size;
 - (BOOL)desktopSizeMatchesPreset:(NSInteger)preset size:(CompanionVNCDesktopSize)size;
+- (BOOL)canOfferDesktopRotationToPreset:(NSInteger)preset;
 - (NSInteger)desktopSizeFallbackForPreset:(NSInteger)preset;
 - (void)recordVerifiedDesktopSize:(NSInteger)preset;
 - (BOOL)retryWithWorkingSizeAfterPreset:(NSInteger)preset;
@@ -374,6 +378,16 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.desktopVisibilityBadge.userInteractionEnabled = NO;
     self.desktopVisibilityBadge.hidden = YES;
     [self.desktopVisibilityBadge addSubview:self.desktopVisibilityLabel];
+    self.desktopRotationButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.desktopRotationButton.backgroundColor = self.desktopVisibilityBadge.backgroundColor;
+    [self.desktopRotationButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    self.desktopRotationButton.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    self.desktopRotationButton.titleLabel.adjustsFontForContentSizeCategory = YES;
+    self.desktopRotationButton.titleLabel.adjustsFontSizeToFitWidth = YES;
+    self.desktopRotationButton.titleLabel.minimumScaleFactor = .75;
+    self.desktopRotationButton.accessibilityIdentifier = @"desktop-rotation-shortcut";
+    self.desktopRotationButton.hidden = YES;
+    [self.desktopRotationButton addTarget:self action:@selector(acceptDesktopRotationShortcut) forControlEvents:UIControlEventTouchUpInside];
     self.connect = [self button:@"Connect" action:@selector(connectionAction)];
     self.pan = [self button:@"Pointer" action:@selector(chooseInputMode)];
     self.controls = [CompanionVNCControls new]; self.controls.translatesAutoresizingMaskIntoConstraints = NO;
@@ -577,7 +591,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.loginMaxWidth = [self.login.widthAnchor constraintLessThanOrEqualToConstant:440];
     self.loginContentTop = [self.login.topAnchor constraintEqualToAnchor:self.loginScroll.contentLayoutGuide.topAnchor constant:12];
     self.toolbarBottom = [toolbar.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-DesktopToolbarBottomMargin];
-    [self.view addSubview:self.desktopVisibilityBadge]; [self.view addSubview:self.statusBackdrop]; [self.view addSubview:self.controls];
+    [self.view addSubview:self.desktopVisibilityBadge]; [self.view addSubview:self.desktopRotationButton];
+    [self.view addSubview:self.statusBackdrop]; [self.view addSubview:self.controls];
     self.canvasToolbarBottom = [self.canvas.bottomAnchor constraintEqualToAnchor:toolbar.topAnchor constant:-DesktopCanvasMargin];
     self.canvasFullscreenBottom = [self.canvas.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor];
     self.tabletopCanvasBottom = [self.canvas.bottomAnchor constraintEqualToAnchor:self.view.topAnchor];
@@ -712,6 +727,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 }
 - (void)prepareConnection {
     [self retireSessionMenu];
+    [self hideDesktopRotationShortcut];
+    self.lastDeviceOrientationPreset = 0;
     [self.displayHandoff prepareReplacement];
     self.backgroundRetiredVirtualSource = nil;
     self.desktopSizeRestored = self.displayHandoff.active || self.inputOnly; self.pendingDesktopSizePreset = 0; self.pendingStreamDisplayID = nil;
@@ -986,6 +1003,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self retireTextDraft];
     [self.controls close]; self.starting = NO; self.exited = YES;
     [self hideDesktopVisibilityBadge];
+    [self hideDesktopRotationShortcut];
     [self advanceRecoveryTo:CompanionVNCRecoveryPhaseIdle]; self.statusGeneration++; self.restoreViewportPending = NO; self.awaitingReplacementLayout = NO; self.pendingRestorationFrame = nil; self.resumeDisplayID = nil;
     self.keyboardViewportSaved = NO; self.keyboardLayoutPending = NO;
     if (self.sessionPhaseHandler) self.sessionPhaseHandler(@"ended");
@@ -1147,6 +1165,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (!self.foreground || self.exited || self.inputInactive) return;
     [self retireTrackpadVolume];
     [self retireSessionMenu];
+    [self hideDesktopRotationShortcut];
+    self.lastDeviceOrientationPreset = 0;
     self.controlsCustomization = NO; self.restoresControlsKeyboard = NO;
     self.inputInactive = YES; [self.displayHandoff retireVerification];
     [self discardPendingDisplayPreferences];
@@ -1317,6 +1337,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.statusBackdrop.hidden = self.status.hidden;
     self.statusSpinner.hidden = !self.desktopPresentationBusy || self.status.hidden;
     if (!self.statusSpinner.hidden) [self.statusSpinner startAnimating]; else [self.statusSpinner stopAnimating];
+    if (self.desktopRotationPreset && ![self canOfferDesktopRotationToPreset:self.desktopRotationPreset])
+        [self hideDesktopRotationShortcut];
     if (![self canShowDesktopVisibility]) [self hideDesktopVisibilityBadge];
     else if (!CGSizeEqualToSize(self.lastVisibilityFramebufferSize, self.framebufferSize)
         || !CGSizeEqualToSize(self.lastVisibilityViewportSize, [self canvasViewportBounds].size)) [self.view setNeedsLayout];
@@ -1366,18 +1388,20 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     // use only the unobscured region. Panning remains owned by UIScrollView.
     return UIEdgeInsetsInsetRect(self.canvas.bounds, self.canvas.contentInset);
 }
+- (CGRect)desktopOverlayFrameForSize:(CGSize)size {
+    CGRect viewport = [self.canvas convertRect:[self canvasViewportBounds] toView:self.view];
+    CGFloat width = MIN(size.width, MAX(0, viewport.size.width - 16));
+    CGFloat height = MIN(size.height, MAX(0, viewport.size.height - 16));
+    return CGRectMake(CGRectGetMidX(viewport) - width / 2, CGRectGetMaxY(viewport) - height - 8, width, height);
+}
 - (void)layoutDesktopVisibilityBadge {
     if (self.desktopVisibilityBadge.hidden || !self.image.image) return;
     CGRect visible = CompanionVNCVisibleDesktop(self.image.frame, [self canvasViewportBounds], 0.5);
     BOOL full = CGRectEqualToRect(visible, CGRectMake(0, 0, 1, 1));
     self.desktopVisibilityLabel.text = full ? @"Full desktop visible" : @"Cropped view";
     CGSize labelSize = self.desktopVisibilityLabel.intrinsicContentSize;
-    CGRect viewport = [self.canvas convertRect:[self canvasViewportBounds] toView:self.view];
-    CGFloat width = MIN(ceil(labelSize.width) + 16, MAX(0, viewport.size.width - 16));
-    CGFloat height = ceil(labelSize.height) + 8;
-    self.desktopVisibilityBadge.frame = CGRectMake(CGRectGetMidX(viewport) - width / 2,
-        CGRectGetMaxY(viewport) - height - 8, width, height);
-    self.desktopVisibilityBadge.layer.cornerRadius = height / 2;
+    self.desktopVisibilityBadge.frame = [self desktopOverlayFrameForSize:CGSizeMake(ceil(labelSize.width) + 16, ceil(labelSize.height) + 8)];
+    self.desktopVisibilityBadge.layer.cornerRadius = self.desktopVisibilityBadge.bounds.size.height / 2;
     self.desktopVisibilityLabel.frame = CGRectInset(self.desktopVisibilityBadge.bounds, 8, 4);
 }
 - (void)hideDesktopVisibilityBadge {
@@ -1395,6 +1419,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     }
     self.lastVisibilityViewportSize = viewportSize;
     self.lastVisibilityFramebufferSize = self.framebufferSize;
+    if (self.desktopRotationPreset) return;
     NSUInteger generation = ++self.desktopVisibilityGeneration;
     [self.desktopVisibilityBadge.layer removeAllAnimations];
     self.desktopVisibilityBadge.hidden = NO;
@@ -1411,6 +1436,71 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
             if (viewer.desktopVisibilityGeneration == generation) [viewer hideDesktopVisibilityBadge];
         }];
     });
+}
+- (NSInteger)devicePresetForSceneOrientation {
+    if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone) return 0;
+    UIInterfaceOrientation orientation = self.view.window.windowScene.effectiveGeometry.interfaceOrientation;
+    if (UIInterfaceOrientationIsLandscape(orientation)) return CompanionVNCDesktopMatchDevice;
+    return UIInterfaceOrientationIsPortrait(orientation) ? CompanionVNCDesktopPortrait : 0;
+}
+- (BOOL)canOfferDesktopRotationToPreset:(NSInteger)preset {
+    NSInteger current = self.verifiedVirtualDesktopSizePreset;
+    return preset && preset != current && CompanionVNCDesktopUsesDeviceSize((int)current)
+        && [self displayChangeAllowed] && [self canShowDesktopVisibility] && [self desktopSizeMatchesPreset:current];
+}
+- (void)hideDesktopRotationShortcut {
+    if (!self.desktopRotationPreset) return;
+    self.desktopRotationGeneration++;
+    self.desktopRotationPreset = 0;
+    self.desktopRotationButton.hidden = YES;
+}
+- (void)layoutDesktopRotationShortcut {
+    if (self.desktopRotationButton.hidden) return;
+    CGSize title = self.desktopRotationButton.titleLabel.intrinsicContentSize;
+    self.desktopRotationButton.frame = [self desktopOverlayFrameForSize:CGSizeMake(ceil(title.width) + 24, MAX(44, ceil(title.height) + 12))];
+    self.desktopRotationButton.layer.cornerRadius = self.desktopRotationButton.bounds.size.height / 2;
+}
+- (void)showDesktopRotationShortcutForGeneration:(NSUInteger)generation {
+    if (self.desktopRotationGeneration != generation) return;
+    NSInteger preset = self.desktopRotationPreset;
+    if ([self devicePresetForSceneOrientation] != preset || ![self canOfferDesktopRotationToPreset:preset]) {
+        [self hideDesktopRotationShortcut]; return;
+    }
+    NSString *title = preset == CompanionVNCDesktopPortrait ? @"Use Portrait Desktop" : @"Use Landscape Desktop";
+    [self.desktopRotationButton setTitle:title forState:UIControlStateNormal];
+    self.desktopRotationButton.hidden = NO;
+    [self layoutDesktopRotationShortcut];
+    UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, title);
+    __weak typeof(self) weak = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        typeof(self) viewer = weak;
+        if (viewer && viewer.desktopRotationGeneration == generation) [viewer hideDesktopRotationShortcut];
+    });
+}
+- (void)updateDesktopRotationShortcut {
+    NSInteger preset = [self devicePresetForSceneOrientation];
+    NSInteger previous = self.lastDeviceOrientationPreset;
+    if (preset == previous) { [self layoutDesktopRotationShortcut]; return; }
+    self.lastDeviceOrientationPreset = preset;
+    [self hideDesktopRotationShortcut];
+    if (!previous || ![self canOfferDesktopRotationToPreset:preset]) return;
+
+    self.desktopRotationPreset = preset;
+    [self hideDesktopVisibilityBadge];
+    NSUInteger generation = ++self.desktopRotationGeneration;
+    __weak typeof(self) weak = self;
+    if (![self.transitionCoordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+        CompanionVNCViewer *viewer = weak;
+        if (context.isCancelled && viewer.desktopRotationGeneration == generation) [viewer hideDesktopRotationShortcut];
+        else [viewer showDesktopRotationShortcutForGeneration:generation];
+    }]) [self showDesktopRotationShortcutForGeneration:generation];
+}
+- (void)acceptDesktopRotationShortcut {
+    if (self.desktopRotationButton.hidden) return;
+    NSInteger preset = self.desktopRotationPreset;
+    [self hideDesktopRotationShortcut];
+    if ([self devicePresetForSceneOrientation] == preset && [self canOfferDesktopRotationToPreset:preset])
+        [self performControlAction:@{@"kind": @"desktopSize", @"preset": @(preset)}];
 }
 - (CGPoint)clampedCanvasOffset:(CGPoint)offset {
     UIEdgeInsets inset = self.canvas.contentInset;
@@ -1572,6 +1662,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         self.tabletopLabel.frame = CGRectMake(20, 12, MAX(0, self.tabletopPad.bounds.size.width - 40), MAX(0, self.tabletopPad.bounds.size.height - 24));
     }
     [self updateTrackpadFeedback];
+    [self updateDesktopRotationShortcut];
     if (CGRectIsNull(self.activeCrop) || CGRectIsEmpty(self.activeCrop)) return;
     CGSize size = self.canvas.bounds.size;
     if (size.width <= 0 || size.height <= 0) return;

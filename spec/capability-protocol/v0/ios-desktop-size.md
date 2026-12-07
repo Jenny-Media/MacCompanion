@@ -45,8 +45,12 @@ promote the request to the saved virtual size, including when a Virtual Display
 shortcut starts the connection. An explicit Mirror Mac Screen default remains
 Mirror. A rejected request leaves the previous saved sizes in place.
 
-Rotation, keyboard, composer, Fit and Zoom never request a resize. The client
-refits its viewport and preserves the session and host window positions.
+Rotation, keyboard, composer, Fit and Zoom refit the local viewport and preserve
+the session and host window positions. On iPhone, after rotating to a different
+orientation while a verified device-size preset is active, briefly offer **Use
+Landscape Desktop** or **Use Portrait Desktop** in place of the visibility
+badge. The shortcut disappears after five seconds or when rotating back. A tap
+uses the same explicit resize and verification as Display → Desktop Size.
 After the first verified virtual frame, and when the actual framebuffer or
 available viewport dimensions change, briefly overlay Full desktop visible
 when all edges are visible (including letterboxing), or Cropped view when an
