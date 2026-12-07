@@ -77,6 +77,20 @@ import XCTest
         XCTAssertEqual(VNCSessionPreferences.verifiedVirtualDesktopSize(first), 0)
     }
 
+    func testVerifiedDeviceGeometryUpdatesWhenThePresetStaysTheSame() {
+        let mac = UUID()
+        defer { VNCSessionPreferences.clear(mac) }
+        VNCSessionPreferences.setVerifiedVirtualDesktopSize(5, mac: mac)
+        XCTAssertEqual(VNCSessionPreferences.verifiedVirtualDesktopSize(mac), 5)
+        XCTAssertEqual(VNCSessionPreferences.verifiedVirtualDesktopPixels(mac), .zero)
+        for height in [2376, 2528] {
+            let pixels = CGSize(width: 1320, height: height)
+            VNCSessionPreferences.setVerifiedVirtualDesktopSize(5, pixels: pixels, mac: mac)
+            XCTAssertEqual(VNCSessionPreferences.verifiedVirtualDesktopSize(mac), 5)
+            XCTAssertEqual(VNCSessionPreferences.verifiedVirtualDesktopPixels(mac), pixels)
+        }
+    }
+
     func testUnrelatedMacEditPreservesIndependentDisplaySizes() {
         let mac = UUID()
         defer { VNCSessionPreferences.clear(mac) }

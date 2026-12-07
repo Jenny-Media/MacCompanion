@@ -56,7 +56,8 @@ import Security
             let mac = fixture.original.id
             VNCSessionPreferences.setDesktopSize(4, mac: mac)
             VNCSessionPreferences.setVirtualDesktopSize(5, mac: mac)
-            VNCSessionPreferences.setVerifiedVirtualDesktopSize(5, mac: mac)
+            let verifiedPixels = CGSize(width: 1320, height: 2376)
+            VNCSessionPreferences.setVerifiedVirtualDesktopSize(5, pixels: verifiedPixels, mac: mac)
             VNCSessionPreferences.saveEditedDesktopSize(4, virtualSize: 4, mac: mac)
 
             var files = DirectLocalBackupStore.FileStorage()
@@ -88,6 +89,7 @@ import Security
             XCTAssertEqual(VNCSessionPreferences.virtualDesktopSize(mac), 5)
             XCTAssertEqual(VNCSessionPreferences.requestedDeviceDesktopSize(mac), 4)
             XCTAssertEqual(VNCSessionPreferences.verifiedVirtualDesktopSize(mac), 5)
+            XCTAssertEqual(VNCSessionPreferences.verifiedVirtualDesktopPixels(mac), verifiedPixels)
         }
     }
     func testInvalidOrNewerBackupsAreRejectedBeforeRestore() async throws {

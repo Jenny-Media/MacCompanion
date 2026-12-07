@@ -13,6 +13,7 @@
 - (void)desktopZoomGestureChanged:(UIPinchGestureRecognizer *)gesture;
 - (void)hideDesktopVisibilityBadge;
 - (void)updateConnectionChrome;
+- (void)prepareConnection;
 - (void)rememberViewport;
 - (void)restoreViewport;
 - (CGPoint)viewportCenter;
@@ -175,6 +176,28 @@
     XCTAssertEqual(session.sizeRequests, 0);
     [viewer stopViewer];
     XCTAssertTrue(badge.hidden);
+}
+
+- (void)testSameSizeReplacementShowsTheBadgeForItsFirstVerifiedFrame {
+    CompanionVNCViewer *viewer = [CompanionVNCViewer new]; [viewer loadViewIfNeeded];
+    ViewportSession *first = [ViewportSession new]; first.virtualDisplay = YES;
+    viewer.session = first;
+    viewer.view.frame = CGRectMake(0, 0, 440, 956);
+    [(UIView *)[viewer valueForKey:@"login"] setHidden:YES];
+    UIImage *image = [self syntheticFrame:CGSizeMake(960, 440)];
+    [viewer frame:image];
+    [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
+    UIView *badge = [viewer valueForKey:@"desktopVisibilityBadge"];
+    XCTAssertFalse(badge.hidden);
+    [viewer hideDesktopVisibilityBadge];
+
+    [viewer prepareConnection];
+    ViewportSession *replacement = [ViewportSession new]; replacement.virtualDisplay = YES;
+    viewer.session = replacement;
+    [viewer frame:image];
+    [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
+    XCTAssertFalse(badge.hidden);
+    [viewer stopViewer];
 }
 
 - (void)testDisplayPickerShowsArrangementDimensionsSelectionAndResolvesUpdatedIDs {

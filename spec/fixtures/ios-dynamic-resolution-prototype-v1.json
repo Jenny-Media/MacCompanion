@@ -507,7 +507,8 @@
   "deviceSizeLayoutProbe": {
     "initialLayoutCase": 2,
     "matchingLayout": "rotatedVirtualPresetLayout",
-    "probeAges": [0, 0.6, 1.6]
+    "probeAges": [0, 0.6, 1.6],
+    "partialReadUsesLayoutDeadline": true
   },
   "baselineRefreshPolicy": {
     "stallSeconds": 1,

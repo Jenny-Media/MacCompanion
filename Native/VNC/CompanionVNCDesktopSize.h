@@ -80,10 +80,12 @@ static inline bool CompanionVNCDesktopSizeForDeviceViewport(int preset, double p
     double longer = fmin(fmax(pixelWidth, pixelHeight), shorter * maxAspect);
     return CompanionVNCDesktopSizeForDevice(preset, longer, shorter, out);
 }
-static inline int CompanionVNCDesktopFallback(int requested, int lastVerified) {
+static inline int CompanionVNCDesktopFallback(int requested, int lastVerified,
+                                              CompanionVNCDesktopSize request, CompanionVNCDesktopSize working) {
     if (!CompanionVNCDesktopUsesDeviceSize(requested)) return 0;
-    return CompanionVNCDesktopPresetValid(lastVerified) && lastVerified != requested
-        ? lastVerified : CompanionVNCDesktopBalanced;
+    if (CompanionVNCDesktopPresetValid(lastVerified) && CompanionVNCDesktopSizeValid(working)
+        && (working.width != request.width || working.height != request.height)) return lastVerified;
+    return CompanionVNCDesktopBalanced;
 }
 static inline void CompanionVNCDesktopPut16(uint8_t *p, uint16_t v) { p[0] = v >> 8; p[1] = v; }
 static inline void CompanionVNCDesktopPut32(uint8_t *p, uint32_t v) {

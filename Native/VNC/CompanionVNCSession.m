@@ -1238,7 +1238,8 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
     // Boundaries requiring release/reconfiguration remain on the outer loop.
     [_lock lock];
     if (_desktopResizeHandoff && _desktopResizeInterrupted) { [_lock unlock]; return NO; }
-    BOOL waitingForVirtualLayout = _desktopResizeHandoff && _desktopResizeAwaiting
+    BOOL waitingForVirtualLayout = (_desktopResizeHandoff || (_desktopResizeRequiresOrientation && !_desktopResizeSelection))
+        && _desktopResizeAwaiting
         && _desktopResizeRequestWritten && _virtualImageStarted == 0;
     BOOL timingVirtualImage = [self virtualImagePendingLocked];
     double now = NSProcessInfo.processInfo.systemUptime;
@@ -1251,6 +1252,7 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
     }
     if (waitingForVirtualLayout && CompanionVNCVirtualLayoutTimedOut(now - _desktopResizeStarted, false)) {
         if (_failureStage != 117) _desktopResizeTimedOut++;
+        _desktopResizeVerificationFailed = YES;
         _failureStage = 117;
         [_lock unlock]; return NO;
     }
@@ -1844,7 +1846,9 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
         && [self matchesReplacementVirtualLayoutLocked];
     BOOL startsVirtualImage = _virtualImageStarted == 0 && (replacementLayout
         || (probeLayoutCandidate && !_desktopResizeSelection && matchingVirtualSize));
-    if (_virtualStartupDeadline == 0 && [self verifyingVirtualStartupSourceLocked] && !_replacementVirtualDisplayPreset
+    if (startsVirtualImage && replacementLayout) _virtualStartupDeadline = 0;
+    if (_virtualStartupDeadline == 0 && [self verifyingVirtualStartupSourceLocked] && !replacementLayout
+        && ![self waitingForReplacementVirtualImageLocked]
         && !_desktopResizePending && !_desktopResizeAwaiting && _running && _established && !_stopping && !_inputOnly
         && probeNewVirtual && decoded.count == 1 && (startupSourceChanged || changed || !_baselinePresented)) {
         [self armVirtualStartupDeadlineLocked];

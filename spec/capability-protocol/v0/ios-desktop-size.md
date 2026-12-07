@@ -56,7 +56,7 @@ sheet explaining that screen sharing may pause and open windows may move. Cancel
 keeps the current desktop. Switch Display uses the same explicit resize and
 verification as Display → Desktop Size. Revalidate the connection and orientation
 before sending the resize.
-After the first verified virtual frame, and when the actual framebuffer or
+After the first verified virtual frame of each connection, and when the framebuffer or
 available viewport dimensions change, briefly overlay Full desktop visible
 when all edges are visible (including letterboxing), or Cropped view when an
 edge is clipped. The upper-right badge shows a small schematic of the visible
@@ -68,10 +68,14 @@ also bring it back. Repeated frames, panning alone, and automatic viewport
 fitting do not restart it.
 
 If a device-specific request fails verification, try one replacement connection
-at the last verified size if different, or Balanced otherwise. Preserve the
-saved preference and report the effective size after the fallback frame.
-Skip automatic replacement while a borrowed Files transfer is active. An
-initial image timeout or socket failure before the resize is written keeps the
+at the last verified dimensions if they differ from the failed request, or
+Balanced otherwise. A verified device-size preset with unknown dimensions uses
+Balanced. Preserve the remembered preference and report the effective size after
+the fallback frame. Pending resize dimensions do not change the verified size
+used for fallback or rotation shortcuts. While a borrowed Files transfer is
+active, retire failed desktop streaming without closing its SSH connection.
+Show resize recovery after the transfer finishes. An initial image timeout or
+socket failure before the resize is written keeps the
 staged choice for retry and uses normal connection recovery. A connection loss
 alone is insufficient to verify that the Mac rejected a size. Trust failures,
 interruptions, and a failed fallback use their existing recovery paths.
@@ -274,15 +278,16 @@ Keep the existing bounded one-pixel layout probes available until the requested
 layout arrives. A stale reply keeps the original twenty-second layout deadline.
 A different host-selected size is reported as different, not accepted. Physical
 monitor selection retains its six-second layout bound. Virtual display creation
-and same-mode virtual resizing allow twenty seconds for layout; do not apply the
-physical-monitor timeout to host display creation. On timeout recover the current
-baseline, or end a pending mode change with its specific recovery. Once the exact
+and same-mode virtual resizing allow twenty seconds for layout. Device-size
+requests retain this deadline during a partial message read. On timeout recover
+the current baseline, or end a pending mode change with its specific recovery. Once the exact
 virtual layout arrives, allow thirty seconds for the complete first image and
 expire after eight seconds without progress. If recovery from a first-image
 timeout opens a new connection that reports the requested virtual layout
 already in place, apply the same image deadlines from the first matching
-layout on that connection. The replacement may adopt those validated dimensions
-within the framebuffer limits even if it has sent no resize request. The first
+layout on that connection, including a fallback to a working size. The replacement
+may adopt those validated dimensions within the framebuffer limits even if it has
+sent no resize request. The first
 matching report retires any already presented or queued startup image and its
 coverage. Only a fresh matching image can finish the switch. Complete
 coverage at stale dimensions cannot pause reads while the matching image is

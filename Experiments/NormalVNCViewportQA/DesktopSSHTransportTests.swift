@@ -296,10 +296,11 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
         for _ in 0..<400 { if predicate() { return }; try await Task.sleep(for: .milliseconds(25)) }
         XCTFail(label); throw POSIXError(.ETIMEDOUT)
     }
-    private func open(_ server: DesktopSSHServer, password: String = "synthetic-only") async throws -> DirectDesktopSSHTunnel {
+    private func open(_ server: DesktopSSHServer, password: String = "synthetic-only",
+                      coordinatorOwnsParent: Bool = false) async throws -> DirectDesktopSSHTunnel {
         let trusted = server.hostKey
         return try await DirectDesktopSSHTunnel.open(addresses: ["127.0.0.1"], sshPort: server.port, screenSharingPort: server.screenPort,
-            username: "synthetic", password: password, validateHost: { key in
+            username: "synthetic", password: password, coordinatorOwnsParent: coordinatorOwnsParent, validateHost: { key in
                 guard key == trusted else { throw TerminalSecretStore.Failure.changedKey }
             })
     }
@@ -512,6 +513,22 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
         XCTAssertEqual(server.record.count("peerCleanup"), 1)
         XCTAssertEqual(server.record.count("prematureParentClose"), 0)
         let active = try await server.activeClients(); XCTAssertEqual(active, 0)
+        try await server.close()
+    }
+    func testCoordinatorOwnedParentKeepsAnotherSSHChannelAliveAfterTheDesktopEnds() async throws {
+        let server = DesktopSSHServer(.retiring); try await server.start()
+        let tunnel = try await open(server, coordinatorOwnsParent: true)
+        let connection = try await tunnel.client.createDirectTCPIPChannel(using: .init(
+            targetHost: "127.0.0.1", targetPort: server.screenPort,
+            originatorAddress: SocketAddress(ipAddress: "127.0.0.1", port: 0))) { @Sendable channel in
+                channel.eventLoop.makeSucceededFuture(())
+            }
+        tunnel.cancelReads()
+        try await wait("The desktop channel should finish its EOF exchange") { !tunnel.remote.isActive }
+        XCTAssertTrue(connection.isActive)
+        let active = try await server.activeClients(); XCTAssertEqual(active, 1)
+        await tunnel.close()
+        XCTAssertFalse(connection.isActive)
         try await server.close()
     }
     func testUnresponsiveRetirementIsBoundedAndClosesEveryOwnedChannel() async throws {

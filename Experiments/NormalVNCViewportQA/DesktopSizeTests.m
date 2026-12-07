@@ -131,6 +131,7 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
 @property BOOL requestedResume;
 @property NSUInteger startCount;
 @property NSInteger simulatedOrientationPreset;
+@property CGSize simulatedLandscapePixels;
 @property BOOL captureRotationSheet;
 @property UIAlertController *rotationSheet;
 @end
@@ -138,6 +139,10 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
 - (void)presentMenu:(NSString *)title sections:(NSArray *)sections { self.menuTitle=title; self.menuSections=sections; }
 - (void)startResuming:(BOOL)resuming { self.startCount++; self.requestedResume=resuming; [self setValue:@YES forKey:@"starting"]; }
 - (NSInteger)devicePresetForSceneOrientation { return self.simulatedOrientationPreset; }
+- (CGSize)deviceDesktopViewportPixelsForPreset:(NSInteger)preset {
+    if (preset == CompanionVNCDesktopMatchDevice && self.simulatedLandscapePixels.width > 0) return self.simulatedLandscapePixels;
+    return [super deviceDesktopViewportPixelsForPreset:preset];
+}
 - (void)presentViewController:(UIViewController *)controller animated:(BOOL)animated completion:(void (^)(void))completion {
     if (self.captureRotationSheet && [controller isKindOfClass:UIAlertController.class]) {
         self.rotationSheet = (UIAlertController *)controller;
@@ -203,7 +208,7 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
         [viewer setValue:@4 forKeyPath:@"displayHandoff.previousPreset"];
         __block NSInteger saved = 0, verified = 0;
         viewer.desktopSizeSelectionHandler = ^(NSInteger preset) { saved = preset; };
-        viewer.desktopSizeVerifiedHandler = ^(NSInteger preset) { verified = preset; };
+        viewer.desktopSizeVerifiedHandler = ^(NSInteger preset, CGSize pixels) { verified = preset; };
 
         session.snapshot = @{@"probeRequestWritten": @YES};
         [viewer finishDisplayModeAttemptWithFailure:117];
@@ -265,6 +270,88 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
         }
         [viewer stopViewer];
     }
+}
+
+- (void)testDeviceSizeFallbackReusesVerifiedPixelsAndAdoptsMatchingLayout {
+    DesktopSizeSession *previous = [DesktopSizeSession new];
+    DesktopSizeViewer *viewer = [self viewerWithSession:previous];
+    BOOL phone = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone;
+    NSInteger preset = phone ? CompanionVNCDesktopPortrait : CompanionVNCDesktopMatchDevice;
+    NSDictionary *portrait = self.fixture[@"rotatedVirtualPresetLayout"];
+    NSDictionary *landscape = self.fixture[@"layoutCases"][2];
+    NSDictionary *layout = phone ? portrait : landscape;
+    NSDictionary *stale = phone ? landscape : portrait;
+    CGSize verified = CGSizeMake([layout[@"pixelWidth"] intValue], [layout[@"pixelHeight"] intValue]);
+    viewer.verifiedVirtualDesktopSizePreset = preset;
+    viewer.verifiedVirtualDesktopPixels = verified;
+    previous.devicePortraitViewportPixels = CGSizeMake(1320, 2376);
+    previous.deviceLandscapeViewportPixels = CGSizeMake(2528, 1248);
+    previous.snapshot = @{@"probeRequestWritten": @YES};
+    [viewer setValue:@(CompanionVNCDisplayHandoffPhaseWaitingForResize) forKeyPath:@"displayHandoff.phase"];
+    [viewer setValue:@(preset) forKeyPath:@"displayHandoff.targetPreset"];
+    [viewer finishDisplayModeAttemptWithFailure:120];
+    XCTAssertTrue(viewer.requestedResume);
+    [viewer prepareConnection];
+    CompanionVNCSession *replacement = viewer.session;
+    XCTAssertEqual(replacement.replacementVirtualDisplayPreset, preset);
+    CGSize pixels = phone ? replacement.devicePortraitViewportPixels : replacement.deviceLandscapeViewportPixels;
+    XCTAssertTrue(CGSizeEqualToSize(pixels, verified));
+
+    int pair[2]; XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+    rfbClient *client = rfbGetClient(8, 3, 4);
+    client->sock = pair[0]; client->width = [stale[@"pixelWidth"] intValue]; client->height = [stale[@"pixelHeight"] intValue];
+    [replacement configureClient:client];
+    XCTAssertTrue([replacement allocate:client]);
+    for (NSString *key in @[@"running", @"established", @"inputReady", @"appleGestureServer"])
+        [replacement setValue:@YES forKey:key];
+    [self deliverLayout:stale session:replacement client:client peer:pair[1]];
+    XCTAssertTrue(replacement.waitingForVirtualStartupImage);
+    [self deliverLayout:layout session:replacement client:client peer:pair[1]];
+    XCTAssertEqual(client->width, (int)verified.width);
+    XCTAssertEqual(client->height, (int)verified.height);
+    XCTAssertFalse(replacement.waitingForVirtualStartupImage);
+    XCTAssertTrue(replacement.waitingForReplacementVirtualImage);
+    XCTAssertFalse(replacement.desktopFrameReady);
+    replacement.stateHandler = nil;
+    [replacement finish:@"Disconnected"];
+    rfbClientCleanup(client); close(pair[1]);
+    [viewer stopViewer];
+}
+
+- (void)testRejectedStagedSizeKeepsRememberedChoiceThroughMirrorRoundTrip {
+    DesktopSizeSession *initial = [DesktopSizeSession new];
+    initial.snapshot = self.physicalSnapshot;
+    DesktopSizeViewer *viewer = [self viewerWithSession:initial];
+    viewer.captureRotationSheet = YES;
+    viewer.restoredDesktopSizePreset = 0;
+    viewer.preferredVirtualDesktopSizePreset = CompanionVNCDesktopMoreSpace;
+    viewer.requestedVirtualDesktopSizePreset = CompanionVNCDesktopMatchDevice;
+    viewer.verifiedVirtualDesktopSizePreset = CompanionVNCDesktopBalanced;
+    __block NSInteger remembered = CompanionVNCDesktopMoreSpace;
+    viewer.desktopSizeSelectionHandler = ^(NSInteger preset) { if (preset > 0) remembered = preset; };
+    [viewer performControlAction:@{@"kind": @"virtualDisplay"}];
+    XCTAssertTrue([viewer acceptCurrentDisplayModeConfirmation]);
+    XCTAssertEqualObjects([viewer valueForKeyPath:@"displayHandoff.targetPreset"], @(CompanionVNCDesktopMatchDevice));
+    initial.snapshot = @{@"probeRequestWritten": @YES};
+    [viewer finishDisplayModeAttemptWithFailure:117];
+    XCTAssertEqual(viewer.requestedVirtualDesktopSizePreset, 0);
+    XCTAssertEqual(viewer.preferredVirtualDesktopSizePreset, CompanionVNCDesktopMoreSpace);
+    DesktopSizeSession *fallback = [DesktopSizeSession new]; fallback.usable = YES; fallback.available = YES;
+    fallback.snapshot = self.acceptedSnapshot;
+    viewer.session = fallback;
+    [viewer completeDisplayModeVerified:YES];
+    XCTAssertEqual(remembered, CompanionVNCDesktopMoreSpace);
+    [viewer performControlAction:@{@"kind": @"mirrorDisplay"}];
+    XCTAssertTrue([viewer acceptCurrentDisplayModeConfirmation]);
+    [viewer finishMirrorCleanup];
+    DesktopSizeSession *mirror = [DesktopSizeSession new]; mirror.usable = YES; mirror.available = YES;
+    mirror.snapshot = self.physicalSnapshot;
+    viewer.session = mirror;
+    [viewer completeDisplayModeVerified:YES];
+    [viewer performControlAction:@{@"kind": @"virtualDisplay"}];
+    XCTAssertTrue([viewer acceptCurrentDisplayModeConfirmation]);
+    XCTAssertEqualObjects([viewer valueForKeyPath:@"displayHandoff.targetPreset"], @(CompanionVNCDesktopMoreSpace));
+    [viewer stopViewer];
 }
 
 - (DesktopSizeViewer *)viewerWithSession:(DesktopSizeSession *)session {
@@ -360,6 +447,7 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     session.snapshot = @{@"layoutVirtual": @YES, @"layoutCount": @1, @"layoutWidth": @2528, @"layoutHeight": @1248,
         @"framebufferWidth": @2528, @"framebufferHeight": @1248};
     viewer.verifiedVirtualDesktopSizePreset = CompanionVNCDesktopMatchDevice;
+    viewer.verifiedVirtualDesktopPixels = session.deviceLandscapeViewportPixels;
     [(UIView *)[viewer valueForKey:@"login"] setHidden:YES];
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(100, 50)];
     [viewer frame:[renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {}]];
@@ -453,6 +541,25 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     XCTAssertFalse(shortcut.hidden);
     [viewer stopViewer];
     XCTAssertTrue(shortcut.hidden);
+}
+
+- (void)testUnwrittenResizeKeepsRotationShortcutForTheVerifiedGeometry {
+    if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone) return;
+    DesktopSizeSession *session = [DesktopSizeSession new];
+    DesktopSizeViewer *viewer = [self viewerWithDeviceLandscape:session];
+    viewer.restoredDesktopSizePreset = CompanionVNCDesktopMatchDevice;
+    UIButton *shortcut = [viewer valueForKey:@"desktopRotationButton"];
+    [self layoutViewer:viewer inDeviceOrientation:CompanionVNCDesktopMatchDevice];
+    viewer.simulatedLandscapePixels = CGSizeMake(2528, 1116);
+    XCTAssertTrue([viewer applyDesktopSizePreset:CompanionVNCDesktopMatchDevice]);
+    XCTAssertTrue(CGSizeEqualToSize(session.deviceLandscapeViewportPixels, viewer.simulatedLandscapePixels));
+    [viewer becameInactive];
+    [viewer foregrounded];
+    [self layoutViewer:viewer inDeviceOrientation:CompanionVNCDesktopMatchDevice];
+    [self layoutViewer:viewer inDeviceOrientation:CompanionVNCDesktopPortrait];
+    XCTAssertFalse(shortcut.hidden);
+    XCTAssertEqualObjects(shortcut.configuration.title, @"Switch to Portrait");
+    [viewer stopViewer];
 }
 - (NSArray *)kindsInSections:(NSArray *)sections {
     NSMutableArray *kinds=[NSMutableArray new];
@@ -2178,6 +2285,36 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
         viewer.disconnectHandler = nil; [viewer stopViewer];
     }
 }
+- (void)testBorrowedFilesFinishesBeforeTheViewerClosesTheTunnelAndShowsRecovery {
+    DesktopSizeSession *session = [DesktopSizeSession new]; session.snapshot = self.physicalSnapshot;
+    DesktopSizeViewer *viewer = [self viewerWithSession:session];
+    viewer.preferredVirtualDesktopSizePreset = CompanionVNCDesktopMatchDevice;
+    [viewer setValue:@(CompanionVNCDisplayHandoffPhaseConnecting) forKeyPath:@"displayHandoff.phase"];
+    [viewer setValue:@(CompanionVNCDesktopMatchDevice) forKeyPath:@"displayHandoff.targetPreset"];
+    session.displayHandoffInputBlocked = YES;
+    [viewer updateDisplayModeRestoration];
+    XCTAssertEqual(session.requests, 1);
+    session.snapshot = @{@"probeRequestWritten": @YES, @"probeOutcome": @1};
+    session.expiredStage = 120;
+    __block BOOL transferring = YES;
+    __block NSUInteger disconnects = 0;
+    viewer.filesTransferActiveHandler = ^BOOL { return transferring; };
+    viewer.disconnectHandler = ^{ disconnects++; };
+
+    NSUInteger generation = [[viewer valueForKeyPath:@"displayHandoff.verificationGeneration"] unsignedIntegerValue];
+    [viewer checkVirtualDisplayHandoffDeadline:session generation:generation];
+    [viewer finishDeferredDisplayFailureAfterFiles];
+    XCTAssertEqualObjects([viewer valueForKey:@"deferredDisplayFailure"], @120);
+    XCTAssertEqual(disconnects, 0);
+    XCTAssertEqual(viewer.startCount, 0);
+    transferring = NO;
+    [viewer finishDeferredDisplayFailureAfterFiles];
+    [viewer finishDeferredDisplayFailureAfterFiles];
+    XCTAssertEqual(disconnects, 1);
+    XCTAssertEqual(viewer.startCount, 0);
+    XCTAssertEqualObjects([viewer valueForKeyPath:@"lastConnectionFailure.displayModeFailureStage"], @120);
+    [viewer stopViewer];
+}
 - (void)testInterruptedQueuedVirtualSwitchReplacesOwnerOnForegroundReturn {
     XCTAssertTrue([self.fixture[@"displayModeHandoffPolicy"][@"foregroundReplacesInterruptedVirtualOwner"] boolValue]);
     for (NSNumber *backgrounded in @[@NO, @YES]) {
@@ -2417,6 +2554,48 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     XCTAssertEqualObjects(session.diagnosticCounters[@"failureStage"], @117);
     XCTAssertEqualObjects(session.diagnosticCounters[@"probeTimedOut"], @1);
     [session finish:@"Disconnected"]; rfbClientCleanup(client); close(pair[1]);
+}
+- (void)testLiveDeviceLayoutDeadlineAppliesDuringAPartialMessage {
+    NSDictionary *policy = self.fixture[@"deviceSizeLayoutProbe"];
+    XCTAssertTrue([policy[@"partialReadUsesLayoutDeadline"] boolValue]);
+    double deadline = [self.fixture[@"displayModeHandoffPolicy"][@"virtualLayoutDeadlineSeconds"] doubleValue];
+    for (NSNumber *reachesDeadline in @[@NO, @YES]) {
+        int pair[2]; XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+        CompanionVNCSession *session = [CompanionVNCSession new];
+        rfbClient *client = rfbGetClient(8, 3, 4);
+        client->sock = pair[0]; client->width = 1600; client->height = 1200;
+        [session configureClient:client]; XCTAssertTrue([session allocate:client]);
+        [self deliverLayout:self.fixture[@"layoutCases"][2] session:session client:client peer:pair[1]];
+        for (NSString *key in @[@"running", @"established", @"inputReady", @"appleGestureServer"])
+            [session setValue:@YES forKey:key];
+        session.devicePortraitViewportPixels = CGSizeMake(1320, 2376);
+        XCTAssertTrue([session requestDesktopSizePreset:CompanionVNCDesktopPortrait]);
+        [session setValue:@NO forKey:@"releaseInputRequested"];
+        XCTAssertTrue([session processDesktopSizeChange:client]);
+        XCTAssertTrue([session installDesktopReadService:client]);
+        client->readTimeout = 1; // Compress the ordinary socket deadline.
+        if (reachesDeadline.boolValue)
+            [session setValue:@(NSProcessInfo.processInfo.systemUptime - deadline + 0.2) forKey:@"desktopResizeStarted"];
+        uint8_t type = rfbFramebufferUpdate;
+        XCTAssertEqual(write(pair[1], &type, 1), 1);
+        dispatch_group_t writer = dispatch_group_create();
+        int peer = pair[1];
+        if (!reachesDeadline.boolValue) {
+            dispatch_group_enter(writer);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC),
+                dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                uint8_t remainder[3] = {0};
+                XCTAssertEqual(write(peer, remainder, sizeof(remainder)), sizeof(remainder));
+                dispatch_group_leave(writer);
+            });
+        }
+        XCTAssertEqual([session handleServerMessage:client], !reachesDeadline.boolValue);
+        XCTAssertEqualObjects(session.diagnosticCounters[@"failureStage"], reachesDeadline.boolValue ? @117 : @0);
+        XCTAssertEqualObjects(session.diagnosticCounters[@"probeVerificationFailed"], reachesDeadline);
+        XCTAssertEqual(dispatch_group_wait(writer, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)), 0);
+        [session finish:@"Disconnected"];
+        rfbClientCleanup(client); close(peer);
+    }
 }
 - (void)testRotatedVirtualLayoutStartsImageBudgetAndRequiresFreshPortraitPixels {
     int pair[2]; XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);

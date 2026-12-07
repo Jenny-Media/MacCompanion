@@ -50,9 +50,10 @@ typedef NS_ENUM(NSInteger, CompanionVNCRecoveryPhase) {
 @property(nonatomic) NSInteger restoredDesktopSizePreset;
 @property(nonatomic) NSInteger preferredVirtualDesktopSizePreset;
 @property(nonatomic) NSInteger verifiedVirtualDesktopSizePreset;
+@property(nonatomic) CGSize verifiedVirtualDesktopPixels;
 @property(nonatomic) NSInteger requestedVirtualDesktopSizePreset;
 @property(nonatomic, copy, nullable) void (^desktopSizeSelectionHandler)(NSInteger preset);
-@property(nonatomic, copy, nullable) void (^desktopSizeVerifiedHandler)(NSInteger preset);
+@property(nonatomic, copy, nullable) void (^desktopSizeVerifiedHandler)(NSInteger preset, CGSize pixels);
 @property(nonatomic, copy, nullable) void (^desktopSizeRejectedHandler)(NSInteger preset);
 @property(nonatomic, copy) NSArray<NSDictionary *> *quickActions;
 @property(nonatomic, copy, nullable) NSArray<NSDictionary *> * (^quickActionsProvider)(BOOL inputOnly);
@@ -117,6 +118,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCRecoveryPhase) {
 - (void)finishMirrorCleanup;
 - (void)showConnectionFailure;
 - (void)showConnectionFailureStage:(NSInteger)stage;
+- (void)finishDeferredDisplayFailureAfterFiles;
 - (void)showConnectionProgress:(NSString *)message;
 - (void)showAttemptingAddress:(nullable NSString *)address;
 - (void)showRecoveryStage:(NSInteger)stage;
