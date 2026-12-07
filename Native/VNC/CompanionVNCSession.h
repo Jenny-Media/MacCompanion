@@ -29,8 +29,10 @@ typedef UIImage CompanionVNCImage;
 @property(nonatomic) BOOL displayHandoffInputBlocked;
 /// Set before connecting a fresh owner that will verify a Virtual Display handoff.
 @property(nonatomic) BOOL prioritizeVirtualDisplayHandoff;
-/// Requested preset carried by a replacement after a Virtual Display first-image timeout.
+/// Requested preset carried by a replacement while it verifies its virtual desktop.
 @property(nonatomic) NSInteger replacementVirtualDisplayPreset;
+/// Exact verified geometry for a working-size retry, set before connecting.
+@property(nonatomic) CGSize replacementVirtualDisplayPixels;
 @property(nonatomic, readonly) BOOL waitingForReplacementVirtualImage;
 @property(nonatomic, readonly) BOOL waitingForVirtualStartupImage;
 /// The expired phase of a mode switch or its replacement, or zero while it can proceed.

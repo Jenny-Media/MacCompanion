@@ -45,7 +45,10 @@ connection. Edits to other Mac settings preserve the default size and the
 shortcut's remembered virtual size. A verified layout and complete image
 promote the request to the saved virtual size, including when a Virtual Display
 shortcut starts the connection. An explicit Mirror Mac Screen default remains
-Mirror. A rejected request leaves the previous saved sizes in place.
+Mirror. The editor shows the default or pending size while Virtual Display is
+selected. A device size remembered by a shortcut still needs verification when
+selected to replace a Virtual Display default. A rejected request leaves the
+previous saved sizes in place.
 
 Rotation, keyboard, composer, Fit and Zoom refit the local viewport and preserve
 the session and host window positions. On iPhone, after rotating to a different
@@ -55,7 +58,12 @@ disappears after five seconds or when rotating back. A tap opens a confirmation
 sheet explaining that screen sharing may pause and open windows may move. Cancel
 keeps the current desktop. Switch Display uses the same explicit resize and
 verification as Display → Desktop Size. Revalidate the connection and orientation
-before sending the resize.
+before sending the resize. Evaluate the rotation shortcut after layout releases
+any active pointer gesture. The Desktop Size checkmark follows the active
+verified host geometry and identifies one active preset. If the locally
+available space has changed, the selected row shows the dimensions a new
+request would use. Refresh the menu before applying a selection whose shown
+dimensions no longer match the viewport.
 After the first verified virtual frame of each connection, and when the framebuffer or
 available viewport dimensions change, briefly overlay Full desktop visible
 when all edges are visible (including letterboxing), or Cropped view when an
@@ -69,15 +77,20 @@ fitting do not restart it.
 
 If a device-specific request fails verification, try one replacement connection
 at the last verified dimensions if they differ from the failed request, or
-Balanced otherwise. A verified device-size preset with unknown dimensions uses
+Balanced otherwise. Preserve the exact orientation even when the Mac rotated a
+fixed preset. Older saved fixed presets without dimensions use their normal
+preset geometry. A verified device-size preset with unknown dimensions uses
 Balanced. Preserve the remembered preference and report the effective size after
 the fallback frame. Pending resize dimensions do not change the verified size
 used for fallback or rotation shortcuts. While a borrowed Files transfer is
-active, retire failed desktop streaming without closing its SSH connection.
-Show resize recovery after the transfer finishes. An initial image timeout or
-socket failure before the resize is written keeps the
-staged choice for retry and uses normal connection recovery. A connection loss
-alone is insufficient to verify that the Mac rejected a size. Trust failures,
+active, close the failed desktop stream's forwarded channel and keep the shared
+SSH connection available to Files. Offer the working-size retry after the
+transfer finishes when verification failed, using the existing bounded session
+login if available. If the desktop stream closes after the resize is written
+without a verification failure, preserve the transfer, keep the staged choice,
+and offer normal connection recovery when the transfer finishes. An initial
+image timeout or socket failure before the resize is written keeps the staged
+choice for retry and uses normal connection recovery. Trust failures,
 interruptions, and a failed fallback use their existing recovery paths.
 
 Explicit successful virtual changes are saved
@@ -216,9 +229,16 @@ the previous saved size. Stage 121 is the interruption fallback when the viewer
 cannot resume the display switch with its existing login. Keep the previous
 choice and offer an explicit retry. The interrupted owner is retired.
 Once the request is written, an owner-bound foreground watchdog enforces the
-same layout and image budgets even when a socket operation is blocked.
-Interruptions invalidate the old timer. Resumed verification gets its own
-bounded timer on that owner. Preserve
+same layout and image budgets even when a socket operation is blocked. This
+includes device-size requests on an existing Virtual Display connection.
+Preparing and writing a live device-size request has its own twenty-second
+transport bound. Expiry before the write completes uses ordinary connection
+recovery.
+Interruptions invalidate the old timer. An interrupted live request is canceled
+at a message boundary. The ordinary recovery baseline does not time out while
+inactive. On return, bound the time for that owner to recover its input and
+baseline. Resumed mode-switch verification gets its own bounded timer
+on its replacement owner. Preserve
 these failures across intentional stop callbacks and manual retry, including
 pre-frame failures. Stop/reconnect errors cannot replace them with a generic
 connection-ended notice. Keep bounded numeric target, attempt, phase and last

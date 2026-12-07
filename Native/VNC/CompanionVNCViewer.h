@@ -61,6 +61,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCRecoveryPhase) {
 @property(nonatomic, copy, nullable) void (^appSettingsHandler)(void);
 @property(nonatomic, copy, nullable) void (^filesHandler)(void);
 @property(nonatomic, copy, nullable) BOOL (^filesTransferActiveHandler)(void);
+/// Retires the forwarded desktop stream while Files still owns the SSH connection.
+@property(nonatomic, copy, nullable) void (^retireDesktopStreamHandler)(void);
 @property(nonatomic, copy, nullable) void (^accessHandler)(void);
 @property(nonatomic, copy, nullable) UIViewController * (^identityVerificationGuide)(void);
 @property(nonatomic, copy, nullable) BOOL (^accessEditingAllowed)(void);

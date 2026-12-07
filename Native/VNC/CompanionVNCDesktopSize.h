@@ -80,6 +80,20 @@ static inline bool CompanionVNCDesktopSizeForDeviceViewport(int preset, double p
     double longer = fmin(fmax(pixelWidth, pixelHeight), shorter * maxAspect);
     return CompanionVNCDesktopSizeForDevice(preset, longer, shorter, out);
 }
+static inline bool CompanionVNCDesktopSizeForVerifiedPixels(int preset, double pixelWidth, double pixelHeight,
+                                                            CompanionVNCDesktopSize *out) {
+    CompanionVNCDesktopSize size;
+    if (!out || !CompanionVNCDesktopSizeForDeviceViewport(preset, pixelWidth, pixelHeight, &size)) return false;
+    if (pixelWidth == size.width * 2 && pixelHeight == size.height * 2) {
+        *out = size;
+        return true;
+    }
+    if (!CompanionVNCDesktopUsesDeviceSize(preset) && pixelWidth == size.height * 2 && pixelHeight == size.width * 2) {
+        *out = (CompanionVNCDesktopSize){size.height, size.width};
+        return true;
+    }
+    return false;
+}
 static inline int CompanionVNCDesktopFallback(int requested, int lastVerified,
                                               CompanionVNCDesktopSize request, CompanionVNCDesktopSize working) {
     if (!CompanionVNCDesktopUsesDeviceSize(requested)) return 0;

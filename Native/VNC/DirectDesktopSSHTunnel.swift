@@ -147,6 +147,11 @@ final class DirectDesktopSSHTunnel: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         if cancellationSocket >= 0 { _ = shutdown(cancellationSocket, SHUT_RDWR) }
     }
+    func retireDesktopStream() {
+        cancelReads()
+        // Trigger forwarded EOF even when backpressure has stopped bridge reads.
+        bridge.close(promise: nil)
+    }
     func close() async {
         // Native input has retired. Let the bridge drain to EOF and send SSH
         // EOF before closing the parent; SSH channel close awaits the peer's

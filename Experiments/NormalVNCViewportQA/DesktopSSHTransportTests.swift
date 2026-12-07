@@ -523,8 +523,12 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
             originatorAddress: SocketAddress(ipAddress: "127.0.0.1", port: 0))) { @Sendable channel in
                 channel.eventLoop.makeSucceededFuture(())
             }
-        tunnel.cancelReads()
+        let consumer = tunnel.takeSocket()
+        XCTAssertGreaterThanOrEqual(consumer, 0)
+        Darwin.close(consumer) // The native worker has already exited.
+        tunnel.retireDesktopStream()
         try await wait("The desktop channel should finish its EOF exchange") { !tunnel.remote.isActive }
+        XCTAssertEqual(server.record.count("forwardedEOF"), 1)
         XCTAssertTrue(connection.isActive)
         let active = try await server.activeClients(); XCTAssertEqual(active, 1)
         await tunnel.close()

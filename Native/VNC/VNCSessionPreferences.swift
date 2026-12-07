@@ -199,10 +199,13 @@ struct VNCQuickAction: Codable, Identifiable, Equatable, Sendable {
     }
     static func saveEditedDesktopSize(_ selection: Int, virtualSize: Int, mac id: UUID) {
         let workingVirtualSize = virtualDesktopSize(id)
-        let requested = (4...5).contains(virtualSize) && virtualSize != workingVirtualSize ? virtualSize : nil
+        let previous = desktopSize(id)
+        let changesVirtualDefault = previous != 0 && selection == virtualSize && selection != previous
+        let needsVerification = virtualSize != workingVirtualSize || changesVirtualDefault
+            || requestedDeviceDesktopSize(id) == virtualSize
+        let requested = (4...5).contains(virtualSize) && needsVerification ? virtualSize : nil
         var defaultSize = selection
         if requested != nil && selection != 0 {
-            let previous = desktopSize(id)
             defaultSize = previous == 0 ? workingVirtualSize : previous
         }
         setDesktopSize(defaultSize, mac: id)
@@ -225,20 +228,20 @@ struct VNCQuickAction: Codable, Identifiable, Equatable, Sendable {
             ?? UserDefaults.standard.integer(forKey: key)
         return virtualDesktopSizes.contains(value) ? value : 0
     }
-    private static func verifiedDeviceDesktopPixels(_ id: UUID) -> VerifiedDesktopPixels? {
+    private static func verifiedDesktopPixels(_ id: UUID) -> VerifiedDesktopPixels? {
         let key = prefix(id) + "verified-virtual-desktop-size"
         guard let fields = UserDefaults.standard.array(forKey: key) as? [Int], fields.count == 3 else { return nil }
         let pixels = VerifiedDesktopPixels(width: fields[1], height: fields[2])
-        return pixels.matchesDevicePreset(fields[0]) ? pixels : nil
+        return pixels.matchesPreset(fields[0]) ? pixels : nil
     }
     static func verifiedVirtualDesktopPixels(_ id: UUID) -> CGSize {
-        verifiedDeviceDesktopPixels(id)?.size ?? .zero
+        verifiedDesktopPixels(id)?.size ?? .zero
     }
     static func setVerifiedVirtualDesktopSize(_ value: Int?, pixels: CGSize = .zero, mac id: UUID) {
         if let value, !virtualDesktopSizes.contains(value) { return }
         let key = prefix(id) + "verified-virtual-desktop-size"
         if let value, let width = Int(exactly: pixels.width), let height = Int(exactly: pixels.height),
-           VerifiedDesktopPixels(width: width, height: height).matchesDevicePreset(value) {
+           VerifiedDesktopPixels(width: width, height: height).matchesPreset(value) {
             let fields = [value, width, height]
             guard (UserDefaults.standard.array(forKey: key) as? [Int]) != fields else { return }
             UserDefaults.standard.set(fields, forKey: key)
@@ -252,11 +255,10 @@ struct VNCQuickAction: Codable, Identifiable, Equatable, Sendable {
         let height: Int
         var size: CGSize { CGSize(width: width, height: height) }
 
-        func matchesDevicePreset(_ preset: Int) -> Bool {
-            guard (4...5).contains(preset) else { return false }
+        func matchesPreset(_ preset: Int) -> Bool {
+            guard (1...5).contains(preset) else { return false }
             var points = CompanionVNCDesktopSize()
-            return CompanionVNCDesktopSizeForDeviceViewport(Int32(preset), Double(width), Double(height), &points)
-                && Int(points.width) * 2 == width && Int(points.height) * 2 == height
+            return CompanionVNCDesktopSizeForVerifiedPixels(Int32(preset), Double(width), Double(height), &points)
         }
     }
     struct LocalDesktopSizes: Codable {
@@ -272,14 +274,14 @@ struct VNCQuickAction: Codable, Identifiable, Equatable, Sendable {
             requested = VNCSessionPreferences.requestedDeviceDesktopSize(id)
             let lastVerified = VNCSessionPreferences.verifiedVirtualDesktopSize(id)
             verified = lastVerified == 0 ? nil : lastVerified
-            verifiedPixels = VNCSessionPreferences.verifiedDeviceDesktopPixels(id)
+            verifiedPixels = VNCSessionPreferences.verifiedDesktopPixels(id)
         }
 
         var isValid: Bool {
             (0...5).contains(desktop) && (1...5).contains(virtual)
                 && (requested.map { (4...5).contains($0) } ?? true)
                 && (verified.map { (1...5).contains($0) } ?? true)
-                && (verifiedPixels?.matchesDevicePreset(verified ?? 0) ?? true)
+                && (verifiedPixels?.matchesPreset(verified ?? 0) ?? true)
         }
 
         @MainActor func apply(to id: UUID) {

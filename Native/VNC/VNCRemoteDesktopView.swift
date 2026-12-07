@@ -130,6 +130,9 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
         viewer.filesTransferActiveHandler = { [weak coordinator = context.coordinator] in
             MainActor.assumeIsolated { coordinator?.files.isBorrowed == true && coordinator?.files.transferActive == true }
         }
+        viewer.retireDesktopStreamHandler = { [weak coordinator = context.coordinator] in
+            MainActor.assumeIsolated { coordinator?.retireDesktopStream() }
+        }
         context.coordinator.files.activityChanged = { [weak coordinator = context.coordinator] value in
             coordinator?.filesActivityChanged(value)
         }
@@ -569,6 +572,9 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
             if let controller, let panel = viewer?.connectionPanelHost { panel.finishTrust(controller) }
             else { controller?.dismiss(animated: false) }
             reply?.resume(returning: accepted)
+        }
+        func retireDesktopStream() {
+            tunnel?.retireDesktopStream()
         }
         func disconnect() {
             retireTrackpadVolume()

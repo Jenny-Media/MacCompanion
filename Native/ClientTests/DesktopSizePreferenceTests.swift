@@ -91,6 +91,21 @@ import XCTest
         }
     }
 
+    func testVerifiedRotatedFixedGeometrySurvivesLocalRestore() throws {
+        let mac = UUID()
+        defer { VNCSessionPreferences.clear(mac) }
+        let rotated = CGSize(width: 1600, height: 2560)
+        VNCSessionPreferences.setVerifiedVirtualDesktopSize(2, pixels: rotated, mac: mac)
+        XCTAssertEqual(VNCSessionPreferences.verifiedVirtualDesktopPixels(mac), rotated)
+        let archive = try JSONEncoder().encode(VNCSessionPreferences.LocalDesktopSizes(mac: mac))
+        let restored = try JSONDecoder().decode(VNCSessionPreferences.LocalDesktopSizes.self, from: archive)
+        XCTAssertTrue(restored.isValid)
+        VNCSessionPreferences.setVerifiedVirtualDesktopSize(nil, mac: mac)
+        restored.apply(to: mac)
+        XCTAssertEqual(VNCSessionPreferences.verifiedVirtualDesktopSize(mac), 2)
+        XCTAssertEqual(VNCSessionPreferences.verifiedVirtualDesktopPixels(mac), rotated)
+    }
+
     func testUnrelatedMacEditPreservesIndependentDisplaySizes() {
         let mac = UUID()
         defer { VNCSessionPreferences.clear(mac) }
@@ -137,6 +152,26 @@ import XCTest
             XCTAssertEqual(VNCSessionPreferences.virtualDesktopSize(mac), 4)
             XCTAssertNil(VNCSessionPreferences.requestedDeviceDesktopSize(mac))
         }
+    }
+    func testChoosingRememberedDeviceSizeStagesTheChangeToTheDefault() {
+        let mac = UUID()
+        defer { VNCSessionPreferences.clear(mac) }
+        VNCSessionPreferences.setDesktopSize(3, mac: mac)
+        VNCSessionPreferences.saveVerifiedDesktopSize(4, launchMode: .virtual, mac: mac)
+        VNCSessionPreferences.setVerifiedVirtualDesktopSize(4, pixels: CGSize(width: 2528, height: 1248), mac: mac)
+        for _ in 0..<2 {
+            VNCSessionPreferences.saveEditedDesktopSize(4, virtualSize: 4, mac: mac)
+            XCTAssertEqual(VNCSessionPreferences.desktopSize(mac), 3)
+            XCTAssertEqual(VNCSessionPreferences.requestedDeviceDesktopSize(mac), 4)
+        }
+        VNCSessionPreferences.finishRequestedDesktopSize(4, mac: mac)
+        XCTAssertEqual(VNCSessionPreferences.desktopSize(mac), 3)
+        XCTAssertEqual(VNCSessionPreferences.virtualDesktopSize(mac), 4)
+
+        VNCSessionPreferences.saveEditedDesktopSize(4, virtualSize: 4, mac: mac)
+        VNCSessionPreferences.saveVerifiedDesktopSize(4, launchMode: .virtual, mac: mac)
+        XCTAssertEqual(VNCSessionPreferences.desktopSize(mac), 4)
+        XCTAssertNil(VNCSessionPreferences.requestedDeviceDesktopSize(mac))
     }
 }
 #endif
