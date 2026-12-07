@@ -551,7 +551,8 @@ or workspace terminology is required in the interface.
 Display → Desktop Size contains the optional desktop size choices: Larger
 Text, Balanced (recommended), More Space, Device Landscape, and Device Portrait
 on iPhone. The first three presets accept the Mac’s reported orientation. The
-device-sized presets request the client screen’s shape in the chosen orientation.
+device-sized presets request the shape of the usable viewing area in the chosen
+orientation, accounting for system insets and persistent shortcut rows.
 Phone rotation and keyboard/composer presentation only alter the local viewport.
 A brief badge reports whether the full desktop is visible when the desktop or
 available viewing area changes size.

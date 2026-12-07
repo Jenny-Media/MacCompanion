@@ -62,6 +62,9 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
 - (void)prepareConnection;
 - (void)reportDiagnostics:(NSDictionary *)stats;
 - (void)updateConnectionChrome;
+- (CGRect)canvasViewportBounds;
+- (void)keyboardFrame:(NSNotification *)notification;
+- (CGSize)deviceDesktopViewportPixelsForPreset:(NSInteger)preset;
 - (BOOL)pointerForGesture:(UIGestureRecognizer *)gesture point:(CGPoint *)point;
 - (NSDictionary *)cursorDiagnosticFlags;
 - (void)showDesktopSizeMenu;
@@ -160,14 +163,15 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
 - (void)testPortraitRequiresPortraitGeometryAndFreshPixels {
     if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone) return;
     DesktopSizeSession *session = [DesktopSizeSession new];
-    session.deviceDesktopPixelSize = CGSizeMake(1320, 2868);
+    session.deviceLandscapeViewportPixels = CGSizeMake(2528, 1248);
+    session.devicePortraitViewportPixels = CGSizeMake(1320, 2376);
     DesktopSizeViewer *viewer = [self viewerWithSession:session];
-    session.snapshot = @{@"layoutVirtual": @YES, @"layoutCount": @1, @"layoutWidth": @2864, @"layoutHeight": @1320,
-                         @"framebufferWidth": @2864, @"framebufferHeight": @1320};
+    session.snapshot = @{@"layoutVirtual": @YES, @"layoutCount": @1, @"layoutWidth": @2528, @"layoutHeight": @1248,
+                         @"framebufferWidth": @2528, @"framebufferHeight": @1248};
     XCTAssertTrue([viewer desktopSizeMatchesPreset:4]);
     XCTAssertFalse([viewer desktopSizeMatchesPreset:5]);
-    session.snapshot = @{@"layoutVirtual": @YES, @"layoutCount": @1, @"layoutWidth": @1320, @"layoutHeight": @2864,
-                         @"framebufferWidth": @1320, @"framebufferHeight": @2864};
+    session.snapshot = @{@"layoutVirtual": @YES, @"layoutCount": @1, @"layoutWidth": @1320, @"layoutHeight": @2376,
+                         @"framebufferWidth": @1320, @"framebufferHeight": @2376};
     session.awaitingFirstFrame = YES;
     XCTAssertFalse([viewer desktopSizeMatchesPreset:5]);
     session.awaitingFirstFrame = NO;
@@ -179,7 +183,7 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
 - (void)testRejectedDeviceSizeRetriesLastVerifiedSizeAndPreservesTheSavedChoice {
     for (NSNumber *lastSize in @[@0, @3, @4]) {
         DesktopSizeSession *session = [DesktopSizeSession new];
-        session.deviceDesktopPixelSize = CGSizeMake(1320, 2868);
+        session.deviceLandscapeViewportPixels = CGSizeMake(2528, 1248);
         DesktopSizeViewer *viewer = [self viewerWithSession:session];
         viewer.restoredDesktopSizePreset = 4;
         viewer.verifiedVirtualDesktopSizePreset = lastSize.integerValue;
@@ -277,20 +281,61 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     items=viewer.menuSections[0][@"items"]; XCTAssertEqual(items.count,3);
     XCTAssertEqualObjects([items valueForKey:@"title"],(@[@"Larger Text",@"Balanced",@"More Space"]));
     XCTAssertTrue([items[1][@"subtitle"] containsString:@"Recommended"]);
-    session.deviceDesktopPixelSize = CGSizeMake(1320, 2868);
+    session.deviceLandscapeViewportPixels = CGSizeMake(2528, 1248);
+    session.devicePortraitViewportPixels = CGSizeMake(1320, 2376);
     [viewer showDesktopSizeMenu];
     items = viewer.menuSections[0][@"items"];
     XCTAssertEqualObjects(items[3][@"title"], @"Device Landscape");
-    XCTAssertEqualObjects(items[3][@"subtitle"], @"2864 × 1320 px");
+    XCTAssertEqualObjects(items[3][@"subtitle"], @"2528 × 1248 px");
     if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone) {
         XCTAssertEqual(items.count, 5);
         XCTAssertEqualObjects(items[4][@"title"], @"Device Portrait");
-        XCTAssertEqualObjects(items[4][@"subtitle"], @"1320 × 2864 px");
+        XCTAssertEqualObjects(items[4][@"subtitle"], @"1320 × 2376 px");
     } else XCTAssertEqual(items.count, 4);
     for (NSDictionary *row in items) XCTAssertFalse([row[@"disabled"] boolValue]);
     session.available=NO; [viewer showDesktopSizeMenu];
     for (NSDictionary *row in viewer.menuSections[0][@"items"]) XCTAssertTrue([row[@"disabled"] boolValue]);
     [viewer stopViewer];
+}
+- (void)testDeviceSizingUsesTheUnobscuredCanvasAndExcludesTheSoftwareKeyboard {
+    DesktopSizeSession *session = [DesktopSizeSession new];
+    DesktopSizeViewer *viewer = [self viewerWithSession:session];
+    UIWindowScene *scene = (id)UIApplication.sharedApplication.connectedScenes.anyObject;
+    XCTAssertNotNil(scene);
+    UIWindow *previous = nil;
+    for (UIWindow *window in scene.windows) if (window.isKeyWindow) previous = window;
+    UIWindow *window = [[UIWindow alloc] initWithWindowScene:scene];
+    window.rootViewController = viewer;
+    [window makeKeyAndVisible];
+    [(UIView *)[viewer valueForKey:@"login"] setHidden:YES];
+    [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
+
+    CGFloat scale = scene.screen.nativeScale;
+    CGSize bounds = viewer.view.bounds.size;
+    NSInteger preset = bounds.height >= bounds.width ? CompanionVNCDesktopPortrait : CompanionVNCDesktopMatchDevice;
+    CGSize fitted = [viewer canvasViewportBounds].size;
+    CGSize pixels = [viewer deviceDesktopViewportPixelsForPreset:preset];
+    XCTAssertEqualWithAccuracy(pixels.width, fitted.width * scale, 0.5);
+    XCTAssertEqualWithAccuracy(pixels.height, fitted.height * scale, 0.5);
+    XCTAssertLessThan(pixels.height, bounds.height * scale);
+
+    CGRect keyboard = CGRectMake(0, bounds.height - 200, bounds.width, 200);
+    NSNotification *notification = [NSNotification notificationWithName:UIKeyboardWillChangeFrameNotification object:nil
+        userInfo:@{UIKeyboardFrameEndUserInfoKey: [NSValue valueWithCGRect:[viewer.view convertRect:keyboard toView:nil]]}];
+    [viewer keyboardFrame:notification]; [viewer.view layoutIfNeeded];
+    XCTAssertLessThan([viewer canvasViewportBounds].size.height, fitted.height);
+    XCTAssertTrue(CGSizeEqualToSize([viewer deviceDesktopViewportPixelsForPreset:preset], pixels));
+    XCTAssertEqual(session.requests, 0);
+    [viewer stopViewer]; window.hidden = YES; window.rootViewController = nil; [previous makeKeyAndVisible];
+}
+- (void)testWideDeviceViewportUsesTheClosestSupportedAspectRatio {
+    CompanionVNCDesktopSize size;
+    XCTAssertTrue(CompanionVNCDesktopSizeForDeviceViewport(CompanionVNCDesktopMatchDevice, 2700, 750, &size));
+    XCTAssertEqual(size.width, CompanionVNCDesktopMaxAxis);
+    XCTAssertEqual(size.height, CompanionVNCDesktopMinAxis);
+    XCTAssertTrue(CompanionVNCDesktopSizeForDeviceViewport(CompanionVNCDesktopPortrait, 750, 2700, &size));
+    XCTAssertEqual(size.width, CompanionVNCDesktopMinAxis);
+    XCTAssertEqual(size.height, CompanionVNCDesktopMaxAxis);
 }
 - (NSArray *)kindsInSections:(NSArray *)sections {
     NSMutableArray *kinds=[NSMutableArray new];

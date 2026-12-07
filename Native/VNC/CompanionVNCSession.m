@@ -369,8 +369,9 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
     return [self requestDesktopSize:size handoff:YES requiresOrientation:CompanionVNCDesktopUsesDeviceSize((int)preset)];
 }
 - (BOOL)resolveDesktopPreset:(NSInteger)preset size:(CompanionVNCDesktopSize *)size {
-    return preset >= CompanionVNCDesktopLargerText && preset <= CompanionVNCDesktopPortrait
-        && CompanionVNCDesktopSizeForDevice((int)preset, _deviceDesktopPixelSize.width, _deviceDesktopPixelSize.height, size);
+    if (preset < CompanionVNCDesktopLargerText || preset > CompanionVNCDesktopPortrait) return NO;
+    CGSize pixels = preset == CompanionVNCDesktopPortrait ? self.devicePortraitViewportPixels : self.deviceLandscapeViewportPixels;
+    return CompanionVNCDesktopSizeForDeviceViewport((int)preset, pixels.width, pixels.height, size);
 }
 - (BOOL)matchesRequestedWidth:(int)width height:(int)height {
     return CompanionVNCDesktopSizeMatches(width, height, _desktopResizePixelWidth, _desktopResizePixelHeight,

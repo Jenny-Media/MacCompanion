@@ -13,6 +13,8 @@ enum {
     CompanionVNCDesktopMoreSpace = 3,
     CompanionVNCDesktopMatchDevice = 4,
     CompanionVNCDesktopPortrait = 5,
+    CompanionVNCDesktopMinAxis = 600,
+    CompanionVNCDesktopMaxAxis = 1664,
 };
 static inline bool CompanionVNCDesktopSizeForPreset(int preset, CompanionVNCDesktopSize *out) {
     if (!out) return false;
@@ -40,16 +42,16 @@ static inline void CompanionVNCDesktopSelectionPacket(uint32_t identifier, uint8
     for (int i = 0; i < 4; i++) packet[4 + i] = (uint8_t)(identifier >> (24 - 8 * i));
 }
 static inline bool CompanionVNCDesktopSizeValid(CompanionVNCDesktopSize size) {
-    return size.width >= 600 && size.height >= 600 && (size.width >= 800 || size.height >= 800)
-        && size.width <= 1664 && size.height <= 1664
+    return size.width >= CompanionVNCDesktopMinAxis && size.height >= CompanionVNCDesktopMinAxis && (size.width >= 800 || size.height >= 800)
+        && size.width <= CompanionVNCDesktopMaxAxis && size.height <= CompanionVNCDesktopMaxAxis
         && size.width % 4 == 0 && size.height % 4 == 0
         && (uint64_t)size.width * size.height * 4 <= 6000000;
 }
 static inline bool CompanionVNCDesktopSizeForViewport(double width, double height, CompanionVNCDesktopSize *out) {
     if (!out || !isfinite(width) || !isfinite(height) || width <= 0 || height <= 0
         || width > 16384 || height > 16384) return false;
-    double enlargement = fmax(1, fmax(600 / fmin(width, height), 800 / fmax(width, height)));
-    double factor = fmin(enlargement, fmin(1664 / fmax(width, height), sqrt(6000000 / (4 * width * height))));
+    double enlargement = fmax(1, fmax(CompanionVNCDesktopMinAxis / fmin(width, height), 800 / fmax(width, height)));
+    double factor = fmin(enlargement, fmin(CompanionVNCDesktopMaxAxis / fmax(width, height), sqrt(6000000 / (4 * width * height))));
     CompanionVNCDesktopSize size = {(uint16_t)(floor((width * factor + 1e-9) / 4) * 4), (uint16_t)(floor((height * factor + 1e-9) / 4) * 4)};
     if (!CompanionVNCDesktopSizeValid(size)) return false;
     *out = size; return true;
@@ -68,6 +70,15 @@ static inline bool CompanionVNCDesktopSizeForDevice(int preset, double pixelWidt
     double longer = fmax(pixelWidth, pixelHeight) / 2;
     return preset == CompanionVNCDesktopPortrait ? CompanionVNCDesktopSizeForViewport(shorter, longer, out)
         : CompanionVNCDesktopSizeForViewport(longer, shorter, out);
+}
+static inline bool CompanionVNCDesktopSizeForDeviceViewport(int preset, double pixelWidth, double pixelHeight,
+                                                            CompanionVNCDesktopSize *out) {
+    if (!CompanionVNCDesktopUsesDeviceSize(preset)) return CompanionVNCDesktopSizeForPreset(preset, out);
+    if (!isfinite(pixelWidth) || !isfinite(pixelHeight) || pixelWidth <= 0 || pixelHeight <= 0) return false;
+    const double maxAspect = (double)CompanionVNCDesktopMaxAxis / CompanionVNCDesktopMinAxis;
+    double shorter = fmin(pixelWidth, pixelHeight);
+    double longer = fmin(fmax(pixelWidth, pixelHeight), shorter * maxAspect);
+    return CompanionVNCDesktopSizeForDevice(preset, longer, shorter, out);
 }
 static inline int CompanionVNCDesktopFallback(int requested, int lastVerified) {
     if (!CompanionVNCDesktopUsesDeviceSize(requested)) return 0;

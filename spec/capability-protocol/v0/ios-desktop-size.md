@@ -22,12 +22,16 @@ an explicit zero means mirror. Cancel in Edit Mac must not save a draft choice.
 Display directly offers the same two choices on supported Apple hosts.
 Desktop Size is shown directly in Display only for Virtual Display and offers Larger Text
 (1024 × 640 points), Balanced (1280 × 800, recommended), and More Space
-(1440 × 900), all landscape 16:10 at density 2. Device Landscape requests a
-landscape display based on the client screen’s native pixels. On iPhone,
-Device Portrait requests those dimensions in portrait order. Both use the same
-bounded message-29 builder: convert pixels to density-2 points, preserve the
-aspect ratio when scaling to fit the validated range, and round down to the
-four-point alignment. Use the scene’s screen at connection time. The requested
+(1440 × 900), all landscape 16:10 at density 2. Device Landscape and, on iPhone,
+Device Portrait size the virtual desktop for the scene’s usable viewing area in
+the chosen orientation. Include safe areas and space reserved for the shortcut
+rows. For the opposite orientation, project the current safe area and reserve the
+rows below the projected desktop. The docked software keyboard does not contribute
+to the requested size. Measure at connection time or when explicitly choosing a
+preset. Convert the viewing area to pixels using the scene’s screen, then use the
+bounded message-29 builder to convert to density-2 points and round down to the
+four-point alignment. Preserve the aspect ratio within the supported range. For
+an unusually wide or tall viewport use the closest supported aspect ratio. The requested
 orientation must match the Mac’s layout for these choices. Older presets
 continue to accept host-rotated layouts. A portable backup represents the
 device-specific choices as Balanced. Same-device recovery and restore rollback

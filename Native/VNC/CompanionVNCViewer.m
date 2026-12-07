@@ -16,6 +16,9 @@
 #import "CompanionVNCTextReview.h"
 #import "Mac_Companion-Swift.h"
 
+static const CGFloat DesktopCanvasMargin = 8;
+static const CGFloat DesktopToolbarBottomMargin = 4;
+
 // Marks typing menus so a temporary input pause does not retire local controls.
 @interface CompanionVNCKeyMenu : CompanionVNCMenu
 @end
@@ -262,6 +265,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (BOOL)sessionKeyInputAvailable;
 - (BOOL)remotePointerInputAvailable;
 - (BOOL)resolveDesktopSizePreset:(NSInteger)preset size:(CompanionVNCDesktopSize *)size;
+- (BOOL)desktopSizeMatchesPreset:(NSInteger)preset size:(CompanionVNCDesktopSize)size;
 - (NSInteger)desktopSizeFallbackForPreset:(NSInteger)preset;
 - (void)recordVerifiedDesktopSize:(NSInteger)preset;
 - (BOOL)retryWithWorkingSizeAfterPreset:(NSInteger)preset;
@@ -572,9 +576,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.loginBottom = [self.loginScroll.bottomAnchor constraintEqualToAnchor:self.view.topAnchor];
     self.loginMaxWidth = [self.login.widthAnchor constraintLessThanOrEqualToConstant:440];
     self.loginContentTop = [self.login.topAnchor constraintEqualToAnchor:self.loginScroll.contentLayoutGuide.topAnchor constant:12];
-    self.toolbarBottom = [toolbar.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-4];
+    self.toolbarBottom = [toolbar.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-DesktopToolbarBottomMargin];
     [self.view addSubview:self.desktopVisibilityBadge]; [self.view addSubview:self.statusBackdrop]; [self.view addSubview:self.controls];
-    self.canvasToolbarBottom = [self.canvas.bottomAnchor constraintEqualToAnchor:toolbar.topAnchor constant:-8];
+    self.canvasToolbarBottom = [self.canvas.bottomAnchor constraintEqualToAnchor:toolbar.topAnchor constant:-DesktopCanvasMargin];
     self.canvasFullscreenBottom = [self.canvas.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor];
     self.tabletopCanvasBottom = [self.canvas.bottomAnchor constraintEqualToAnchor:self.view.topAnchor];
     self.canvasTop = [self.canvas.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:8];
@@ -720,8 +724,11 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self invalidateTextReview:NO]; self.textReviewViewportPending=NO;
     self.session = [CompanionVNCSession new];
     self.session.inputOnly = self.inputOnly;
-    UIScreen *screen = self.view.window.windowScene.screen;
-    self.session.deviceDesktopPixelSize = screen ? screen.nativeBounds.size : CGSizeZero;
+    if (self.view.window && !self.inputOnly) {
+        [self.view layoutIfNeeded];
+        self.session.deviceLandscapeViewportPixels = [self deviceDesktopViewportPixelsForPreset:CompanionVNCDesktopMatchDevice];
+        self.session.devicePortraitViewportPixels = [self deviceDesktopViewportPixelsForPreset:CompanionVNCDesktopPortrait];
+    }
     CompanionVNCDesktopSize requestedSize;
     if (self.displayHandoff.active && CompanionVNCDesktopUsesDeviceSize((int)self.displayHandoff.targetPreset)
         && ![self resolveDesktopSizePreset:self.displayHandoff.targetPreset size:&requestedSize]) {
@@ -1461,15 +1468,17 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.layoutZoomRatio = self.canvas.zoomScale / self.canvas.minimumZoomScale;
     self.layoutCenter = [self viewportCenter]; self.layoutCrop = self.activeCrop;
 }
+- (CGFloat)immersiveCanvasTopInset {
+    UIWindow *window = self.view.window;
+    CGFloat top = window ? MAX(0, window.safeAreaInsets.top - [self.view convertPoint:CGPointZero toView:window].y)
+        : self.view.safeAreaInsets.top;
+    return top + DesktopCanvasMargin;
+}
 - (void)viewWillLayoutSubviews {
     [super viewWillLayoutSubviews];
     CGRect safe = UIEdgeInsetsInsetRect(self.view.bounds, self.view.safeAreaInsets), content = CGRectNull, input = CGRectNull;
-    self.canvasTop.constant = self.immersiveChrome ? 0 : CGRectGetMinY(safe) + 8;
-    CGFloat leading = 0;
-    if (self.immersiveChrome) {
-        UIWindow *window = self.view.window;
-        leading = window ? MAX(0, window.safeAreaInsets.top - [self.view convertPoint:CGPointZero toView:window].y) + 8 : CGRectGetMinY(safe) + 8;
-    }
+    self.canvasTop.constant = self.immersiveChrome ? 0 : CGRectGetMinY(safe) + DesktopCanvasMargin;
+    CGFloat leading = self.immersiveChrome ? [self immersiveCanvasTopInset] : 0;
     if (self.canvas.contentInset.top != leading) {
         BOOL wasAdapting = self.adaptingViewport;
         self.adaptingViewport = YES;
@@ -1538,8 +1547,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     }
     self.tabletop = tabletop; self.tabletopInputRegion = tabletop ? input : CGRectNull;
     CGFloat keyboardCeiling = CGRectGetMaxY(safe) - self.keyboardOverlap;
-    if (!self.fullscreen && !book) keyboardCeiling -= MAX(44, self.toolbar.bounds.size.height) + 12;
-    self.tabletopCanvasBottom.constant = tabletop ? MAX(CGRectGetMinY(safe), MIN(CGRectGetMaxY(content) - 8, keyboardCeiling)) : 0;
+    if (!self.fullscreen && !book) keyboardCeiling -= MAX(44, self.toolbar.bounds.size.height) + DesktopCanvasMargin + DesktopToolbarBottomMargin;
+    self.tabletopCanvasBottom.constant = tabletop ? MAX(CGRectGetMinY(safe), MIN(CGRectGetMaxY(content) - DesktopCanvasMargin, keyboardCeiling)) : 0;
     self.canvasToolbarBottom.active = !tabletop && !self.fullscreen;
     self.canvasFullscreenBottom.active = !tabletop && self.fullscreen;
     self.tabletopCanvasBottom.active = tabletop;
@@ -2155,7 +2164,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     }
     self.keyboardOverlap = overlap;
     self.canvasFullscreenBottom.constant = -overlap;
-    self.toolbarBottom.constant = -4 - overlap; self.controls.bottomInset = 4 + overlap; [self.controls setNeedsLayout];
+    self.toolbarBottom.constant = -DesktopToolbarBottomMargin - overlap;
+    self.controls.bottomInset = DesktopToolbarBottomMargin + overlap; [self.controls setNeedsLayout];
     NSTimeInterval duration = [notification.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
     UIViewAnimationOptions curve = (UIViewAnimationOptions)[notification.userInfo[UIKeyboardAnimationCurveUserInfoKey] unsignedIntegerValue] << 16;
     [UIView animateWithDuration:duration delay:0 options:curve | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{ [self.view layoutIfNeeded]; } completion:nil];
@@ -2439,8 +2449,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     }
     if ([kind isEqual:@"desktopSize"]) {
         NSInteger preset = [action[@"preset"] integerValue];
-        BOOL changed = ![self desktopSizeMatchesPreset:preset];
-        if ([self applyDesktopSizePreset:preset] && changed && feedback) [self.keyFeedback feedback:@"selection"];
+        if ([self applyDesktopSizePreset:preset] && self.pendingDesktopSizePreset && feedback) [self.keyFeedback feedback:@"selection"];
         return;
     }
     if ([kind isEqual:@"inputMenu"]) { [self showInputMenu]; return; }
@@ -2769,7 +2778,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     // Keyboard notifications from the local editor were deliberately isolated.
     // Retire any inset left by the remote keyboard before returning to desktop.
     self.keyboardOverlap=0; self.keyboardViewportSaved=NO; self.keyboardLayoutPending=NO;
-    self.canvasFullscreenBottom.constant=0; self.toolbarBottom.constant=-4;
+    self.canvasFullscreenBottom.constant=0; self.toolbarBottom.constant=-DesktopToolbarBottomMargin;
     self.controls.bottomInset=4; [self.controls setNeedsLayout];
     [self.view setNeedsLayout]; [self.view layoutIfNeeded];
     UINavigationController *navigation = self.navigationController;
@@ -3101,15 +3110,50 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         [strong startResuming:YES];
     });
 }
-- (BOOL)resolveDesktopSizePreset:(NSInteger)preset size:(CompanionVNCDesktopSize *)size {
+- (CGSize)capturedDesktopViewportPixelsForPreset:(NSInteger)preset {
+    return preset == CompanionVNCDesktopPortrait ? self.session.devicePortraitViewportPixels : self.session.deviceLandscapeViewportPixels;
+}
+- (void)captureDesktopViewportPixels:(CGSize)pixels forPreset:(NSInteger)preset {
+    if (preset == CompanionVNCDesktopPortrait) self.session.devicePortraitViewportPixels = pixels;
+    else self.session.deviceLandscapeViewportPixels = pixels;
+}
+- (CGSize)deviceDesktopViewportPixelsForPreset:(NSInteger)preset {
+    UIScreen *screen = self.view.window.windowScene.screen;
+    if (!screen) return [self capturedDesktopViewportPixelsForPreset:preset];
+    CGRect bounds = self.view.bounds;
+    CGRect safe = UIEdgeInsetsInsetRect(bounds, self.view.safeAreaInsets);
+    BOOL portrait = preset == CompanionVNCDesktopPortrait;
+    BOOL project = portrait != (bounds.size.height >= bounds.size.width);
+    CGFloat toolbarSpace = self.fullscreen ? 0
+        : MAX(self.toolbar.bounds.size.height, self.toolbar.intrinsicContentSize.height) + DesktopCanvasMargin + DesktopToolbarBottomMargin;
+    CGSize usable;
+    if (project) {
+        // Rotate the current safe area. The shortcut rows stay below the desktop.
+        usable = CGSizeMake(safe.size.height, safe.size.width - DesktopCanvasMargin - toolbarSpace);
+    } else {
+        CGRect content, input;
+        CGRect division = [self activeDivision];
+        BOOL book = CompanionVNCBookRegions(safe, division, &content, &input);
+        BOOL divided = book || CompanionVNCTabletopRegions(safe, division, &content, &input);
+        CGFloat bottom = CGRectGetMaxY(safe) - (book ? 0 : toolbarSpace);
+        if (divided) bottom = MIN(bottom, CGRectGetMaxY(content) - DesktopCanvasMargin);
+        usable = CGSizeMake(divided ? content.size.width : safe.size.width, bottom - [self immersiveCanvasTopInset]);
+    }
+    return CGSizeMake(MAX(0, usable.width) * screen.nativeScale, MAX(0, usable.height) * screen.nativeScale);
+}
+- (BOOL)resolveDesktopSizePreset:(NSInteger)preset viewportPixels:(CGSize)pixels size:(CompanionVNCDesktopSize *)size {
     if (preset < CompanionVNCDesktopLargerText || preset > CompanionVNCDesktopPortrait
         || (preset == CompanionVNCDesktopPortrait && UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone)) return NO;
-    CGSize pixels = self.session.deviceDesktopPixelSize;
-    return CompanionVNCDesktopSizeForDevice((int)preset, pixels.width, pixels.height, size);
+    return CompanionVNCDesktopSizeForDeviceViewport((int)preset, pixels.width, pixels.height, size);
+}
+- (BOOL)resolveDesktopSizePreset:(NSInteger)preset size:(CompanionVNCDesktopSize *)size {
+    return [self resolveDesktopSizePreset:preset viewportPixels:[self capturedDesktopViewportPixelsForPreset:preset] size:size];
 }
 - (BOOL)desktopSizeMatchesPreset:(NSInteger)preset {
     CompanionVNCDesktopSize size;
-    if (![self resolveDesktopSizePreset:preset size:&size]) return NO;
+    return [self resolveDesktopSizePreset:preset size:&size] && [self desktopSizeMatchesPreset:preset size:size];
+}
+- (BOOL)desktopSizeMatchesPreset:(NSInteger)preset size:(CompanionVNCDesktopSize)size {
     NSDictionary *stats = self.session.diagnosticCounters;
     int layoutWidth = [stats[@"layoutWidth"] intValue], layoutHeight = [stats[@"layoutHeight"] intValue];
     return [stats[@"layoutVirtual"] boolValue] && [stats[@"layoutCount"] integerValue] == 1
@@ -3143,11 +3187,20 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (self.desktopSizeSelectionHandler) self.desktopSizeSelectionHandler(preset);
 }
 - (BOOL)applyDesktopSizePreset:(NSInteger)preset {
+    if (![self displayChangeAllowed]) return NO;
+    BOOL deviceSize = CompanionVNCDesktopUsesDeviceSize((int)preset);
+    if (deviceSize) [self.view layoutIfNeeded];
+    CGSize pixels = deviceSize ? [self deviceDesktopViewportPixelsForPreset:preset] : CGSizeZero;
     CompanionVNCDesktopSize size;
-    if (![self resolveDesktopSizePreset:preset size:&size] || ![self displayChangeAllowed]) return NO;
-    if ([self desktopSizeMatchesPreset:preset]) { [self retainDesktopSizePreset:preset]; return YES; }
+    if (![self resolveDesktopSizePreset:preset viewportPixels:pixels size:&size]) return NO;
+    if ([self desktopSizeMatchesPreset:preset size:size]) { [self retainDesktopSizePreset:preset]; return YES; }
     [self releasePointer]; [self cancelTrackpadTouches]; [self resetModifiers];
-    if (![self.session requestDesktopSizePreset:preset]) return NO;
+    CGSize previousPixels = [self capturedDesktopViewportPixelsForPreset:preset];
+    if (deviceSize) [self captureDesktopViewportPixels:pixels forPreset:preset];
+    if (![self.session requestDesktopSizePreset:preset]) {
+        if (deviceSize) [self captureDesktopViewportPixels:previousPixels forPreset:preset];
+        return NO;
+    }
     self.desktopSizeRestored = YES; self.pendingDesktopSizePreset = preset; self.lateDesktopSizePreset = 0;
     self.status.text = @"Resizing Desktop…"; self.status.hidden = NO;
     [self updateStatusPresentation]; return YES;
@@ -3216,16 +3269,18 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         || ![self.session.desktopDisplayLayout[@"views"] count]) return;
     NSMutableArray *items = [NSMutableArray new];
     NSArray *titles = @[@"Larger Text", @"Balanced", @"More Space", @"Device Landscape", @"Device Portrait"];
+    [self.view layoutIfNeeded];
     for (NSInteger preset = CompanionVNCDesktopLargerText; preset <= CompanionVNCDesktopPortrait; preset++) {
         CompanionVNCDesktopSize size;
-        if (![self resolveDesktopSizePreset:preset size:&size]) continue;
         BOOL deviceSize = CompanionVNCDesktopUsesDeviceSize((int)preset);
+        CGSize pixels = deviceSize ? [self deviceDesktopViewportPixelsForPreset:preset] : CGSizeZero;
+        if (![self resolveDesktopSizePreset:preset viewportPixels:pixels size:&size]) continue;
         NSString *detail = deviceSize ? @" px" : preset == CompanionVNCDesktopBalanced ? @" · Recommended" : @"";
         NSString *symbol = preset == CompanionVNCDesktopPortrait ? @"rectangle.portrait" : deviceSize ? @"rectangle" : @"display";
         [items addObject:@{@"kind": @"desktopSize", @"preset": @(preset), @"title": titles[preset-1],
             @"subtitle": [NSString stringWithFormat:@"%u × %u%@", deviceSize ? size.width * 2u : size.width,
                           deviceSize ? size.height * 2u : size.height, detail],
-            @"symbol": symbol, @"selected": @([self desktopSizeMatchesPreset:preset]),
+            @"symbol": symbol, @"selected": @([self desktopSizeMatchesPreset:preset size:size]),
             @"disabled": @(!self.session.desktopSizeAvailable || self.inputOnly || self.restoreViewportPending || self.inputInactive)}];
     }
     [self presentMenu:@"Desktop Size" sections:@[@{@"title": @"Desktop Size", @"items": items}]];
