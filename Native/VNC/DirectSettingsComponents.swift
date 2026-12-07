@@ -106,8 +106,8 @@ struct DirectDesktopDisplaySection: View {
                     Text("Larger Text").tag(1)
                     Text("Balanced").tag(2)
                     Text("More Space").tag(3)
-                    Text("Match This Device").tag(4)
-                    if UIDevice.current.userInterfaceIdiom == .phone { Text("Portrait").tag(5) }
+                    Text("Device Landscape").tag(4)
+                    if UIDevice.current.userInterfaceIdiom == .phone { Text("Device Portrait").tag(5) }
                 }.accessibilityIdentifier("mac-desktop-size")
             }
         } header: { Text("Screen Sharing Display") }

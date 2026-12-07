@@ -22,9 +22,9 @@ an explicit zero means mirror. Cancel in Edit Mac must not save a draft choice.
 Display directly offers the same two choices on supported Apple hosts.
 Desktop Size is shown directly in Display only for Virtual Display and offers Larger Text
 (1024 × 640 points), Balanced (1280 × 800, recommended), and More Space
-(1440 × 900), all landscape 16:10 at density 2. Match This Device requests a
+(1440 × 900), all landscape 16:10 at density 2. Device Landscape requests a
 landscape display based on the client screen’s native pixels. On iPhone,
-Portrait requests those dimensions in portrait order. Both use the same
+Device Portrait requests those dimensions in portrait order. Both use the same
 bounded message-29 builder: convert pixels to density-2 points, preserve the
 aspect ratio when scaling to fit the validated range, and round down to the
 four-point alignment. Use the scene’s screen at connection time. The requested
@@ -43,9 +43,12 @@ Mirror. A rejected request leaves the previous saved sizes in place.
 
 Rotation, keyboard, composer, Fit and Zoom never request a resize. The client
 refits its viewport and preserves the session and host window positions.
-For a verified virtual display, show Full desktop visible when the viewport
-contains the desktop, including letterboxing. When it clips any desktop edge,
-show Cropped view, an overview of the visible part, and Show full desktop.
+After the first verified virtual frame, and when the actual framebuffer or
+available viewport dimensions change, briefly overlay Full desktop visible
+when all edges are visible (including letterboxing), or Cropped view when an
+edge is clipped. The badge fades after two seconds and takes no layout space.
+Repeated frames at the same size, scrolling and zooming do not restart it.
+Fit to Window remains available in Display.
 
 If a device-specific request fails verification, try one replacement connection
 at the last verified size if different, or Balanced otherwise. Preserve the
@@ -231,7 +234,7 @@ same-mode requests do not reconnect or replay a resize. A device-specific
 verification failure may use the single replacement described above. Mode
 changes use the full restart specified above. Generic packet building stays
 bounded at 6 million pixels. The preset API admits the three fixed landscape
-sizes, Match This Device, and Portrait on iPhone.
+sizes, Device Landscape, and Device Portrait on iPhone.
 
 Validated single-display metadata may announce backing dimensions without a
 standard DesktopSize rectangle. For requested virtual or selected streams, adopt

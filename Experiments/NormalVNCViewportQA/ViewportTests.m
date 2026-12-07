@@ -28,13 +28,13 @@
 @end
 @interface ViewportSession : CompanionVNCSession
 @property NSMutableArray *sent;
-@property BOOL virtualDisplay;
+@property BOOL virtualDisplay, waitingForFrame;
 @property NSUInteger sizeRequests;
 @end
 @implementation ViewportSession
 - (BOOL)running { return YES; }
 - (BOOL)connected { return YES; }
-- (BOOL)desktopFrameReady { return self.virtualDisplay || [super desktopFrameReady]; }
+- (BOOL)desktopFrameReady { return self.virtualDisplay ? !self.waitingForFrame : [super desktopFrameReady]; }
 - (NSDictionary *)diagnosticCounters { return self.virtualDisplay ? @{@"layoutVirtual": @YES} : [super diagnosticCounters]; }
 - (BOOL)requestDesktopSizePreset:(NSInteger)preset { self.sizeRequests++; return NO; }
 - (BOOL)tryClickX:(NSInteger)x y:(NSInteger)y mask:(NSInteger)mask { [self pointerX:x y:y mask:mask]; [self pointerX:x y:y mask:0]; return YES; }
@@ -71,32 +71,60 @@
 @interface ViewportTests : XCTestCase
 @end
 @implementation ViewportTests
-- (void)testVirtualDesktopIndicatorTracksFitZoomAndRotationWithoutRemoteResize {
+- (void)testVirtualDesktopIndicatorOverlaysTheCanvasAfterVerifiedGeometryChanges {
     CompanionVNCViewer *viewer = [CompanionVNCViewer new]; [viewer loadViewIfNeeded];
-    ViewportSession *session = [ViewportSession new]; session.virtualDisplay = YES;
+    ViewportSession *session = [ViewportSession new]; session.virtualDisplay = YES; session.waitingForFrame = YES;
     viewer.session = session;
     viewer.view.frame = CGRectMake(0, 0, 440, 956);
     [(UIView *)[viewer valueForKey:@"login"] setHidden:YES];
     [viewer frame:[self syntheticFrame:CGSizeMake(960, 440)]];
     [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
-    UIView *bar = [viewer valueForKey:@"desktopVisibilityBar"];
+    UIScrollView *canvas = [viewer valueForKey:@"canvas"];
+    UIView *badge = [viewer valueForKey:@"desktopVisibilityBadge"];
     UILabel *label = [viewer valueForKey:@"desktopVisibilityLabel"];
-    UIButton *showFull = [viewer valueForKey:@"showFullDesktopButton"];
-    UIView *overview = [viewer valueForKey:@"desktopOverview"];
-    XCTAssertFalse(bar.hidden);
+    CGRect canvasFrame = canvas.frame;
+    UIEdgeInsets canvasInsets = canvas.contentInset;
+    XCTAssertTrue(badge.hidden);
+    session.waitingForFrame = NO;
+    [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
+    XCTAssertFalse(badge.hidden);
     XCTAssertEqualObjects(label.text, @"Full desktop visible");
-    XCTAssertTrue(showFull.hidden);
+    XCTAssertFalse(badge.userInteractionEnabled);
+    XCTAssertTrue(CGRectContainsRect(canvas.frame, badge.frame));
+    XCTAssertTrue(CGRectEqualToRect(canvas.frame, canvasFrame));
+    XCTAssertTrue(UIEdgeInsetsEqualToEdgeInsets(canvas.contentInset, canvasInsets));
+    NSNumber *generation = [viewer valueForKey:@"desktopVisibilityGeneration"];
+    [viewer frame:[self syntheticFrame:CGSizeMake(960, 440)]];
     [viewer applyViewportRatio:2 center:CGPointMake(.65, .5)];
     XCTAssertEqualObjects(label.text, @"Cropped view");
-    XCTAssertFalse(overview.hidden);
-    [showFull sendActionsForControlEvents:UIControlEventTouchUpInside];
+    [viewer fitDesktop];
+    [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
     XCTAssertEqualObjects(label.text, @"Full desktop visible");
+    XCTAssertEqualObjects([viewer valueForKey:@"desktopVisibilityGeneration"], generation);
+
+    NSPredicate *hidden = [NSPredicate predicateWithFormat:@"hidden == YES"];
+    XCTestExpectation *dismissed = [self expectationForPredicate:hidden evaluatedWithObject:badge handler:nil];
+    [self waitForExpectations:@[dismissed] timeout:4];
+    XCTAssertTrue(CGRectEqualToRect(canvas.frame, canvasFrame));
+    XCTAssertTrue(UIEdgeInsetsEqualToEdgeInsets(canvas.contentInset, canvasInsets));
+    [viewer frame:[self syntheticFrame:CGSizeMake(960, 440)]];
+    [viewer applyViewportRatio:2 center:CGPointMake(.65, .5)];
+    [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
+    XCTAssertTrue(badge.hidden);
     viewer.view.frame = CGRectMake(0, 0, 956, 440);
     [viewer.view setNeedsLayout]; [viewer.view layoutIfNeeded];
+    XCTAssertFalse(badge.hidden);
+    XCTAssertEqualObjects(label.text, @"Cropped view");
+    [viewer fitDesktop];
+    XCTAssertEqualObjects(label.text, @"Full desktop visible");
+    [viewer frame:[self syntheticFrame:CGSizeMake(440, 960)]];
+    [viewer.view layoutIfNeeded];
+    XCTAssertEqualObjects([viewer valueForKey:@"lastVisibilityFramebufferSize"], [NSValue valueWithCGSize:CGSizeMake(440, 960)]);
     XCTAssertEqualObjects(label.text, @"Full desktop visible");
     XCTAssertEqual(viewer.session, session);
     XCTAssertEqual(session.sizeRequests, 0);
     [viewer stopViewer];
+    XCTAssertTrue(badge.hidden);
 }
 
 - (void)testDisplayPickerShowsArrangementDimensionsSelectionAndResolvesUpdatedIDs {

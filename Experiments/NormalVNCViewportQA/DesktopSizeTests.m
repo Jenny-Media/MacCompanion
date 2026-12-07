@@ -267,7 +267,7 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     return @{@"probeOutcome":@2,@"layoutVirtual":@YES,@"layoutCount":@1,@"framebufferWidth":@2560,
         @"framebufferHeight":@1600,@"layoutWidth":@2560,@"layoutHeight":@1600};
 }
-- (void)testDesktopSizeIsDirectlyReachableAndOffersThreeLandscapeSizes {
+- (void)testDesktopSizeIsDirectlyReachableAndLabelsDeviceOrientations {
     DesktopSizeSession *session=[DesktopSizeSession new]; DesktopSizeViewer *viewer=[self viewerWithSession:session];
     session.catalogue=@{@"views": @[@{@"id":@5}]}; session.snapshot=[self acceptedSnapshot];
     [viewer showViewMenu];
@@ -277,6 +277,16 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     items=viewer.menuSections[0][@"items"]; XCTAssertEqual(items.count,3);
     XCTAssertEqualObjects([items valueForKey:@"title"],(@[@"Larger Text",@"Balanced",@"More Space"]));
     XCTAssertTrue([items[1][@"subtitle"] containsString:@"Recommended"]);
+    session.deviceDesktopPixelSize = CGSizeMake(1320, 2868);
+    [viewer showDesktopSizeMenu];
+    items = viewer.menuSections[0][@"items"];
+    XCTAssertEqualObjects(items[3][@"title"], @"Device Landscape");
+    XCTAssertEqualObjects(items[3][@"subtitle"], @"2864 × 1320 px");
+    if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone) {
+        XCTAssertEqual(items.count, 5);
+        XCTAssertEqualObjects(items[4][@"title"], @"Device Portrait");
+        XCTAssertEqualObjects(items[4][@"subtitle"], @"1320 × 2864 px");
+    } else XCTAssertEqual(items.count, 4);
     for (NSDictionary *row in items) XCTAssertFalse([row[@"disabled"] boolValue]);
     session.available=NO; [viewer showDesktopSizeMenu];
     for (NSDictionary *row in viewer.menuSections[0][@"items"]) XCTAssertTrue([row[@"disabled"] boolValue]);

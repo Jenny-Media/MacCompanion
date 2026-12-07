@@ -32,28 +32,6 @@
 }
 @end
 
-@interface CompanionVNCDesktopOverview : UIView
-@property CGRect visiblePortion;
-@property CGSize desktopSize;
-@end
-
-@implementation CompanionVNCDesktopOverview
-- (void)drawRect:(CGRect)rect {
-    if (CGRectIsNull(self.visiblePortion) || self.desktopSize.width <= 0 || self.desktopSize.height <= 0) return;
-    CGRect bounds = CGRectInset(self.bounds, 2, 2);
-    CGFloat scale = MIN(CGRectGetWidth(bounds) / self.desktopSize.width, CGRectGetHeight(bounds) / self.desktopSize.height);
-    CGSize size = CGSizeMake(self.desktopSize.width * scale, self.desktopSize.height * scale);
-    CGRect desktop = CGRectMake(CGRectGetMidX(bounds) - size.width / 2, CGRectGetMidY(bounds) - size.height / 2,
-                                size.width, size.height);
-    [UIColor.tertiaryLabelColor setFill]; UIRectFill(desktop);
-    CGRect visible = self.visiblePortion;
-    CGRect area = CGRectMake(desktop.origin.x + visible.origin.x * size.width, desktop.origin.y + visible.origin.y * size.height,
-                             visible.size.width * size.width, visible.size.height * size.height);
-    [UIColor.systemOrangeColor setFill]; UIRectFill(area);
-    [UIColor.labelColor setStroke]; [[UIBezierPath bezierPathWithRect:desktop] stroke];
-}
-@end
-
 // One object owns the mode intent. An RFB owner and verification generation
 // distinguish each connection attempt within it.
 @interface CompanionVNCDisplayHandoff : NSObject
@@ -255,10 +233,10 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 @property UIImage *pendingRestorationFrame;
 @property NSUInteger statusGeneration;
 @property UIStackView *statusRow;
-@property UIStackView *desktopVisibilityBar;
+@property UIView *desktopVisibilityBadge;
 @property UILabel *desktopVisibilityLabel;
-@property UIButton *showFullDesktopButton;
-@property CompanionVNCDesktopOverview *desktopOverview;
+@property CGSize lastVisibilityFramebufferSize, lastVisibilityViewportSize;
+@property NSUInteger desktopVisibilityGeneration;
 @property UIVisualEffectView *statusBackdrop;
 @property UIActivityIndicatorView *statusSpinner;
 @property NSDictionary *latestCounters;
@@ -287,7 +265,6 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (NSInteger)desktopSizeFallbackForPreset:(NSInteger)preset;
 - (void)recordVerifiedDesktopSize:(NSInteger)preset;
 - (BOOL)retryWithWorkingSizeAfterPreset:(NSInteger)preset;
-- (void)updateDesktopViewportIndicator;
 - (void)discardRequestedDesktopSize:(NSInteger)preset;
 - (void)retireSessionMenu;
 - (BOOL)acceptDisplayModeConfirmation:(CompanionVNCDisplayConfirmation *)confirmation;
@@ -381,36 +358,18 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         [self.statusRow.topAnchor constraintEqualToAnchor:self.statusBackdrop.contentView.topAnchor],
         [self.statusRow.bottomAnchor constraintEqualToAnchor:self.statusBackdrop.contentView.bottomAnchor]]];
     self.desktopVisibilityLabel = [UILabel new];
-    self.desktopVisibilityLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    self.desktopVisibilityLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
     self.desktopVisibilityLabel.adjustsFontForContentSizeCategory = YES;
     self.desktopVisibilityLabel.adjustsFontSizeToFitWidth = YES;
     self.desktopVisibilityLabel.minimumScaleFactor = 0.75;
-    self.desktopVisibilityLabel.text = @"Full desktop visible";
+    self.desktopVisibilityLabel.textColor = UIColor.whiteColor;
+    self.desktopVisibilityLabel.textAlignment = NSTextAlignmentCenter;
     self.desktopVisibilityLabel.accessibilityIdentifier = @"desktop-viewport-visibility";
-    self.desktopOverview = [CompanionVNCDesktopOverview new];
-    self.desktopOverview.backgroundColor = UIColor.clearColor;
-    self.desktopOverview.isAccessibilityElement = NO;
-    self.desktopOverview.hidden = YES;
-    self.showFullDesktopButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    UIButtonConfiguration *fit = UIButtonConfiguration.borderlessButtonConfiguration;
-    fit.title = @"Show full desktop";
-    fit.contentInsets = NSDirectionalEdgeInsetsMake(0, 6, 0, 6);
-    self.showFullDesktopButton.configuration = fit;
-    self.showFullDesktopButton.accessibilityIdentifier = @"desktop-show-full";
-    [self.showFullDesktopButton addTarget:self action:@selector(fitDesktop) forControlEvents:UIControlEventTouchUpInside];
-    self.showFullDesktopButton.hidden = YES;
-    self.desktopVisibilityBar = [[UIStackView alloc] initWithArrangedSubviews:
-        @[self.desktopVisibilityLabel, self.desktopOverview, self.showFullDesktopButton]];
-    self.desktopVisibilityBar.alignment = UIStackViewAlignmentFill;
-    self.desktopVisibilityBar.spacing = 6;
-    self.desktopVisibilityBar.layoutMarginsRelativeArrangement = YES;
-    self.desktopVisibilityBar.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(0, 12, 0, 4);
-    self.desktopVisibilityBar.backgroundColor = UIColor.secondarySystemBackgroundColor;
-    self.desktopVisibilityBar.layer.cornerRadius = 12;
-    self.desktopVisibilityBar.hidden = YES;
-    NSLayoutConstraint *overviewWidth = [self.desktopOverview.widthAnchor constraintEqualToConstant:36];
-    overviewWidth.priority = UILayoutPriorityDefaultHigh;
-    overviewWidth.active = YES;
+    self.desktopVisibilityBadge = [UIView new];
+    self.desktopVisibilityBadge.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.67];
+    self.desktopVisibilityBadge.userInteractionEnabled = NO;
+    self.desktopVisibilityBadge.hidden = YES;
+    [self.desktopVisibilityBadge addSubview:self.desktopVisibilityLabel];
     self.connect = [self button:@"Connect" action:@selector(connectionAction)];
     self.pan = [self button:@"Pointer" action:@selector(chooseInputMode)];
     self.controls = [CompanionVNCControls new]; self.controls.translatesAutoresizingMaskIntoConstraints = NO;
@@ -614,7 +573,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.loginMaxWidth = [self.login.widthAnchor constraintLessThanOrEqualToConstant:440];
     self.loginContentTop = [self.login.topAnchor constraintEqualToAnchor:self.loginScroll.contentLayoutGuide.topAnchor constant:12];
     self.toolbarBottom = [toolbar.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-4];
-    [self.view addSubview:self.desktopVisibilityBar]; [self.view addSubview:self.statusBackdrop]; [self.view addSubview:self.controls];
+    [self.view addSubview:self.desktopVisibilityBadge]; [self.view addSubview:self.statusBackdrop]; [self.view addSubview:self.controls];
     self.canvasToolbarBottom = [self.canvas.bottomAnchor constraintEqualToAnchor:toolbar.topAnchor constant:-8];
     self.canvasFullscreenBottom = [self.canvas.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor];
     self.tabletopCanvasBottom = [self.canvas.bottomAnchor constraintEqualToAnchor:self.view.topAnchor];
@@ -1019,6 +978,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self invalidateTextReview:NO]; self.textReviewViewportPending=NO;
     [self retireTextDraft];
     [self.controls close]; self.starting = NO; self.exited = YES;
+    [self hideDesktopVisibilityBadge];
     [self advanceRecoveryTo:CompanionVNCRecoveryPhaseIdle]; self.statusGeneration++; self.restoreViewportPending = NO; self.awaitingReplacementLayout = NO; self.pendingRestorationFrame = nil; self.resumeDisplayID = nil;
     self.keyboardViewportSaved = NO; self.keyboardLayoutPending = NO;
     if (self.sessionPhaseHandler) self.sessionPhaseHandler(@"ended");
@@ -1336,20 +1296,23 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         weak.status.text = message; weak.status.hidden = NO; [weak updateStatusPresentation];
     });
 }
+- (BOOL)desktopPresentationBusy {
+    return self.displayHandoff.active || self.checkingResume || self.starting || self.restoreViewportPending
+        || self.pendingDesktopSizePreset != 0 || self.pendingStreamDisplayID != nil;
+}
+- (BOOL)canShowDesktopVisibility {
+    return self.connectionForegroundAvailable && !self.inputOnly && self.login.hidden && !self.recoveryPanel && !self.textReview
+        && !self.desktopPresentationBusy && self.image.image && self.session.desktopFrameReady
+        && [self.session.diagnosticCounters[@"layoutVirtual"] boolValue];
+}
 - (void)updateStatusPresentation {
     [self updateRemoteKeyAvailability];
-    BOOL busy = self.displayHandoff.active || self.checkingResume || self.starting || self.restoreViewportPending || self.pendingDesktopSizePreset != 0 || self.pendingStreamDisplayID != nil;
     self.statusBackdrop.hidden = self.status.hidden;
-    self.statusSpinner.hidden = !busy || self.status.hidden;
+    self.statusSpinner.hidden = !self.desktopPresentationBusy || self.status.hidden;
     if (!self.statusSpinner.hidden) [self.statusSpinner startAnimating]; else [self.statusSpinner stopAnimating];
-    BOOL showDesktopVisibility = !busy && self.status.hidden && self.connectionForegroundAvailable
-        && !self.inputOnly && self.login.hidden && !self.recoveryPanel && !self.textReview
-        && self.session.desktopFrameReady && [self.session.diagnosticCounters[@"layoutVirtual"] boolValue];
-    if (self.desktopVisibilityBar.hidden == showDesktopVisibility) {
-        self.desktopVisibilityBar.hidden = !showDesktopVisibility;
-        [self.view setNeedsLayout];
-    }
-    [self updateDesktopViewportIndicator];
+    if (![self canShowDesktopVisibility]) [self hideDesktopVisibilityBadge];
+    else if (!CGSizeEqualToSize(self.lastVisibilityFramebufferSize, self.framebufferSize)
+        || !CGSizeEqualToSize(self.lastVisibilityViewportSize, [self canvasViewportBounds].size)) [self.view setNeedsLayout];
 }
 - (void)renderFramebuffer:(BOOL)reset {
     if (!self.lastFramebuffer || self.restoreViewportPending) return;
@@ -1377,6 +1340,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (reset || changed) {
         self.canvas.zoomScale = 1; self.image.frame = (CGRect){CGPointZero, crop.size};
         self.canvas.contentSize = crop.size; [self fitDesktop];
+        if (reset) [self.view setNeedsLayout];
     }
     [self updateCursor];
 }
@@ -1395,17 +1359,51 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     // use only the unobscured region. Panning remains owned by UIScrollView.
     return UIEdgeInsetsInsetRect(self.canvas.bounds, self.canvas.contentInset);
 }
-- (void)updateDesktopViewportIndicator {
-    if (self.desktopVisibilityBar.hidden || !self.image.image) return;
+- (void)layoutDesktopVisibilityBadge {
+    if (self.desktopVisibilityBadge.hidden || !self.image.image) return;
     CGRect visible = CompanionVNCVisibleDesktop(self.image.frame, [self canvasViewportBounds], 0.5);
     BOOL full = CGRectEqualToRect(visible, CGRectMake(0, 0, 1, 1));
-    NSString *label = full ? @"Full desktop visible" : @"Cropped view";
-    if (![self.desktopVisibilityLabel.text isEqualToString:label]) self.desktopVisibilityLabel.text = label;
-    self.showFullDesktopButton.hidden = full;
-    self.desktopOverview.hidden = full;
-    self.desktopOverview.desktopSize = self.activeCrop.size;
-    self.desktopOverview.visiblePortion = visible;
-    if (!full) [self.desktopOverview setNeedsDisplay];
+    self.desktopVisibilityLabel.text = full ? @"Full desktop visible" : @"Cropped view";
+    CGSize labelSize = self.desktopVisibilityLabel.intrinsicContentSize;
+    CGRect viewport = [self.canvas convertRect:[self canvasViewportBounds] toView:self.view];
+    CGFloat width = MIN(ceil(labelSize.width) + 16, MAX(0, viewport.size.width - 16));
+    CGFloat height = ceil(labelSize.height) + 8;
+    self.desktopVisibilityBadge.frame = CGRectMake(CGRectGetMidX(viewport) - width / 2,
+        CGRectGetMaxY(viewport) - height - 8, width, height);
+    self.desktopVisibilityBadge.layer.cornerRadius = height / 2;
+    self.desktopVisibilityLabel.frame = CGRectInset(self.desktopVisibilityBadge.bounds, 8, 4);
+}
+- (void)hideDesktopVisibilityBadge {
+    if (self.desktopVisibilityBadge.hidden) return;
+    self.desktopVisibilityGeneration++;
+    self.desktopVisibilityBadge.hidden = YES;
+    [self.desktopVisibilityBadge.layer removeAllAnimations];
+}
+- (void)showDesktopVisibilityForViewportSize:(CGSize)viewportSize {
+    if (![self canShowDesktopVisibility]) { [self hideDesktopVisibilityBadge]; return; }
+    if (CGSizeEqualToSize(self.lastVisibilityViewportSize, viewportSize)
+        && CGSizeEqualToSize(self.lastVisibilityFramebufferSize, self.framebufferSize)) {
+        [self layoutDesktopVisibilityBadge];
+        return;
+    }
+    self.lastVisibilityViewportSize = viewportSize;
+    self.lastVisibilityFramebufferSize = self.framebufferSize;
+    NSUInteger generation = ++self.desktopVisibilityGeneration;
+    [self.desktopVisibilityBadge.layer removeAllAnimations];
+    self.desktopVisibilityBadge.hidden = NO;
+    self.desktopVisibilityBadge.alpha = 1;
+    [self layoutDesktopVisibilityBadge];
+    if (UIAccessibilityIsVoiceOverRunning())
+        UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, self.desktopVisibilityLabel.text);
+    __weak typeof(self) weak = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        typeof(self) viewer = weak;
+        if (!viewer || viewer.desktopVisibilityGeneration != generation) return;
+        NSTimeInterval duration = UIAccessibilityIsReduceMotionEnabled() ? 0 : 0.2;
+        [UIView animateWithDuration:duration animations:^{ viewer.desktopVisibilityBadge.alpha = 0; } completion:^(BOOL finished) {
+            if (viewer.desktopVisibilityGeneration == generation) [viewer hideDesktopVisibilityBadge];
+        }];
+    });
 }
 - (CGPoint)clampedCanvasOffset:(CGPoint)offset {
     UIEdgeInsets inset = self.canvas.contentInset;
@@ -1420,12 +1418,12 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     CGFloat y = MAX(0, (visible.height - self.image.frame.size.height) / 2);
     self.image.center = CGPointMake(self.image.frame.size.width / 2 + x, self.image.frame.size.height / 2 + y);
     [self updateCursor]; [self rememberLayoutViewport];
-    [self updateDesktopViewportIndicator];
+    [self layoutDesktopVisibilityBadge];
 }
 - (void)scrollViewDidScroll:(UIScrollView *)scrollView {
     if (scrollView != self.canvas) return;
     [self updateCursor]; [self rememberLayoutViewport];
-    [self updateDesktopViewportIndicator];
+    [self layoutDesktopVisibilityBadge];
 }
 - (void)scrollViewWillBeginDragging:(UIScrollView *)scrollView { if (scrollView == self.canvas) self.cursorFollowingSuspended = YES; }
 - (void)scrollViewWillBeginZooming:(UIScrollView *)scrollView withView:(UIView *)view { if (scrollView == self.canvas) self.cursorFollowingSuspended = YES; }
@@ -1466,13 +1464,11 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (void)viewWillLayoutSubviews {
     [super viewWillLayoutSubviews];
     CGRect safe = UIEdgeInsetsInsetRect(self.view.bounds, self.view.safeAreaInsets), content = CGRectNull, input = CGRectNull;
-    CGFloat visibilitySpace = self.desktopVisibilityBar.hidden ? 0 : 48;
-    self.canvasTop.constant = self.immersiveChrome ? 0 : CGRectGetMinY(safe) + 8 + visibilitySpace;
+    self.canvasTop.constant = self.immersiveChrome ? 0 : CGRectGetMinY(safe) + 8;
     CGFloat leading = 0;
     if (self.immersiveChrome) {
         UIWindow *window = self.view.window;
         leading = window ? MAX(0, window.safeAreaInsets.top - [self.view convertPoint:CGPointZero toView:window].y) + 8 : CGRectGetMinY(safe) + 8;
-        leading += visibilitySpace;
     }
     if (self.canvas.contentInset.top != leading) {
         BOOL wasAdapting = self.adaptingViewport;
@@ -1567,11 +1563,6 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         self.tabletopLabel.frame = CGRectMake(20, 12, MAX(0, self.tabletopPad.bounds.size.width - 40), MAX(0, self.tabletopPad.bounds.size.height - 24));
     }
     [self updateTrackpadFeedback];
-    if (!self.desktopVisibilityBar.hidden) {
-        CGFloat top = CGRectGetMinY(self.canvas.frame) + self.canvas.contentInset.top - 48;
-        self.desktopVisibilityBar.frame = CGRectMake(CGRectGetMinX(self.canvas.frame) + 4, top,
-                                                    MAX(0, CGRectGetWidth(self.canvas.frame) - 8), 44);
-    }
     if (CGRectIsNull(self.activeCrop) || CGRectIsEmpty(self.activeCrop)) return;
     CGSize size = self.canvas.bounds.size;
     if (size.width <= 0 || size.height <= 0) return;
@@ -1613,7 +1604,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
             self.layoutZoomRatio = ratio; self.layoutCenter = center; self.layoutCrop = self.activeCrop;
         } else if (!savedViewportValid || self.smartZoomed) [self rememberLayoutViewport];
     }
-    [self updateDesktopViewportIndicator];
+    [self showDesktopVisibilityForViewportSize:visible];
     [self updateCursor];
 }
 - (void)prepareTabletopPad {
@@ -3224,16 +3215,17 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (self.inputOnly || ![self.session.diagnosticCounters[@"layoutVirtual"] boolValue]
         || ![self.session.desktopDisplayLayout[@"views"] count]) return;
     NSMutableArray *items = [NSMutableArray new];
-    NSArray *titles = @[@"Larger Text", @"Balanced", @"More Space", @"Match This Device", @"Portrait"];
+    NSArray *titles = @[@"Larger Text", @"Balanced", @"More Space", @"Device Landscape", @"Device Portrait"];
     for (NSInteger preset = CompanionVNCDesktopLargerText; preset <= CompanionVNCDesktopPortrait; preset++) {
         CompanionVNCDesktopSize size;
         if (![self resolveDesktopSizePreset:preset size:&size]) continue;
         BOOL deviceSize = CompanionVNCDesktopUsesDeviceSize((int)preset);
         NSString *detail = deviceSize ? @" px" : preset == CompanionVNCDesktopBalanced ? @" · Recommended" : @"";
+        NSString *symbol = preset == CompanionVNCDesktopPortrait ? @"rectangle.portrait" : deviceSize ? @"rectangle" : @"display";
         [items addObject:@{@"kind": @"desktopSize", @"preset": @(preset), @"title": titles[preset-1],
             @"subtitle": [NSString stringWithFormat:@"%u × %u%@", deviceSize ? size.width * 2u : size.width,
                           deviceSize ? size.height * 2u : size.height, detail],
-            @"symbol": @"display", @"selected": @([self desktopSizeMatchesPreset:preset]),
+            @"symbol": symbol, @"selected": @([self desktopSizeMatchesPreset:preset]),
             @"disabled": @(!self.session.desktopSizeAvailable || self.inputOnly || self.restoreViewportPending || self.inputInactive)}];
     }
     [self presentMenu:@"Desktop Size" sections:@[@{@"title": @"Desktop Size", @"items": items}]];
