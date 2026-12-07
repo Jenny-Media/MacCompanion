@@ -1,4 +1,5 @@
 #import "CompanionVNCSession.h"
+#import "CompanionVNCDesktopSize.h"
 #import "CompanionVNCControls.h"
 #import "CompanionVNCMenu.h"
 #import "CompanionVNCViewer.h"

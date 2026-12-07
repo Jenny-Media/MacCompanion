@@ -14,8 +14,7 @@ isolated experiment; no `Experiments/` source is linked into the application.
 
 Edit Mac → Screen Sharing Display remembers a device-local choice for each Mac:
 Virtual Display (recommended, Balanced by default) or Mirror Mac Screen (value 0).
-Virtual Display requests a landscape desktop. The Mac may apply a portrait
-rotation, and its physical screen may go dark.
+The Mac’s physical screen may go dark in Virtual Display.
 Mirror Mac Screen preserves its physical resolution and layout. Existing stored
 presets 1–3 retain their meaning. A missing or invalid setting defaults to Balanced;
 an explicit zero means mirror. Cancel in Edit Mac must not save a draft choice.
@@ -23,8 +22,78 @@ an explicit zero means mirror. Cancel in Edit Mac must not save a draft choice.
 Display directly offers the same two choices on supported Apple hosts.
 Desktop Size is shown directly in Display only for Virtual Display and offers Larger Text
 (1024 × 640 points), Balanced (1280 × 800, recommended), and More Space
-(1440 × 900), all landscape 16:10 at density 2. Rotation, keyboard, composer,
-Fit and Zoom never request a resize. Explicit successful virtual changes are saved
+(1440 × 900), all landscape 16:10 at density 2. Device Landscape and, on iPhone,
+Device Portrait size the virtual desktop for the scene’s usable viewing area in
+the chosen orientation. Include safe areas and space reserved for the shortcut
+rows. For the opposite orientation, project the current safe area and reserve the
+rows below the projected desktop. The docked software keyboard does not contribute
+to the requested size. Measure at connection time or when explicitly choosing a
+preset. Convert the viewing area to pixels using the scene’s screen, then use the
+bounded message-29 builder to convert to density-2 points and round down to the
+four-point alignment. Preserve the aspect ratio within the supported range. For
+an unusually wide or tall viewport use the closest supported aspect ratio. The requested
+orientation must match the Mac’s layout for these choices. Older presets
+continue to accept host-rotated layouts. A portable backup represents the
+device-specific choices as Balanced. Same-device recovery and restore rollback
+preserve the default size, remembered virtual size, pending choice, and last
+verified size.
+
+Edit Mac shows Desktop Size directly below the selected Virtual Display mode.
+Mirror Mac Screen hides the picker while retaining the chosen virtual size.
+Edit Mac can stage a device-specific request for the next Virtual Display
+connection. Edits to other Mac settings preserve the default size and the
+shortcut's remembered virtual size. A verified layout and complete image
+promote the request to the saved virtual size, including when a Virtual Display
+shortcut starts the connection. An explicit Mirror Mac Screen default remains
+Mirror. The editor shows the default or pending size while Virtual Display is
+selected. A device size remembered by a shortcut still needs verification when
+selected to replace a Virtual Display default. A rejected request leaves the
+previous saved sizes in place.
+
+Rotation, keyboard, composer, Fit and Zoom refit the local viewport and preserve
+the session and host window positions. On iPhone, after rotating to a different
+orientation while a verified device-size preset is active, briefly offer **Switch to
+Landscape** or **Switch to Portrait** at the bottom of the viewport. The shortcut
+disappears after five seconds or when rotating back. A tap opens a confirmation
+sheet explaining that screen sharing may pause and open windows may move. Cancel
+keeps the current desktop. Switch Display uses the same explicit resize and
+verification as Display → Desktop Size. Revalidate the connection and orientation
+before sending the resize. Evaluate the rotation shortcut after layout releases
+any active pointer gesture. The Desktop Size checkmark follows the active
+verified host geometry and identifies one active preset. If the locally
+available space has changed, the selected row shows the dimensions a new
+request would use. Refresh the menu before applying a selection whose shown
+dimensions no longer match the viewport.
+After the first verified virtual frame of each connection, and when the framebuffer or
+available viewport dimensions change, briefly overlay Full desktop visible
+when all edges are visible (including letterboxing), or Cropped view when an
+edge is clipped. The upper-right badge shows a small schematic of the visible
+portion and can appear alongside the rotation shortcut. It fades after two
+seconds and takes no layout space.
+During a pinch the badge reappears and tracks the visible portion. It fades two
+seconds after the gesture ends. User-initiated smart zoom and Fit to Window
+also bring it back. Repeated frames, panning alone, and automatic viewport
+fitting do not restart it.
+
+If a device-specific request fails verification, try one replacement connection
+at the last verified dimensions if they differ from the failed request, or
+Balanced otherwise. Preserve the exact orientation even when the Mac rotated a
+fixed preset. Older saved fixed presets without dimensions use their normal
+preset geometry. A verified device-size preset with unknown dimensions uses
+Balanced. Preserve the remembered preference and report the effective size after
+the fallback frame. Pending resize dimensions do not change the verified size
+used for fallback or rotation shortcuts. While a borrowed Files transfer is
+active, close the failed desktop stream's forwarded channel and keep the shared
+SSH connection available to Files. Offer the working-size retry after the
+transfer finishes when verification failed, using the existing bounded session
+login if available. If the desktop stream closes after the resize is written
+without a verification failure, preserve the transfer, keep the staged choice,
+and offer normal connection recovery when the transfer finishes. An initial
+image timeout or socket failure before the resize is written keeps the staged
+choice for retry and uses normal connection recovery. Trust failures,
+interruptions, and a failed fallback use their existing recovery paths.
+
+Explicit successful virtual changes are saved
 only after matching layout and a fresh complete frame; failures retain the previous
 choice. A configured virtual choice is restored at most once per replacement owner.
 
@@ -160,9 +229,16 @@ the previous saved size. Stage 121 is the interruption fallback when the viewer
 cannot resume the display switch with its existing login. Keep the previous
 choice and offer an explicit retry. The interrupted owner is retired.
 Once the request is written, an owner-bound foreground watchdog enforces the
-same layout and image budgets even when a socket operation is blocked.
-Interruptions invalidate the old timer. Resumed verification gets its own
-bounded timer on that owner. Preserve
+same layout and image budgets even when a socket operation is blocked. This
+includes device-size requests on an existing Virtual Display connection.
+Preparing and writing a live device-size request has its own twenty-second
+transport bound. Expiry before the write completes uses ordinary connection
+recovery.
+Interruptions invalidate the old timer. An interrupted live request is canceled
+at a message boundary. The ordinary recovery baseline does not time out while
+inactive. On return, bound the time for that owner to recover its input and
+baseline. Resumed mode-switch verification gets its own bounded timer
+on its replacement owner. Preserve
 these failures across intentional stop callbacks and manual retry, including
 pre-frame failures. Stop/reconnect errors cannot replace them with a generic
 connection-ended notice. Keep bounded numeric target, attempt, phase and last
@@ -194,9 +270,12 @@ Only an established Apple desktop with a validated layout and ready foreground
 input may admit a request. Input-only, text review, interruption, paused, stopping,
 concurrent resize and active pointer interaction states reject it. The sole socket
 owner releases actually-sent input before sending one request. Pending input and
-old presentation epochs are retired. Physical monitor and same-mode virtual-size requests never reconnect or replay a resize;
-mode changes use the full restart specified above. Generic packet building stays bounded at 6 million pixels;
-the public preset API admits only the three indexed landscape sizes.
+old presentation epochs are retired. Physical monitor selection and fixed-preset
+same-mode requests do not reconnect or replay a resize. A device-specific
+verification failure may use the single replacement described above. Mode
+changes use the full restart specified above. Generic packet building stays
+bounded at 6 million pixels. The preset API admits the three fixed landscape
+sizes, Device Landscape, and Device Portrait on iPhone.
 
 Validated single-display metadata may announce backing dimensions without a
 standard DesktopSize rectangle. For requested virtual or selected streams, adopt
@@ -207,22 +286,28 @@ layout may be adopted on this owner while its original request is still current,
 up to thirty seconds from the write; only complete matching fresh pixels may
 reconcile the earlier timeout into success. A newer request, interruption or
 retirement cancels that late-result window. A same-size transition
-from physical to virtual also retires old pixels. Exact acceptance requires the
-requested dimensions in either orientation, matching single virtual layout and
-fresh complete pixels at the reported orientation. The accepted framebuffer
-must match the validated layout width and height in order. Physical selection
+from physical to virtual also retires old pixels. Acceptance requires a matching
+single virtual layout and fresh complete pixels at the reported orientation.
+Fixed presets allow their requested dimensions in either orientation. Match
+This Device and Portrait require the requested width and height in order. The
+accepted framebuffer must match the validated layout dimensions. Physical selection
 still requires its exact catalogue geometry in order.
+While a device-size resize is pending, a virtual layout at a different size or
+orientation does not acknowledge the request or change the framebuffer allocation.
+Keep the existing bounded one-pixel layout probes available until the requested
+layout arrives. A stale reply keeps the original twenty-second layout deadline.
 A different host-selected size is reported as different, not accepted. Physical
 monitor selection retains its six-second layout bound. Virtual display creation
-and same-mode virtual resizing allow twenty seconds for layout; do not apply the
-physical-monitor timeout to host display creation. On timeout recover the current
-baseline, or end a pending mode change with its specific recovery. Once the exact
+and same-mode virtual resizing allow twenty seconds for layout. Device-size
+requests retain this deadline during a partial message read. On timeout recover
+the current baseline, or end a pending mode change with its specific recovery. Once the exact
 virtual layout arrives, allow thirty seconds for the complete first image and
 expire after eight seconds without progress. If recovery from a first-image
 timeout opens a new connection that reports the requested virtual layout
 already in place, apply the same image deadlines from the first matching
-layout on that connection. The replacement may adopt those validated dimensions
-within the framebuffer limits even if it has sent no resize request. The first
+layout on that connection, including a fallback to a working size. The replacement
+may adopt those validated dimensions within the framebuffer limits even if it has
+sent no resize request. The first
 matching report retires any already presented or queued startup image and its
 coverage. Only a fresh matching image can finish the switch. Complete
 coverage at stale dimensions cannot pause reads while the matching image is

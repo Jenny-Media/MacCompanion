@@ -10,7 +10,10 @@
 - (void)clickAt:(UITapGestureRecognizer *)gesture;
 - (void)receivedCursor:(UIImage *)image hotspot:(CGPoint)hotspot position:(CGPoint)position known:(BOOL)known;
 - (void)fitDesktop;
+- (void)desktopZoomGestureChanged:(UIPinchGestureRecognizer *)gesture;
+- (void)hideDesktopVisibilityBadge;
 - (void)updateConnectionChrome;
+- (void)prepareConnection;
 - (void)rememberViewport;
 - (void)restoreViewport;
 - (CGPoint)viewportCenter;
@@ -28,10 +31,15 @@
 @end
 @interface ViewportSession : CompanionVNCSession
 @property NSMutableArray *sent;
+@property BOOL virtualDisplay, waitingForFrame;
+@property NSUInteger sizeRequests;
 @end
 @implementation ViewportSession
 - (BOOL)running { return YES; }
 - (BOOL)connected { return YES; }
+- (BOOL)desktopFrameReady { return self.virtualDisplay ? !self.waitingForFrame : [super desktopFrameReady]; }
+- (NSDictionary *)diagnosticCounters { return self.virtualDisplay ? @{@"layoutVirtual": @YES} : [super diagnosticCounters]; }
+- (BOOL)requestDesktopSizePreset:(NSInteger)preset { self.sizeRequests++; return NO; }
 - (BOOL)tryClickX:(NSInteger)x y:(NSInteger)y mask:(NSInteger)mask { [self pointerX:x y:y mask:mask]; [self pointerX:x y:y mask:0]; return YES; }
 - (void)pointerX:(NSInteger)x y:(NSInteger)y mask:(NSInteger)mask {
     [self.sent addObject:@[@(x), @(y), @(mask)]];
@@ -42,6 +50,12 @@
 @end
 @implementation ViewportTap
 - (CGPoint)locationInView:(UIView *)view { return self.sample; }
+@end
+@interface ViewportPinch : UIPinchGestureRecognizer
+@property UIGestureRecognizerState sampleState;
+@end
+@implementation ViewportPinch
+- (UIGestureRecognizerState)state { return self.sampleState; }
 @end
 
 @interface ViewportPan : UIPanGestureRecognizer
@@ -66,6 +80,126 @@
 @interface ViewportTests : XCTestCase
 @end
 @implementation ViewportTests
+- (void)testVirtualDesktopVisibilityReturnsForUserZoomAndHidesAfterTheGesture {
+    CompanionVNCViewer *viewer = [CompanionVNCViewer new]; [viewer loadViewIfNeeded];
+    ViewportSession *session = [ViewportSession new]; session.virtualDisplay = YES;
+    viewer.session = session;
+    viewer.view.frame = CGRectMake(0, 0, 440, 956);
+    [(UIView *)[viewer valueForKey:@"login"] setHidden:YES];
+    [viewer frame:[self syntheticFrame:CGSizeMake(960, 440)]];
+    [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
+    UIView *badge = [viewer valueForKey:@"desktopVisibilityBadge"];
+    UILabel *label = [viewer valueForKey:@"desktopVisibilityLabel"];
+    [viewer hideDesktopVisibilityBadge];
+
+    ViewportPinch *pinch = [ViewportPinch new];
+    pinch.sampleState = UIGestureRecognizerStateBegan;
+    [viewer desktopZoomGestureChanged:pinch];
+    [viewer applyViewportRatio:2 center:CGPointMake(.65, .5)];
+    XCTAssertFalse(badge.hidden);
+    XCTAssertEqualObjects(label.text, @"Cropped view");
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:2.25]];
+    XCTAssertFalse(badge.hidden);
+    pinch.sampleState = UIGestureRecognizerStateEnded;
+    [viewer desktopZoomGestureChanged:pinch];
+    NSPredicate *hidden = [NSPredicate predicateWithFormat:@"hidden == YES"];
+    XCTestExpectation *dismissed = [self expectationForPredicate:hidden evaluatedWithObject:badge handler:nil];
+    [self waitForExpectations:@[dismissed] timeout:4];
+
+    pinch.sampleState = UIGestureRecognizerStateBegan;
+    [viewer desktopZoomGestureChanged:pinch];
+    [viewer fitDesktop];
+    XCTAssertFalse(badge.hidden);
+    XCTAssertEqualObjects(label.text, @"Full desktop visible");
+    XCTAssertEqual(session.sizeRequests, 0);
+    [viewer stopViewer];
+}
+- (void)testVirtualDesktopIndicatorOverlaysTheCanvasAfterVerifiedGeometryChanges {
+    CompanionVNCViewer *viewer = [CompanionVNCViewer new]; [viewer loadViewIfNeeded];
+    ViewportSession *session = [ViewportSession new]; session.virtualDisplay = YES; session.waitingForFrame = YES;
+    viewer.session = session;
+    viewer.view.frame = CGRectMake(0, 0, 440, 956);
+    [(UIView *)[viewer valueForKey:@"login"] setHidden:YES];
+    [viewer frame:[self syntheticFrame:CGSizeMake(960, 440)]];
+    [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
+    UIScrollView *canvas = [viewer valueForKey:@"canvas"];
+    UIView *badge = [viewer valueForKey:@"desktopVisibilityBadge"];
+    UILabel *label = [viewer valueForKey:@"desktopVisibilityLabel"];
+    UIView *overview = [viewer valueForKey:@"desktopOverview"];
+    CGRect canvasFrame = canvas.frame;
+    UIEdgeInsets canvasInsets = canvas.contentInset;
+    XCTAssertTrue(badge.hidden);
+    session.waitingForFrame = NO;
+    [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
+    XCTAssertFalse(badge.hidden);
+    XCTAssertEqualObjects(label.text, @"Full desktop visible");
+    XCTAssertFalse(badge.userInteractionEnabled);
+    XCTAssertFalse(CGRectIsEmpty(overview.frame));
+    XCTAssertTrue(CGRectEqualToRect([[overview valueForKey:@"visiblePortion"] CGRectValue], CGRectMake(0, 0, 1, 1)));
+    XCTAssertTrue(CGRectContainsRect(canvas.frame, badge.frame));
+    XCTAssertEqualWithAccuracy(CGRectGetMaxX(badge.frame), CGRectGetMaxX(canvas.frame) - 8, .5);
+    XCTAssertEqualWithAccuracy(CGRectGetMinY(badge.frame), CGRectGetMinY(canvas.frame) + canvas.contentInset.top + 8, .5);
+    XCTAssertTrue(CGRectEqualToRect(canvas.frame, canvasFrame));
+    XCTAssertTrue(UIEdgeInsetsEqualToEdgeInsets(canvas.contentInset, canvasInsets));
+    NSNumber *generation = [viewer valueForKey:@"desktopVisibilityGeneration"];
+    [viewer frame:[self syntheticFrame:CGSizeMake(960, 440)]];
+    [viewer applyViewportRatio:2 center:CGPointMake(.65, .5)];
+    XCTAssertEqualObjects(label.text, @"Cropped view");
+    CGRect visible = [[overview valueForKey:@"visiblePortion"] CGRectValue];
+    XCTAssertFalse(CGRectIsEmpty(visible));
+    XCTAssertLessThan(visible.size.width, 1);
+    [viewer fitDesktop];
+    [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
+    XCTAssertEqualObjects(label.text, @"Full desktop visible");
+    XCTAssertEqualObjects([viewer valueForKey:@"desktopVisibilityGeneration"], generation);
+
+    NSPredicate *hidden = [NSPredicate predicateWithFormat:@"hidden == YES"];
+    XCTestExpectation *dismissed = [self expectationForPredicate:hidden evaluatedWithObject:badge handler:nil];
+    [self waitForExpectations:@[dismissed] timeout:4];
+    XCTAssertTrue(CGRectEqualToRect(canvas.frame, canvasFrame));
+    XCTAssertTrue(UIEdgeInsetsEqualToEdgeInsets(canvas.contentInset, canvasInsets));
+    [viewer frame:[self syntheticFrame:CGSizeMake(960, 440)]];
+    [viewer applyViewportRatio:2 center:CGPointMake(.65, .5)];
+    [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
+    XCTAssertTrue(badge.hidden);
+    viewer.view.frame = CGRectMake(0, 0, 956, 440);
+    [viewer.view setNeedsLayout]; [viewer.view layoutIfNeeded];
+    XCTAssertFalse(badge.hidden);
+    XCTAssertEqualObjects(label.text, @"Cropped view");
+    [viewer fitDesktop];
+    XCTAssertEqualObjects(label.text, @"Full desktop visible");
+    [viewer frame:[self syntheticFrame:CGSizeMake(440, 960)]];
+    [viewer.view layoutIfNeeded];
+    XCTAssertEqualObjects([viewer valueForKey:@"lastVisibilityFramebufferSize"], [NSValue valueWithCGSize:CGSizeMake(440, 960)]);
+    XCTAssertEqualObjects(label.text, @"Full desktop visible");
+    XCTAssertEqual(viewer.session, session);
+    XCTAssertEqual(session.sizeRequests, 0);
+    [viewer stopViewer];
+    XCTAssertTrue(badge.hidden);
+}
+
+- (void)testSameSizeReplacementShowsTheBadgeForItsFirstVerifiedFrame {
+    CompanionVNCViewer *viewer = [CompanionVNCViewer new]; [viewer loadViewIfNeeded];
+    ViewportSession *first = [ViewportSession new]; first.virtualDisplay = YES;
+    viewer.session = first;
+    viewer.view.frame = CGRectMake(0, 0, 440, 956);
+    [(UIView *)[viewer valueForKey:@"login"] setHidden:YES];
+    UIImage *image = [self syntheticFrame:CGSizeMake(960, 440)];
+    [viewer frame:image];
+    [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
+    UIView *badge = [viewer valueForKey:@"desktopVisibilityBadge"];
+    XCTAssertFalse(badge.hidden);
+    [viewer hideDesktopVisibilityBadge];
+
+    [viewer prepareConnection];
+    ViewportSession *replacement = [ViewportSession new]; replacement.virtualDisplay = YES;
+    viewer.session = replacement;
+    [viewer frame:image];
+    [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
+    XCTAssertFalse(badge.hidden);
+    [viewer stopViewer];
+}
+
 - (void)testDisplayPickerShowsArrangementDimensionsSelectionAndResolvesUpdatedIDs {
     CompanionVNCViewer *viewer = [CompanionVNCViewer new]; [viewer loadViewIfNeeded];
     viewer.view.frame = CGRectMake(0, 0, 440, 956); [viewer.view layoutIfNeeded];

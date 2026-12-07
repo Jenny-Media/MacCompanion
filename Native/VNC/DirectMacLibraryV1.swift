@@ -929,8 +929,10 @@ struct DirectMacEditorV1: View {
         _tapAction = State(initialValue: .init(.init(connection: mac?.preferredConnection ?? .desktop), displayMode: shortcuts.tap))
         _swipeLeft = State(initialValue: .init(mac?.swipeLeft ?? .terminal, displayMode: shortcuts.left))
         _swipeRight = State(initialValue: .init(mac?.swipeRight ?? .trackpad, displayMode: shortcuts.right))
-        _desktopSize = State(initialValue: mac.map { VNCSessionPreferences.desktopSize($0.id) } ?? 2)
-        _virtualDesktopSize = State(initialValue: mac.map { VNCSessionPreferences.virtualDesktopSize($0.id) } ?? 2)
+        let storedSize = mac.map { VNCSessionPreferences.desktopSize($0.id) } ?? 2
+        let requestedSize = mac.flatMap { VNCSessionPreferences.requestedDeviceDesktopSize($0.id) }
+        _desktopSize = State(initialValue: storedSize == 0 ? 0 : requestedSize ?? storedSize)
+        _virtualDesktopSize = State(initialValue: requestedSize ?? mac.map { VNCSessionPreferences.virtualDesktopSize($0.id) } ?? 2)
         _addresses = State(initialValue: (mac?.addresses ?? [""]).map { Draft(address: $0) })
         _sshPort = State(initialValue: mac.map { $0.sshPort == 22 ? "" : String($0.sshPort) } ?? "")
         _port = State(initialValue: mac.map { $0.port == 5900 ? "" : String($0.port) } ?? "")
@@ -1098,8 +1100,7 @@ struct DirectMacEditorV1: View {
                             preferredConnection: tapAction.fallback.connection, swipeLeft: swipeLeft.fallback,
                             swipeRight: swipeRight.fallback, requiresExisting: mac != nil) {
                             if let id = mac?.id ?? library.macs.last?.id {
-                                VNCSessionPreferences.setDesktopSize(desktopSize, mac: id)
-                                VNCSessionPreferences.setVirtualDesktopSize(virtualDesktopSize, mac: id)
+                                VNCSessionPreferences.saveEditedDesktopSize(desktopSize, virtualSize: virtualDesktopSize, mac: id)
                                 VNCSessionPreferences.setDisplayShortcuts(
                                     .init(tap: tapAction.displayMode, left: swipeLeft.displayMode, right: swipeRight.displayMode), mac: id)
                             }

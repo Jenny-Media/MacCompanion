@@ -27,6 +27,18 @@ for row in fixture['viewportCases']:
     checks.append(f'assert(CompanionVNCDesktopSizeForViewport({w},{h},&s)=={str(size is not None).lower()});')
     if size:
         checks.append(f'assert(s.width=={size[0]} && s.height=={size[1]});')
+for row in fixture['deviceSizeCases']:
+    preset = row['preset']
+    native_width, native_height = row['nativePixels']
+    size = row['points']
+    checks.append(f'assert(CompanionVNCDesktopSizeForDevice({preset},{native_width},{native_height},&s)=={str(size is not None).lower()});')
+    if size:
+        width, height = size
+        expected = ','.join(str(value) for value in bytes.fromhex(row['hex']))
+        checks.append(f'assert(s.width=={width} && s.height=={height});')
+        checks.append(f'{{ uint8_t e[]={{{expected}}}; assert(CompanionVNCDesktopDisplayPacket(s,p,sizeof(p))); assert(!memcmp(p,e,sizeof(e))); }}')
+        checks.append(f'assert(CompanionVNCDesktopSizeMatches({width*2},{height*2},{width*2},{height*2},true));')
+        checks.append(f'assert(!CompanionVNCDesktopSizeMatches({height*2},{width*2},{width*2},{height*2},true));')
 for row in fixture['selectionPackets']:
     expected = ','.join(str(x) for x in bytes.fromhex(row['hex']))
     checks.append(f'{{ uint8_t e[]={{{expected}}}; CompanionVNCDesktopSelectionPacket({row["id"]},p); assert(!memcmp(p,e,sizeof(e))); }}')
@@ -72,6 +84,12 @@ checks.extend([
 source = '\n'.join(['#include <assert.h>', '#include "CompanionVNCDesktopSize.h"',
     'int main(void){ uint8_t p[196]; CompanionVNCDesktopSize s;', *checks,
     'assert(!CompanionVNCDesktopSizeForPreset(0,&s)); assert(!CompanionVNCDesktopSizeForPreset(4,&s));',
+    'CompanionVNCDesktopSize portrait = {660,1188}, revised = {660,1264}, landscape = {1264,624}, moreSpace = {1440,900};',
+    'assert(CompanionVNCDesktopFallback(4,3,landscape,moreSpace)==3); assert(CompanionVNCDesktopFallback(5,4,portrait,landscape)==4);',
+    'assert(CompanionVNCDesktopFallback(5,5,revised,portrait)==5); assert(CompanionVNCDesktopFallback(5,5,portrait,portrait)==2);',
+    'assert(CompanionVNCDesktopFallback(4,0,landscape,(CompanionVNCDesktopSize){0})==2);',
+    'assert(CompanionVNCDesktopFallback(5,4,portrait,(CompanionVNCDesktopSize){0})==2);',
+    'assert(CompanionVNCDesktopFallback(3,2,moreSpace,landscape)==0);',
     'assert(CompanionVNCDesktopLayoutTimedOut(NAN,true)); assert(CompanionVNCDesktopLayoutTimedOut(INFINITY,false)); assert(!CompanionVNCDesktopSizeForViewport(NAN,400,&s)); assert(!CompanionVNCDesktopSizeForViewport(INFINITY,400,&s)); return 0; }'])
 with tempfile.TemporaryDirectory(prefix='maccompanion-desktop-size-') as tmp:
     folder = Path(tmp)

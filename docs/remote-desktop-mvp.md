@@ -546,12 +546,16 @@ in a separate application, with an external-app arrow and Opens Apple Screen
 Sharing subtitle. Terminal remains an independent action. No combined launch
 or workspace terminology is required in the interface.
 
-## iOS landscape desktop size
+## iOS virtual desktop size
 
 Display → Desktop Size contains the optional desktop size choices: Larger
-Text, Balanced (recommended), and More Space. These request a landscape virtual
-desktop. If the Mac rotates that desktop, the app uses the reported orientation.
+Text, Balanced (recommended), More Space, Device Landscape, and Device Portrait
+on iPhone. The first three presets accept the Mac’s reported orientation. The
+device-sized presets request the shape of the usable viewing area in the chosen
+orientation, accounting for system insets and persistent shortcut rows.
 Phone rotation and keyboard/composer presentation only alter the local viewport.
+A brief badge reports whether the full desktop is visible when the desktop or
+available viewing area changes size.
 New entries recommend Balanced. Edit Mac can instead select mirroring.
 The app remembers an exact accepted size per Mac on this device and restores it
 once on a replacement connection. Failed requests retain the previous choice.

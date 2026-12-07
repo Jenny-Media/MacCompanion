@@ -831,7 +831,7 @@
       "path": "ios-dynamic-resolution-prototype-v1.json",
       "kind": "client.iosDynamicResolutionPrototype.v1",
       "expect": "valid",
-      "canonicalSHA256": "ea3fbfdfa6007f29688d4fbae88ffd5c0e71900583bd50860aefe136e3b25f7f"
+      "canonicalSHA256": "578fdd675d8e7f061cf6f00669846a1d433861affd3e63090352c8d1a3e3d1f9"
     },
     {
       "path": "terminal-compatibility-v1.json",

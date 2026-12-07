@@ -99,12 +99,21 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
         viewer.trackpadHapticsEnabled = VNCSessionPreferences.trackpadHaptics
         viewer.restoredDisplayID = VNCSessionPreferences.display(mac.id)
         let virtualSize = VNCSessionPreferences.virtualDesktopSize(mac.id)
+        let requestedSize = VNCSessionPreferences.requestedDeviceDesktopSize(mac.id)
         viewer.preferredVirtualDesktopSizePreset = virtualSize
+        viewer.requestedVirtualDesktopSizePreset = requestedSize ?? 0
         viewer.restoredDesktopSizePreset = displayMode?.preset(virtualSize: virtualSize) ?? VNCSessionPreferences.desktopSize(mac.id)
+        viewer.verifiedVirtualDesktopSizePreset = VNCSessionPreferences.verifiedVirtualDesktopSize(mac.id)
+        viewer.verifiedVirtualDesktopPixels = VNCSessionPreferences.verifiedVirtualDesktopPixels(mac.id)
+        viewer.desktopSizeVerifiedHandler = { selected, pixels in
+            MainActor.assumeIsolated { VNCSessionPreferences.setVerifiedVirtualDesktopSize(selected, pixels: pixels, mac: mac.id) }
+        }
+        viewer.desktopSizeRejectedHandler = { rejected in
+            MainActor.assumeIsolated { VNCSessionPreferences.finishRequestedDesktopSize(rejected, mac: mac.id) }
+        }
         viewer.desktopSizeSelectionHandler = { selected in
             MainActor.assumeIsolated {
-                if displayMode == nil { VNCSessionPreferences.setDesktopSize(selected, mac: mac.id) }
-                else if selected > 0 { VNCSessionPreferences.setVirtualDesktopSize(selected, mac: mac.id) }
+                VNCSessionPreferences.saveVerifiedDesktopSize(selected, launchMode: displayMode, mac: mac.id)
             }
         }
         viewer.fullscreen = VNCSessionPreferences.fullscreen(mac.id)
@@ -121,7 +130,12 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
         viewer.filesTransferActiveHandler = { [weak coordinator = context.coordinator] in
             MainActor.assumeIsolated { coordinator?.files.isBorrowed == true && coordinator?.files.transferActive == true }
         }
-        context.coordinator.files.activityChanged = { [weak viewer] value in viewer?.filesStatus = value == "Ready" ? "" : value }
+        viewer.retireDesktopStreamHandler = { [weak coordinator = context.coordinator] in
+            MainActor.assumeIsolated { coordinator?.retireDesktopStream() }
+        }
+        context.coordinator.files.activityChanged = { [weak coordinator = context.coordinator] value in
+            coordinator?.filesActivityChanged(value)
+        }
         viewer.appSettingsHandler = { [weak coordinator = context.coordinator] in
             MainActor.assumeIsolated { coordinator?.showAppSettings() }
         }
@@ -389,6 +403,7 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
                           DirectClientPlatformV1.sessionAvailable else { throw CancellationError() }
                     let opened = try await DirectDesktopSSHTunnel.open(addresses: mac.addresses,
                         sshPort: mac.sshPort, screenSharingPort: mac.port, username: user, password: password,
+                        coordinatorOwnsParent: true,
                         validateHost: { [weak self] key in
                             guard let self else { throw CancellationError() }
                             try await self.verifyHost(key, generation: token)
@@ -473,13 +488,23 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
                 return .init(client: tunnel.client, macID: self.mac.id, ownerID: self.accessOwnerID, account: self.authenticatedAccount,
                     keyID: nil, generation: generation, endpoint: tunnel.endpoint, isCurrent: { [weak self, weak tunnel] in
                         guard let self, let tunnel else { return false }
-                        return self.tunnel === tunnel && self.authenticatedGeneration == generation && self.viewer?.session.running == true
+                        // Files borrows the SSH owner. The desktop channel can end while an admitted transfer finishes.
+                        return self.tunnel === tunnel && self.authenticatedGeneration == generation
                     })
             }.directAppearance())
             controller.modalPresentationStyle = .pageSheet
             controller.sheetPresentationController?.detents = [.medium(), .large()]
             controller.sheetPresentationController?.prefersGrabberVisible = true
             viewer.present(controller, animated: true)
+        }
+        func filesActivityChanged(_ value: String) {
+            viewer?.filesStatus = value == "Ready" ? "" : value
+            guard !files.transferActive, let owner = tunnel else { return }
+            // Let Files finish publishing its settled batch before ending its connection.
+            Task { [weak self, weak owner] in
+                guard let self, let owner, self.tunnel === owner else { return }
+                self.viewer?.finishDeferredDisplayFailureAfterFiles()
+            }
         }
         fileprivate func runTrackpadVolume(_ operation: DirectTrackpadVolume, reply: @escaping (String?) -> Void) {
             guard trackpadVolumeWork == nil, let viewer, let tunnel else { reply(nil); return }
@@ -547,6 +572,9 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
             if let controller, let panel = viewer?.connectionPanelHost { panel.finishTrust(controller) }
             else { controller?.dismiss(animated: false) }
             reply?.resume(returning: accepted)
+        }
+        func retireDesktopStream() {
+            tunnel?.retireDesktopStream()
         }
         func disconnect() {
             retireTrackpadVolume()

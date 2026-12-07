@@ -46,16 +46,23 @@ typedef NS_ENUM(NSInteger, CompanionVNCRecoveryPhase) {
 @property(nonatomic) BOOL preferredTrackpad;
 @property(nonatomic) BOOL followCursorEnabled;
 @property(nonatomic, copy, nullable) NSNumber *restoredDisplayID;
-/// Device-local choice: zero mirrors the Mac; 1–3 select a virtual landscape size.
+/// Device-local choice: zero mirrors the Mac; positive values select a virtual size.
 @property(nonatomic) NSInteger restoredDesktopSizePreset;
 @property(nonatomic) NSInteger preferredVirtualDesktopSizePreset;
+@property(nonatomic) NSInteger verifiedVirtualDesktopSizePreset;
+@property(nonatomic) CGSize verifiedVirtualDesktopPixels;
+@property(nonatomic) NSInteger requestedVirtualDesktopSizePreset;
 @property(nonatomic, copy, nullable) void (^desktopSizeSelectionHandler)(NSInteger preset);
+@property(nonatomic, copy, nullable) void (^desktopSizeVerifiedHandler)(NSInteger preset, CGSize pixels);
+@property(nonatomic, copy, nullable) void (^desktopSizeRejectedHandler)(NSInteger preset);
 @property(nonatomic, copy) NSArray<NSDictionary *> *quickActions;
 @property(nonatomic, copy, nullable) NSArray<NSDictionary *> * (^quickActionsProvider)(BOOL inputOnly);
 @property(nonatomic, copy, nullable) void (^settingsHandler)(void);
 @property(nonatomic, copy, nullable) void (^appSettingsHandler)(void);
 @property(nonatomic, copy, nullable) void (^filesHandler)(void);
 @property(nonatomic, copy, nullable) BOOL (^filesTransferActiveHandler)(void);
+/// Retires the forwarded desktop stream while Files still owns the SSH connection.
+@property(nonatomic, copy, nullable) void (^retireDesktopStreamHandler)(void);
 @property(nonatomic, copy, nullable) void (^accessHandler)(void);
 @property(nonatomic, copy, nullable) UIViewController * (^identityVerificationGuide)(void);
 @property(nonatomic, copy, nullable) BOOL (^accessEditingAllowed)(void);
@@ -113,6 +120,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCRecoveryPhase) {
 - (void)finishMirrorCleanup;
 - (void)showConnectionFailure;
 - (void)showConnectionFailureStage:(NSInteger)stage;
+- (void)finishDeferredDisplayFailureAfterFiles;
 - (void)showConnectionProgress:(NSString *)message;
 - (void)showAttemptingAddress:(nullable NSString *)address;
 - (void)showRecoveryStage:(NSInteger)stage;

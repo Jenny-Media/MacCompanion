@@ -147,6 +147,11 @@ final class DirectDesktopSSHTunnel: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         if cancellationSocket >= 0 { _ = shutdown(cancellationSocket, SHUT_RDWR) }
     }
+    func retireDesktopStream() {
+        cancelReads()
+        // Trigger forwarded EOF even when backpressure has stopped bridge reads.
+        bridge.close(promise: nil)
+    }
     func close() async {
         // Native input has retired. Let the bridge drain to EOF and send SSH
         // EOF before closing the parent; SSH channel close awaits the peer's
@@ -209,7 +214,7 @@ final class DirectDesktopSSHTunnel: @unchecked Sendable {
         return 110
     }
     static func open(addresses: [String], sshPort: Int, screenSharingPort: Int,
-                     username: String, password: String,
+                     username: String, password: String, coordinatorOwnsParent: Bool = false,
                      validateHost: @escaping @MainActor @Sendable (String) async throws -> Void,
                      attemptingAddress: @escaping @MainActor @Sendable (String) -> Void = { _ in },
                      progress: @escaping @MainActor @Sendable (String) -> Void = { _ in }) async throws -> DirectDesktopSSHTunnel {
@@ -217,13 +222,14 @@ final class DirectDesktopSSHTunnel: @unchecked Sendable {
         return try await withTaskCancellationHandler {
             do {
                 return try await openUnchecked(addresses: addresses, sshPort: sshPort, screenSharingPort: screenSharingPort,
-                    username: username, password: password, validateHost: validateHost, attemptingAddress: attemptingAddress,
+                    username: username, password: password, coordinatorOwnsParent: coordinatorOwnsParent,
+                    validateHost: validateHost, attemptingAddress: attemptingAddress,
                     progress: progress, opening: opening)
             } catch { opening.cancel(); throw error }
         } onCancel: { opening.cancel() }
     }
     private static func openUnchecked(addresses: [String], sshPort: Int, screenSharingPort: Int,
-                                      username: String, password: String,
+                                      username: String, password: String, coordinatorOwnsParent: Bool,
                                       validateHost: @escaping @MainActor @Sendable (String) async throws -> Void,
                                       attemptingAddress: @escaping @MainActor @Sendable (String) -> Void,
                                       progress: @escaping @MainActor @Sendable (String) -> Void,
@@ -290,12 +296,16 @@ final class DirectDesktopSSHTunnel: @unchecked Sendable {
             }
             // Keep the parent alive for the forwarded EOF/close exchange.
             // Local closure alone is not proof the remote socket has retired.
-            // Bound unexpected consumer closure just like explicit retirement.
+            // The desktop coordinator can retain the SSH parent for a borrowed Files channel.
+            // Still bound the desktop channel's own cleanup after consumer closure.
             local.closeFuture.whenComplete { _ in
-                let watchdog = parent.eventLoop.scheduleTask(in: .seconds(Self.retirementSeconds)) { parent.close(promise: nil) }
-                remote.closeFuture.whenComplete { _ in watchdog.cancel(); parent.close(promise: nil) }
+                let watchdog = parent.eventLoop.scheduleTask(in: .seconds(Self.retirementSeconds)) {
+                    if coordinatorOwnsParent { remote.close(promise: nil) }
+                    else { parent.close(promise: nil) }
+                }
+                remote.closeFuture.whenComplete { _ in watchdog.cancel() }
             }
-            remote.closeFuture.whenComplete { _ in parent.close(promise: nil) }
+            if !coordinatorOwnsParent { remote.closeFuture.whenComplete { _ in parent.close(promise: nil) } }
             try await local.setOption(ChannelOptions.autoRead, value: true).get()
             try Task.checkCancellation()
             let endpoint = DirectConnectionEndpoint(address: addresses[index], port: sshPort)

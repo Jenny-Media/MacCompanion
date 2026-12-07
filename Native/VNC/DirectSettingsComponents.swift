@@ -92,21 +92,28 @@ struct DirectMacLibraryRow: View {
 struct DirectDesktopDisplaySection: View {
     @Binding var selection: Int
     @Binding var virtualSize: Int
+    @State private var previousVirtualSelection: Int?
     var body: some View {
         Section {
-            choice("Virtual Display", detail: "Landscape desktop sized for remote use.", symbol: "display", selected: selection != 0) {
-                if selection == 0 { selection = virtualSize }
+            choice("Virtual Display", detail: "A desktop sized for remote use.", symbol: "display", selected: selection != 0) {
+                if selection == 0 { selection = previousVirtualSelection ?? virtualSize }
             }
-            choice("Mirror Mac Screen", detail: "Use the Mac’s screen resolution and layout.", symbol: "display.2", selected: selection == 0) { selection = 0 }
-            DisclosureGroup("Advanced") {
-                Picker("Virtual Display Size", selection: Binding(get: { virtualSize }, set: { size in
+            if selection != 0 {
+                Picker("Desktop Size", selection: Binding(get: { selection }, set: { size in
                     virtualSize = size
                     if selection != 0 { selection = size }
                 })) {
                     Text("Larger Text").tag(1)
                     Text("Balanced").tag(2)
                     Text("More Space").tag(3)
-                }.accessibilityIdentifier("mac-desktop-size")
+                    Text("Device Landscape").tag(4)
+                    if UIDevice.current.userInterfaceIdiom == .phone { Text("Device Portrait").tag(5) }
+                }
+                .padding(.leading, 40)
+                .accessibilityIdentifier("mac-desktop-size")
+            }
+            choice("Mirror Mac Screen", detail: "Use the Mac’s screen resolution and layout.", symbol: "display.2", selected: selection == 0) {
+                if selection != 0 { previousVirtualSelection = selection; selection = 0 }
             }
         } header: { Text("Screen Sharing Display") }
         footer: {

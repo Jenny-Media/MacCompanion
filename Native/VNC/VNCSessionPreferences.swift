@@ -157,15 +157,22 @@ struct VNCQuickAction: Codable, Identifiable, Equatable, Sendable {
         guard value?.uint32Value != display(id)?.uint32Value else { return }
         UserDefaults.standard.set(value, forKey: prefix(id) + "display"); changed(id)
     }
-    // Device-local mode: zero mirrors the Mac; 1–3 choose a virtual landscape size.
+    // Device-local mode: zero mirrors the Mac, positive values select a virtual size.
     static func desktopSizeKey(_ id: UUID) -> String { prefix(id) + "desktop-size" }
+    private static let virtualDesktopSizes: ClosedRange<Int> = {
+        #if os(iOS)
+        1...5
+        #else
+        1...3
+        #endif
+    }()
     static func desktopSize(_ id: UUID) -> Int {
         guard let value = UserDefaults.standard.object(forKey: desktopSizeKey(id)) as? Int,
-              (0...3).contains(value) else { return 2 }
+              value == 0 || virtualDesktopSizes.contains(value) else { return 2 }
         return value
     }
     static func setDesktopSize(_ value: Int, mac id: UUID) {
-        guard (0...3).contains(value) else { return }
+        guard value == 0 || virtualDesktopSizes.contains(value) else { return }
         #if os(iOS)
         let rememberedSize = value == 0 ? virtualDesktopSize(id) : value
         setVirtualDesktopSize(rememberedSize, mac: id)
@@ -173,15 +180,116 @@ struct VNCQuickAction: Codable, Identifiable, Equatable, Sendable {
         UserDefaults.standard.set(value, forKey: desktopSizeKey(id))
     }
     #if os(iOS)
+    private static func setRequestedDeviceDesktopSize(_ value: Int?, mac id: UUID) {
+        UserDefaults.standard.set(value, forKey: prefix(id) + "requested-device-desktop-size")
+    }
     static func virtualDesktopSize(_ id: UUID) -> Int {
         if let saved = UserDefaults.standard.object(forKey: prefix(id) + "virtual-desktop-size") as? Int,
-           (1...3).contains(saved) { return saved }
+           virtualDesktopSizes.contains(saved) { return saved }
         let legacy = desktopSize(id)
         return legacy == 0 ? 2 : legacy
     }
     static func setVirtualDesktopSize(_ value: Int?, mac id: UUID) {
-        if let value, !(1...3).contains(value) { return }
+        if let value, !virtualDesktopSizes.contains(value) { return }
         UserDefaults.standard.set(value, forKey: prefix(id) + "virtual-desktop-size")
+    }
+    static func requestedDeviceDesktopSize(_ id: UUID) -> Int? {
+        let value = UserDefaults.standard.integer(forKey: prefix(id) + "requested-device-desktop-size")
+        return (4...5).contains(value) ? value : nil
+    }
+    static func saveEditedDesktopSize(_ selection: Int, virtualSize: Int, mac id: UUID) {
+        let workingVirtualSize = virtualDesktopSize(id)
+        let previous = desktopSize(id)
+        let changesVirtualDefault = previous != 0 && selection == virtualSize && selection != previous
+        let needsVerification = virtualSize != workingVirtualSize || changesVirtualDefault
+            || requestedDeviceDesktopSize(id) == virtualSize
+        let requested = (4...5).contains(virtualSize) && needsVerification ? virtualSize : nil
+        var defaultSize = selection
+        if requested != nil && selection != 0 {
+            defaultSize = previous == 0 ? workingVirtualSize : previous
+        }
+        setDesktopSize(defaultSize, mac: id)
+        setVirtualDesktopSize(requested == nil ? virtualSize : workingVirtualSize, mac: id)
+        setRequestedDeviceDesktopSize(requested, mac: id)
+    }
+    static func saveVerifiedDesktopSize(_ value: Int, launchMode: DirectDesktopLaunchMode?, mac id: UUID) {
+        let promotesEditedSize = value > 0 && requestedDeviceDesktopSize(id) == value && desktopSize(id) != 0
+        if launchMode == nil || promotesEditedSize { setDesktopSize(value, mac: id) }
+        else if value > 0 { setVirtualDesktopSize(value, mac: id) }
+        if value > 0 { finishRequestedDesktopSize(value, mac: id) }
+    }
+    static func finishRequestedDesktopSize(_ value: Int, mac id: UUID) {
+        guard requestedDeviceDesktopSize(id) == value else { return }
+        setRequestedDeviceDesktopSize(nil, mac: id)
+    }
+    static func verifiedVirtualDesktopSize(_ id: UUID) -> Int {
+        let key = prefix(id) + "verified-virtual-desktop-size"
+        let value = (UserDefaults.standard.array(forKey: key) as? [Int])?.first
+            ?? UserDefaults.standard.integer(forKey: key)
+        return virtualDesktopSizes.contains(value) ? value : 0
+    }
+    private static func verifiedDesktopPixels(_ id: UUID) -> VerifiedDesktopPixels? {
+        let key = prefix(id) + "verified-virtual-desktop-size"
+        guard let fields = UserDefaults.standard.array(forKey: key) as? [Int], fields.count == 3 else { return nil }
+        let pixels = VerifiedDesktopPixels(width: fields[1], height: fields[2])
+        return pixels.matchesPreset(fields[0]) ? pixels : nil
+    }
+    static func verifiedVirtualDesktopPixels(_ id: UUID) -> CGSize {
+        verifiedDesktopPixels(id)?.size ?? .zero
+    }
+    static func setVerifiedVirtualDesktopSize(_ value: Int?, pixels: CGSize = .zero, mac id: UUID) {
+        if let value, !virtualDesktopSizes.contains(value) { return }
+        let key = prefix(id) + "verified-virtual-desktop-size"
+        if let value, let width = Int(exactly: pixels.width), let height = Int(exactly: pixels.height),
+           VerifiedDesktopPixels(width: width, height: height).matchesPreset(value) {
+            let fields = [value, width, height]
+            guard (UserDefaults.standard.array(forKey: key) as? [Int]) != fields else { return }
+            UserDefaults.standard.set(fields, forKey: key)
+        } else {
+            guard UserDefaults.standard.object(forKey: key) as? Int != value || UserDefaults.standard.array(forKey: key) != nil else { return }
+            UserDefaults.standard.set(value, forKey: key)
+        }
+    }
+    struct VerifiedDesktopPixels: Codable {
+        let width: Int
+        let height: Int
+        var size: CGSize { CGSize(width: width, height: height) }
+
+        func matchesPreset(_ preset: Int) -> Bool {
+            guard (1...5).contains(preset) else { return false }
+            var points = CompanionVNCDesktopSize()
+            return CompanionVNCDesktopSizeForVerifiedPixels(Int32(preset), Double(width), Double(height), &points)
+        }
+    }
+    struct LocalDesktopSizes: Codable {
+        let desktop: Int
+        let virtual: Int
+        let requested: Int?
+        let verified: Int?
+        let verifiedPixels: VerifiedDesktopPixels?
+
+        @MainActor init(mac id: UUID) {
+            desktop = VNCSessionPreferences.desktopSize(id)
+            virtual = VNCSessionPreferences.virtualDesktopSize(id)
+            requested = VNCSessionPreferences.requestedDeviceDesktopSize(id)
+            let lastVerified = VNCSessionPreferences.verifiedVirtualDesktopSize(id)
+            verified = lastVerified == 0 ? nil : lastVerified
+            verifiedPixels = VNCSessionPreferences.verifiedDesktopPixels(id)
+        }
+
+        var isValid: Bool {
+            (0...5).contains(desktop) && (1...5).contains(virtual)
+                && (requested.map { (4...5).contains($0) } ?? true)
+                && (verified.map { (1...5).contains($0) } ?? true)
+                && (verifiedPixels?.matchesPreset(verified ?? 0) ?? true)
+        }
+
+        @MainActor func apply(to id: UUID) {
+            VNCSessionPreferences.setDesktopSize(desktop, mac: id)
+            VNCSessionPreferences.setVirtualDesktopSize(virtual, mac: id)
+            VNCSessionPreferences.setRequestedDeviceDesktopSize(requested, mac: id)
+            VNCSessionPreferences.setVerifiedVirtualDesktopSize(verified, pixels: verifiedPixels?.size ?? .zero, mac: id)
+        }
     }
     static func displayShortcutsKey(_ id: UUID) -> String { prefix(id) + "display-shortcuts" }
     static func displayShortcuts(from data: Data?) -> DirectMacDisplayShortcuts {
@@ -272,7 +380,7 @@ struct VNCQuickAction: Codable, Identifiable, Equatable, Sendable {
     }
     static func clear(_ id: UUID) {
         for suffix in ["speed", "precision-and-reach", "display", "trackpad", "follow-cursor", "fullscreen", "desktop-size",
-                       "virtual-desktop-size", "display-shortcuts"] {
+                       "virtual-desktop-size", "verified-virtual-desktop-size", "requested-device-desktop-size", "display-shortcuts"] {
             UserDefaults.standard.removeObject(forKey: prefix(id) + suffix)
         }
         SecItemDelete(query(id) as CFDictionary)
