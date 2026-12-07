@@ -65,19 +65,25 @@ import XCTest
         app.buttons["Cancel"].tap(); edit(app, second); reveal(mirror, in: app, editor: true)
         XCTAssertTrue(virtual.isSelected, "Display choices must be isolated per Mac")
     }
-    func testLargeTextDisplayChoicesAndAdvancedSizesAreReachable() {
+    func testDesktopSizeAppearsWithVirtualDisplayAndKeepsItsChoice() {
         let app = launch(large: true, dark: true); defer { app.terminate() }
         edit(app, first)
         let virtual = app.buttons["mac-display-virtual"], mirror = app.buttons["mac-display-mirror"]
         reveal(virtual, in: app, editor: true); XCTAssertTrue(virtual.isSelected)
+        let size = app.buttons["mac-desktop-size"]
+        reveal(size, in: app, editor: true)
+        XCTAssertFalse(app.buttons["Advanced"].exists)
         capture("virtual-display-choice-large-text", app: app)
-        reveal(mirror, in: app, editor: true); mirror.tap(); XCTAssertTrue(mirror.isSelected)
-        reveal(virtual, in: app, editor: true); virtual.tap()
-        let advanced = app.buttons["Advanced"]; reveal(advanced, in: app, editor: true); advanced.tap()
-        let size = app.buttons["mac-desktop-size"]; reveal(size, in: app, editor: true); size.tap()
+        size.tap()
         let more = app.buttons["More Space"]; XCTAssertTrue(more.waitForExistence(timeout: 3)); more.tap()
-        app.buttons["Save"].tap(); edit(app, first); reveal(virtual, in: app, editor: true)
-        XCTAssertTrue(virtual.isSelected)
+        reveal(mirror, in: app, editor: true); mirror.tap(); XCTAssertTrue(mirror.isSelected)
+        XCTAssertFalse(size.exists)
+        capture("mirror-display-hides-desktop-size", app: app)
+        reveal(virtual, in: app, editor: true); virtual.tap()
+        reveal(size, in: app, editor: true)
+        XCTAssertTrue(size.label.contains("More Space") || (size.value as? String)?.contains("More Space") == true, size.debugDescription)
+        app.buttons["Save"].tap(); edit(app, first); reveal(size, in: app, editor: true)
+        XCTAssertTrue(size.label.contains("More Space") || (size.value as? String)?.contains("More Space") == true, size.debugDescription)
     }
     func testSharedSheetHasThreeAlignedTwoLineRows() {
         let app = launch(); defer { app.terminate() }

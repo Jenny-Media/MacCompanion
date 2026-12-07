@@ -82,6 +82,7 @@
     UIScrollView *canvas = [viewer valueForKey:@"canvas"];
     UIView *badge = [viewer valueForKey:@"desktopVisibilityBadge"];
     UILabel *label = [viewer valueForKey:@"desktopVisibilityLabel"];
+    UIView *overview = [viewer valueForKey:@"desktopOverview"];
     CGRect canvasFrame = canvas.frame;
     UIEdgeInsets canvasInsets = canvas.contentInset;
     XCTAssertTrue(badge.hidden);
@@ -90,13 +91,20 @@
     XCTAssertFalse(badge.hidden);
     XCTAssertEqualObjects(label.text, @"Full desktop visible");
     XCTAssertFalse(badge.userInteractionEnabled);
+    XCTAssertFalse(CGRectIsEmpty(overview.frame));
+    XCTAssertTrue(CGRectEqualToRect([[overview valueForKey:@"visiblePortion"] CGRectValue], CGRectMake(0, 0, 1, 1)));
     XCTAssertTrue(CGRectContainsRect(canvas.frame, badge.frame));
+    XCTAssertEqualWithAccuracy(CGRectGetMaxX(badge.frame), CGRectGetMaxX(canvas.frame) - 8, .5);
+    XCTAssertEqualWithAccuracy(CGRectGetMinY(badge.frame), CGRectGetMinY(canvas.frame) + canvas.contentInset.top + 8, .5);
     XCTAssertTrue(CGRectEqualToRect(canvas.frame, canvasFrame));
     XCTAssertTrue(UIEdgeInsetsEqualToEdgeInsets(canvas.contentInset, canvasInsets));
     NSNumber *generation = [viewer valueForKey:@"desktopVisibilityGeneration"];
     [viewer frame:[self syntheticFrame:CGSizeMake(960, 440)]];
     [viewer applyViewportRatio:2 center:CGPointMake(.65, .5)];
     XCTAssertEqualObjects(label.text, @"Cropped view");
+    CGRect visible = [[overview valueForKey:@"visiblePortion"] CGRectValue];
+    XCTAssertFalse(CGRectIsEmpty(visible));
+    XCTAssertLessThan(visible.size.width, 1);
     [viewer fitDesktop];
     [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
     XCTAssertEqualObjects(label.text, @"Full desktop visible");

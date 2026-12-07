@@ -35,6 +35,28 @@ static const CGFloat DesktopToolbarBottomMargin = 4;
 }
 @end
 
+@interface CompanionVNCDesktopOverview : UIView
+@property CGRect visiblePortion;
+@property CGSize desktopSize;
+@end
+
+@implementation CompanionVNCDesktopOverview
+- (void)drawRect:(CGRect)rect {
+    if (CGRectIsNull(self.visiblePortion) || self.desktopSize.width <= 0 || self.desktopSize.height <= 0) return;
+    CGRect bounds = CGRectInset(self.bounds, 2, 2);
+    CGFloat scale = MIN(bounds.size.width / self.desktopSize.width, bounds.size.height / self.desktopSize.height);
+    CGSize size = CGSizeMake(self.desktopSize.width * scale, self.desktopSize.height * scale);
+    CGRect desktop = CGRectMake(CGRectGetMidX(bounds) - size.width / 2, CGRectGetMidY(bounds) - size.height / 2,
+        size.width, size.height);
+    CGRect visible = self.visiblePortion;
+    CGRect area = CGRectMake(desktop.origin.x + visible.origin.x * size.width, desktop.origin.y + visible.origin.y * size.height,
+        visible.size.width * size.width, visible.size.height * size.height);
+    [[UIColor.whiteColor colorWithAlphaComponent:.16] setFill]; UIRectFill(desktop);
+    [[UIColor.whiteColor colorWithAlphaComponent:.85] setFill]; UIRectFill(area);
+    [[UIColor.whiteColor colorWithAlphaComponent:.55] setStroke]; [[UIBezierPath bezierPathWithRect:desktop] stroke];
+}
+@end
+
 // One object owns the mode intent. An RFB owner and verification generation
 // distinguish each connection attempt within it.
 @interface CompanionVNCDisplayHandoff : NSObject
@@ -236,8 +258,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 @property UIImage *pendingRestorationFrame;
 @property NSUInteger statusGeneration;
 @property UIStackView *statusRow;
-@property UIView *desktopVisibilityBadge;
+@property UIVisualEffectView *desktopVisibilityBadge;
 @property UILabel *desktopVisibilityLabel;
+@property CompanionVNCDesktopOverview *desktopOverview;
 @property CGSize lastVisibilityFramebufferSize, lastVisibilityViewportSize;
 @property NSUInteger desktopVisibilityGeneration;
 @property UIButton *desktopRotationButton;
@@ -371,17 +394,26 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.desktopVisibilityLabel.adjustsFontSizeToFitWidth = YES;
     self.desktopVisibilityLabel.minimumScaleFactor = 0.75;
     self.desktopVisibilityLabel.textColor = UIColor.whiteColor;
-    self.desktopVisibilityLabel.textAlignment = NSTextAlignmentCenter;
     self.desktopVisibilityLabel.accessibilityIdentifier = @"desktop-viewport-visibility";
-    self.desktopVisibilityBadge = [UIView new];
-    self.desktopVisibilityBadge.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.67];
+    self.desktopOverview = [CompanionVNCDesktopOverview new];
+    self.desktopOverview.backgroundColor = UIColor.clearColor;
+    self.desktopOverview.accessibilityElementsHidden = YES;
+    self.desktopVisibilityBadge = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark]];
+    self.desktopVisibilityBadge.layer.borderWidth = 1;
+    self.desktopVisibilityBadge.layer.borderColor = [UIColor.whiteColor colorWithAlphaComponent:.2].CGColor;
+    self.desktopVisibilityBadge.clipsToBounds = YES;
     self.desktopVisibilityBadge.userInteractionEnabled = NO;
     self.desktopVisibilityBadge.hidden = YES;
-    [self.desktopVisibilityBadge addSubview:self.desktopVisibilityLabel];
+    [self.desktopVisibilityBadge.contentView addSubview:self.desktopOverview];
+    [self.desktopVisibilityBadge.contentView addSubview:self.desktopVisibilityLabel];
     self.desktopRotationButton = [UIButton buttonWithType:UIButtonTypeSystem];
-    self.desktopRotationButton.backgroundColor = self.desktopVisibilityBadge.backgroundColor;
-    [self.desktopRotationButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-    self.desktopRotationButton.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    UIButtonConfiguration *rotationStyle = UIButtonConfiguration.filledButtonConfiguration;
+    rotationStyle.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+    rotationStyle.baseBackgroundColor = UIColor.systemBlueColor;
+    rotationStyle.baseForegroundColor = UIColor.whiteColor;
+    rotationStyle.contentInsets = NSDirectionalEdgeInsetsMake(8, 12, 8, 12);
+    rotationStyle.imagePadding = 6;
+    self.desktopRotationButton.configuration = rotationStyle;
     self.desktopRotationButton.titleLabel.adjustsFontForContentSizeCategory = YES;
     self.desktopRotationButton.titleLabel.adjustsFontSizeToFitWidth = YES;
     self.desktopRotationButton.titleLabel.minimumScaleFactor = .75;
@@ -1388,11 +1420,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     // use only the unobscured region. Panning remains owned by UIScrollView.
     return UIEdgeInsetsInsetRect(self.canvas.bounds, self.canvas.contentInset);
 }
-- (CGRect)desktopOverlayFrameForSize:(CGSize)size {
-    CGRect viewport = [self.canvas convertRect:[self canvasViewportBounds] toView:self.view];
-    CGFloat width = MIN(size.width, MAX(0, viewport.size.width - 16));
-    CGFloat height = MIN(size.height, MAX(0, viewport.size.height - 16));
-    return CGRectMake(CGRectGetMidX(viewport) - width / 2, CGRectGetMaxY(viewport) - height - 8, width, height);
+- (CGRect)canvasViewportFrame {
+    return [self.canvas convertRect:[self canvasViewportBounds] toView:self.view];
 }
 - (void)layoutDesktopVisibilityBadge {
     if (self.desktopVisibilityBadge.hidden || !self.image.image) return;
@@ -1400,9 +1429,20 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     BOOL full = CGRectEqualToRect(visible, CGRectMake(0, 0, 1, 1));
     self.desktopVisibilityLabel.text = full ? @"Full desktop visible" : @"Cropped view";
     CGSize labelSize = self.desktopVisibilityLabel.intrinsicContentSize;
-    self.desktopVisibilityBadge.frame = [self desktopOverlayFrameForSize:CGSizeMake(ceil(labelSize.width) + 16, ceil(labelSize.height) + 8)];
-    self.desktopVisibilityBadge.layer.cornerRadius = self.desktopVisibilityBadge.bounds.size.height / 2;
-    self.desktopVisibilityLabel.frame = CGRectInset(self.desktopVisibilityBadge.bounds, 8, 4);
+    CGRect viewport = [self canvasViewportFrame];
+    CGFloat previewWidth = 26, padding = 8, labelStart = padding + previewWidth + 6;
+    CGFloat width = MIN(ceil(labelSize.width) + labelStart + padding, MAX(0, viewport.size.width - 2 * padding));
+    CGFloat height = MIN(MAX(28, ceil(labelSize.height) + 8), MAX(0, viewport.size.height - 2 * padding));
+    CGRect frame = CGRectMake(CGRectGetMaxX(viewport) - width - padding, CGRectGetMinY(viewport) + padding, width, height);
+    if (!self.statusBackdrop.hidden && CGRectIntersectsRect(frame, self.statusBackdrop.frame))
+        frame.origin.y = MIN(CGRectGetMaxY(self.statusBackdrop.frame) + padding, CGRectGetMaxY(viewport) - height - padding);
+    self.desktopVisibilityBadge.frame = frame;
+    self.desktopVisibilityBadge.layer.cornerRadius = MIN(12, height / 2);
+    self.desktopOverview.frame = CGRectMake(padding, (height - 20) / 2, previewWidth, 20);
+    self.desktopOverview.desktopSize = self.activeCrop.size;
+    self.desktopOverview.visiblePortion = visible;
+    [self.desktopOverview setNeedsDisplay];
+    self.desktopVisibilityLabel.frame = CGRectMake(labelStart, 0, MAX(0, width - labelStart - padding), height);
 }
 - (void)hideDesktopVisibilityBadge {
     if (self.desktopVisibilityBadge.hidden) return;
@@ -1419,7 +1459,6 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     }
     self.lastVisibilityViewportSize = viewportSize;
     self.lastVisibilityFramebufferSize = self.framebufferSize;
-    if (self.desktopRotationPreset) return;
     NSUInteger generation = ++self.desktopVisibilityGeneration;
     [self.desktopVisibilityBadge.layer removeAllAnimations];
     self.desktopVisibilityBadge.hidden = NO;
@@ -1456,9 +1495,12 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 }
 - (void)layoutDesktopRotationShortcut {
     if (self.desktopRotationButton.hidden) return;
-    CGSize title = self.desktopRotationButton.titleLabel.intrinsicContentSize;
-    self.desktopRotationButton.frame = [self desktopOverlayFrameForSize:CGSizeMake(ceil(title.width) + 24, MAX(44, ceil(title.height) + 12))];
-    self.desktopRotationButton.layer.cornerRadius = self.desktopRotationButton.bounds.size.height / 2;
+    CGRect viewport = [self canvasViewportFrame];
+    CGSize size = self.desktopRotationButton.intrinsicContentSize;
+    CGFloat width = MIN(ceil(size.width), MAX(0, viewport.size.width - 16));
+    CGFloat height = MIN(MAX(44, ceil(size.height)), MAX(0, viewport.size.height - 16));
+    self.desktopRotationButton.frame = CGRectMake(CGRectGetMidX(viewport) - width / 2,
+        CGRectGetMaxY(viewport) - height - 8, width, height);
 }
 - (void)showDesktopRotationShortcutForGeneration:(NSUInteger)generation {
     if (self.desktopRotationGeneration != generation) return;
@@ -1467,7 +1509,10 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         [self hideDesktopRotationShortcut]; return;
     }
     NSString *title = preset == CompanionVNCDesktopPortrait ? @"Use Portrait Desktop" : @"Use Landscape Desktop";
-    [self.desktopRotationButton setTitle:title forState:UIControlStateNormal];
+    UIButtonConfiguration *style = self.desktopRotationButton.configuration;
+    style.title = title;
+    style.image = [UIImage systemImageNamed:preset == CompanionVNCDesktopPortrait ? @"rectangle.portrait" : @"rectangle"];
+    self.desktopRotationButton.configuration = style;
     self.desktopRotationButton.hidden = NO;
     [self layoutDesktopRotationShortcut];
     UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, title);
@@ -1486,7 +1531,6 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (!previous || ![self canOfferDesktopRotationToPreset:preset]) return;
 
     self.desktopRotationPreset = preset;
-    [self hideDesktopVisibilityBadge];
     NSUInteger generation = ++self.desktopRotationGeneration;
     __weak typeof(self) weak = self;
     if (![self.transitionCoordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {

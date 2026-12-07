@@ -38,6 +38,8 @@ device-specific choices as Balanced. Same-device recovery and restore rollback
 preserve the default size, remembered virtual size, pending choice, and last
 verified size.
 
+Edit Mac shows Desktop Size directly below the selected Virtual Display mode.
+Mirror Mac Screen hides the picker while retaining the chosen virtual size.
 Edit Mac can stage a device-specific request for the next Virtual Display
 connection. Edits to other Mac settings preserve the default size and the
 shortcut's remembered virtual size. A verified layout and complete image
@@ -48,13 +50,15 @@ Mirror. A rejected request leaves the previous saved sizes in place.
 Rotation, keyboard, composer, Fit and Zoom refit the local viewport and preserve
 the session and host window positions. On iPhone, after rotating to a different
 orientation while a verified device-size preset is active, briefly offer **Use
-Landscape Desktop** or **Use Portrait Desktop** in place of the visibility
-badge. The shortcut disappears after five seconds or when rotating back. A tap
+Landscape Desktop** or **Use Portrait Desktop** at the bottom of the viewport.
+The shortcut disappears after five seconds or when rotating back. A tap
 uses the same explicit resize and verification as Display → Desktop Size.
 After the first verified virtual frame, and when the actual framebuffer or
 available viewport dimensions change, briefly overlay Full desktop visible
 when all edges are visible (including letterboxing), or Cropped view when an
-edge is clipped. The badge fades after two seconds and takes no layout space.
+edge is clipped. The upper-right badge shows a small schematic of the visible
+portion and can appear alongside the rotation shortcut. It fades after two
+seconds and takes no layout space.
 Repeated frames at the same size, scrolling and zooming do not restart it.
 Fit to Window remains available in Display.
 
