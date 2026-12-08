@@ -19,6 +19,11 @@
 static const CGFloat DesktopCanvasMargin = 8;
 static const CGFloat DesktopToolbarBottomMargin = 4;
 
+static CGRect CompanionVNCNormalizedDisplayRect(NSDictionary *display) {
+    return CGRectMake([display[@"x"] doubleValue], [display[@"y"] doubleValue],
+        [display[@"width"] doubleValue], [display[@"height"] doubleValue]);
+}
+
 // Marks typing menus so a temporary input pause does not retire local controls.
 @interface CompanionVNCKeyMenu : CompanionVNCMenu
 @end
@@ -263,7 +268,10 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 @property UIVisualEffectView *desktopVisibilityBadge;
 @property UILabel *desktopVisibilityLabel;
 @property CompanionVNCDesktopOverview *desktopOverview;
-@property CGSize lastVisibilityFramebufferSize, lastVisibilityViewportSize;
+@property CGRect lastVisibilityDesktopCrop;
+@property CGSize lastVisibilityViewportSize;
+@property(nonatomic, copy) NSDictionary<NSNumber *, NSValue *> *allDisplaysMonitorRectsByID;
+@property(nonatomic, copy) NSDictionary<NSNumber *, NSValue *> *lastVisibilityMonitorRectsByID;
 @property NSUInteger desktopVisibilityGeneration;
 @property BOOL desktopVisibilityZooming;
 @property UIButton *desktopRotationButton;
@@ -324,6 +332,16 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     _displayLayout = [displayLayout copy];
     self.displayViews = displayLayout[@"views"] ?: @[];
     self.displayAspect = [displayLayout[@"aspectRatio"] doubleValue];
+    // Equal-size monitors can trade positions without changing the occupied rectangles.
+    NSMutableDictionary<NSNumber *, NSValue *> *monitorRects = nil;
+    if (self.displayViews.count > 1) {
+        monitorRects = [NSMutableDictionary dictionaryWithCapacity:self.displayViews.count];
+        for (NSDictionary *display in self.displayViews) {
+            NSNumber *displayID = display[@"id"];
+            if (displayID) monitorRects[displayID] = [NSValue valueWithCGRect:CompanionVNCNormalizedDisplayRect(display)];
+        }
+    }
+    self.allDisplaysMonitorRectsByID = monitorRects;
     if (self.awaitingReplacementLayout) {
         self.awaitingReplacementLayout = NO;
         UIImage *pending = self.pendingRestorationFrame; self.pendingRestorationFrame = nil;
@@ -775,7 +793,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (self.displayConfirmation.kind == CompanionVNCDisplayConfirmationResize) [self cancelDisplayModeConfirmation];
     [self hideDesktopRotationShortcut];
     [self hideDesktopVisibilityBadge];
-    self.lastVisibilityFramebufferSize = self.lastVisibilityViewportSize = CGSizeZero;
+    self.lastVisibilityDesktopCrop = CGRectNull;
+    self.lastVisibilityViewportSize = CGSizeZero;
+    self.lastVisibilityMonitorRectsByID = nil;
     self.lastDeviceOrientationPreset = 0;
     [self.displayHandoff prepareReplacement];
     self.backgroundRetiredVirtualSource = nil;
@@ -1401,8 +1421,13 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 }
 - (BOOL)canShowDesktopVisibility {
     return self.connectionForegroundAvailable && !self.inputOnly && self.login.hidden && !self.recoveryPanel && !self.textReview
-        && !self.desktopPresentationBusy && self.image.image && self.session.desktopFrameReady
-        && [self.session.diagnosticCounters[@"layoutVirtual"] boolValue];
+        && !self.desktopPresentationBusy && self.image.image && self.session.desktopFrameReady;
+}
+- (BOOL)desktopVisibilityGeometryChangedForViewportSize:(CGSize)viewportSize {
+    NSDictionary<NSNumber *, NSValue *> *monitorRects = self.selectedDisplay ? nil : self.allDisplaysMonitorRectsByID;
+    return !CGSizeEqualToSize(self.lastVisibilityViewportSize, viewportSize)
+        || !CGRectEqualToRect(self.lastVisibilityDesktopCrop, self.activeCrop)
+        || (self.lastVisibilityMonitorRectsByID != monitorRects && ![self.lastVisibilityMonitorRectsByID isEqual:monitorRects]);
 }
 - (void)updateStatusPresentation {
     [self updateRemoteKeyAvailability];
@@ -1414,14 +1439,12 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (self.displayConfirmation.kind == CompanionVNCDisplayConfirmationResize
         && ![self canOfferDesktopRotationToPreset:self.displayConfirmation.targetPreset]) [self cancelDisplayModeConfirmation];
     if (![self canShowDesktopVisibility]) [self hideDesktopVisibilityBadge];
-    else if (!CGSizeEqualToSize(self.lastVisibilityFramebufferSize, self.framebufferSize)
-        || !CGSizeEqualToSize(self.lastVisibilityViewportSize, [self canvasViewportBounds].size)) [self.view setNeedsLayout];
+    else if ([self desktopVisibilityGeometryChangedForViewportSize:[self canvasViewportBounds].size]) [self.view setNeedsLayout];
 }
 - (void)renderFramebuffer:(BOOL)reset {
     if (!self.lastFramebuffer || self.restoreViewportPending) return;
     NSDictionary *display = self.selectedDisplay;
-    CGRect normalized = CGRectMake([display[@"x"] doubleValue], [display[@"y"] doubleValue],
-        [display[@"width"] doubleValue], [display[@"height"] doubleValue]);
+    CGRect normalized = CompanionVNCNormalizedDisplayRect(display);
     CGRect crop = CompanionVNCViewportRect(self.framebufferSize, normalized, display != nil, self.displayAspect);
     if (CGRectIsNull(crop)) {
         [self releasePointer]; self.activeCrop = CGRectNull; self.image.image = nil;
@@ -1443,14 +1466,16 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (reset || changed) {
         self.canvas.zoomScale = 1; self.image.frame = (CGRect){CGPointZero, crop.size};
         self.canvas.contentSize = crop.size; [self fitDesktop];
-        if (reset) [self.view setNeedsLayout];
+        [self.view setNeedsLayout];
     }
     [self updateCursor];
 }
 - (void)selectDisplay:(NSDictionary *)display {
     [self releasePointer]; self.zoomGeneration++; self.smartZoomed = NO; self.smartZoomPending = NO;
+    NSNumber *previousID = self.selectedDisplay[@"id"], *displayID = display[@"id"];
+    if (previousID != displayID && ![previousID isEqual:displayID]) self.lastVisibilityDesktopCrop = CGRectNull;
     self.selectedDisplay = display;
-    self.displayPicker.selectedID = display[@"id"];
+    self.displayPicker.selectedID = displayID;
     self.views.accessibilityValue = display ? display[@"title"] : @"All Displays";
     [self.session viewChanged]; [self renderFramebuffer:YES];
 }
@@ -1495,13 +1520,13 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 }
 - (void)showDesktopVisibilityForViewportSize:(CGSize)viewportSize {
     if (![self canShowDesktopVisibility]) { [self hideDesktopVisibilityBadge]; return; }
-    if (CGSizeEqualToSize(self.lastVisibilityViewportSize, viewportSize)
-        && CGSizeEqualToSize(self.lastVisibilityFramebufferSize, self.framebufferSize)) {
+    if (![self desktopVisibilityGeometryChangedForViewportSize:viewportSize]) {
         [self layoutDesktopVisibilityBadge];
         return;
     }
     self.lastVisibilityViewportSize = viewportSize;
-    self.lastVisibilityFramebufferSize = self.framebufferSize;
+    self.lastVisibilityDesktopCrop = self.activeCrop;
+    self.lastVisibilityMonitorRectsByID = self.selectedDisplay ? nil : self.allDisplaysMonitorRectsByID;
     [self showDesktopVisibilityBadge];
 }
 - (void)showDesktopVisibilityBadge {

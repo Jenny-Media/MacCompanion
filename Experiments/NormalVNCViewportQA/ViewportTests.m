@@ -31,14 +31,15 @@
 @end
 @interface ViewportSession : CompanionVNCSession
 @property NSMutableArray *sent;
-@property BOOL virtualDisplay, waitingForFrame;
+@property NSNumber *virtualLayout;
+@property BOOL waitingForFrame;
 @property NSUInteger sizeRequests;
 @end
 @implementation ViewportSession
 - (BOOL)running { return YES; }
 - (BOOL)connected { return YES; }
-- (BOOL)desktopFrameReady { return self.virtualDisplay ? !self.waitingForFrame : [super desktopFrameReady]; }
-- (NSDictionary *)diagnosticCounters { return self.virtualDisplay ? @{@"layoutVirtual": @YES} : [super diagnosticCounters]; }
+- (BOOL)desktopFrameReady { return self.virtualLayout ? !self.waitingForFrame : [super desktopFrameReady]; }
+- (NSDictionary *)diagnosticCounters { return self.virtualLayout ? @{@"layoutVirtual": self.virtualLayout} : [super diagnosticCounters]; }
 - (BOOL)requestDesktopSizePreset:(NSInteger)preset { self.sizeRequests++; return NO; }
 - (BOOL)tryClickX:(NSInteger)x y:(NSInteger)y mask:(NSInteger)mask { [self pointerX:x y:y mask:mask]; [self pointerX:x y:y mask:0]; return YES; }
 - (void)pointerX:(NSInteger)x y:(NSInteger)y mask:(NSInteger)mask {
@@ -80,9 +81,9 @@
 @interface ViewportTests : XCTestCase
 @end
 @implementation ViewportTests
-- (void)testVirtualDesktopVisibilityReturnsForUserZoomAndHidesAfterTheGesture {
+- (void)assertDesktopVisibilityDuringZoomWithVirtualLayout:(BOOL)virtualLayout {
     CompanionVNCViewer *viewer = [CompanionVNCViewer new]; [viewer loadViewIfNeeded];
-    ViewportSession *session = [ViewportSession new]; session.virtualDisplay = YES;
+    ViewportSession *session = [ViewportSession new]; session.virtualLayout = @(virtualLayout);
     viewer.session = session;
     viewer.view.frame = CGRectMake(0, 0, 440, 956);
     [(UIView *)[viewer valueForKey:@"login"] setHidden:YES];
@@ -114,9 +115,15 @@
     XCTAssertEqual(session.sizeRequests, 0);
     [viewer stopViewer];
 }
+- (void)testVirtualDesktopVisibilityReturnsForUserZoomAndHidesAfterTheGesture {
+    [self assertDesktopVisibilityDuringZoomWithVirtualLayout:YES];
+}
+- (void)testMirrorVisibilityReturnsForUserZoomAndHidesAfterTheGesture {
+    [self assertDesktopVisibilityDuringZoomWithVirtualLayout:NO];
+}
 - (void)testVirtualDesktopIndicatorOverlaysTheCanvasAfterVerifiedGeometryChanges {
     CompanionVNCViewer *viewer = [CompanionVNCViewer new]; [viewer loadViewIfNeeded];
-    ViewportSession *session = [ViewportSession new]; session.virtualDisplay = YES; session.waitingForFrame = YES;
+    ViewportSession *session = [ViewportSession new]; session.virtualLayout = @YES; session.waitingForFrame = YES;
     viewer.session = session;
     viewer.view.frame = CGRectMake(0, 0, 440, 956);
     [(UIView *)[viewer valueForKey:@"login"] setHidden:YES];
@@ -170,7 +177,7 @@
     XCTAssertEqualObjects(label.text, @"Full desktop visible");
     [viewer frame:[self syntheticFrame:CGSizeMake(440, 960)]];
     [viewer.view layoutIfNeeded];
-    XCTAssertEqualObjects([viewer valueForKey:@"lastVisibilityFramebufferSize"], [NSValue valueWithCGSize:CGSizeMake(440, 960)]);
+    XCTAssertEqualObjects([overview valueForKey:@"desktopSize"], [NSValue valueWithCGSize:CGSizeMake(440, 960)]);
     XCTAssertEqualObjects(label.text, @"Full desktop visible");
     XCTAssertEqual(viewer.session, session);
     XCTAssertEqual(session.sizeRequests, 0);
@@ -178,9 +185,103 @@
     XCTAssertTrue(badge.hidden);
 }
 
+- (void)testMirrorVisibilityUsesTheSelectedDisplayAndReappearsWhenTheViewChanges {
+    CompanionVNCViewer *viewer = [CompanionVNCViewer new]; [viewer loadViewIfNeeded];
+    ViewportSession *session = [ViewportSession new]; session.virtualLayout = @NO; session.waitingForFrame = YES;
+    viewer.session = session;
+    viewer.view.frame = CGRectMake(0, 0, 440, 956);
+    [(UIView *)[viewer valueForKey:@"login"] setHidden:YES];
+    NSDictionary *left = @{@"id": @1, @"title": @"Display 1", @"x": @0, @"y": @0, @"width": @.5, @"height": @1};
+    NSDictionary *right = @{@"id": @2, @"title": @"Display 2", @"x": @.5, @"y": @0, @"width": @.5, @"height": @1};
+    viewer.displayLayout = @{@"aspectRatio": @(800.0 / 600), @"views": @[left, right]};
+    UIImage *frame = [self syntheticFrame:CGSizeMake(800, 600)];
+    [viewer frame:frame];
+    [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
+    UIView *badge = [viewer valueForKey:@"desktopVisibilityBadge"];
+    UILabel *label = [viewer valueForKey:@"desktopVisibilityLabel"];
+    UIView *overview = [viewer valueForKey:@"desktopOverview"];
+    XCTAssertTrue(badge.hidden);
+
+    session.waitingForFrame = NO;
+    [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
+    XCTAssertFalse(badge.hidden);
+    XCTAssertEqualObjects(label.text, @"Full desktop visible");
+    XCTAssertEqualObjects([overview valueForKey:@"desktopSize"], [NSValue valueWithCGSize:CGSizeMake(800, 600)]);
+    [viewer hideDesktopVisibilityBadge];
+
+    [viewer selectDisplay:right];
+    [viewer.view layoutIfNeeded];
+    XCTAssertFalse(badge.hidden);
+    XCTAssertEqualObjects(label.text, @"Full desktop visible");
+    XCTAssertEqualObjects([overview valueForKey:@"desktopSize"], [NSValue valueWithCGSize:CGSizeMake(400, 600)]);
+    XCTAssertEqualObjects([overview valueForKey:@"visiblePortion"], [NSValue valueWithCGRect:CGRectMake(0, 0, 1, 1)]);
+    XCTAssertFalse(CGRectIsEmpty(overview.frame));
+
+    [viewer hideDesktopVisibilityBadge];
+    [viewer frame:frame]; [viewer.view layoutIfNeeded];
+    XCTAssertTrue(badge.hidden);
+    viewer.view.frame = CGRectMake(0, 0, 956, 440);
+    [viewer.view setNeedsLayout]; [viewer.view layoutIfNeeded];
+    XCTAssertFalse(badge.hidden);
+    XCTAssertEqualObjects(label.text, @"Full desktop visible");
+    XCTAssertEqual(session.sizeRequests, 0);
+    [viewer stopViewer];
+}
+
+- (void)assertAllDisplaysVisibilityReappearsFromViews:(NSArray<NSDictionary *> *)initialViews
+                                              toViews:(NSArray<NSDictionary *> *)updatedViews {
+    CompanionVNCViewer *viewer = [CompanionVNCViewer new]; [viewer loadViewIfNeeded];
+    ViewportSession *session = [ViewportSession new]; session.virtualLayout = @NO;
+    viewer.session = session;
+    viewer.view.frame = CGRectMake(0, 0, 440, 956);
+    [(UIView *)[viewer valueForKey:@"login"] setHidden:YES];
+    UIImage *frame = [self syntheticFrame:CGSizeMake(800, 600)];
+    viewer.displayLayout = @{@"aspectRatio": @(800.0 / 600), @"views": initialViews};
+    [viewer frame:frame]; [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
+    UIView *badge = [viewer valueForKey:@"desktopVisibilityBadge"];
+    UILabel *label = [viewer valueForKey:@"desktopVisibilityLabel"];
+    XCTAssertFalse(badge.hidden);
+    XCTAssertNil([viewer valueForKey:@"selectedDisplay"]);
+    NSValue *crop = [viewer valueForKey:@"activeCrop"];
+    [viewer hideDesktopVisibilityBadge];
+
+    session.waitingForFrame = YES;
+    viewer.displayLayout = @{@"aspectRatio": @(800.0 / 600), @"views": updatedViews};
+    [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
+    XCTAssertTrue(badge.hidden);
+    [viewer frame:frame];
+    session.waitingForFrame = NO;
+    [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
+    XCTAssertEqualObjects([viewer valueForKey:@"activeCrop"], crop);
+    XCTAssertFalse(badge.hidden);
+    XCTAssertEqualObjects(label.text, @"Full desktop visible");
+
+    [viewer hideDesktopVisibilityBadge];
+    NSMutableDictionary *renamed = [updatedViews.lastObject mutableCopy]; renamed[@"title"] = @"Other Display";
+    viewer.displayLayout = @{@"aspectRatio": @(800.0 / 600), @"views": @[renamed, updatedViews.firstObject]};
+    [viewer frame:frame]; [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
+    XCTAssertTrue(badge.hidden);
+    [viewer stopViewer];
+}
+
+- (void)testAllDisplaysVisibilityReappearsAfterSameSizeMonitorRearrangement {
+    NSDictionary *left = @{@"id": @1, @"title": @"Display 1", @"x": @0, @"y": @0, @"width": @.6, @"height": @1};
+    NSDictionary *right = @{@"id": @2, @"title": @"Display 2", @"x": @.6, @"y": @0, @"width": @.4, @"height": @.6};
+    NSMutableDictionary *moved = [right mutableCopy]; moved[@"y"] = @.4;
+    [self assertAllDisplaysVisibilityReappearsFromViews:@[left, right] toViews:@[left, moved]];
+}
+
+- (void)testAllDisplaysVisibilityReappearsAfterSwappingEqualSizeMonitors {
+    NSDictionary *left = @{@"id": @1, @"title": @"Display 1", @"x": @0, @"y": @0, @"width": @.5, @"height": @1};
+    NSDictionary *right = @{@"id": @2, @"title": @"Display 2", @"x": @.5, @"y": @0, @"width": @.5, @"height": @1};
+    NSMutableDictionary *movedLeft = [left mutableCopy]; movedLeft[@"x"] = @.5;
+    NSMutableDictionary *movedRight = [right mutableCopy]; movedRight[@"x"] = @0;
+    [self assertAllDisplaysVisibilityReappearsFromViews:@[left, right] toViews:@[movedLeft, movedRight]];
+}
+
 - (void)testSameSizeReplacementShowsTheBadgeForItsFirstVerifiedFrame {
     CompanionVNCViewer *viewer = [CompanionVNCViewer new]; [viewer loadViewIfNeeded];
-    ViewportSession *first = [ViewportSession new]; first.virtualDisplay = YES;
+    ViewportSession *first = [ViewportSession new]; first.virtualLayout = @YES;
     viewer.session = first;
     viewer.view.frame = CGRectMake(0, 0, 440, 956);
     [(UIView *)[viewer valueForKey:@"login"] setHidden:YES];
@@ -192,7 +293,7 @@
     [viewer hideDesktopVisibilityBadge];
 
     [viewer prepareConnection];
-    ViewportSession *replacement = [ViewportSession new]; replacement.virtualDisplay = YES;
+    ViewportSession *replacement = [ViewportSession new]; replacement.virtualLayout = @YES;
     viewer.session = replacement;
     [viewer frame:image];
     [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
