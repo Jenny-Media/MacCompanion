@@ -228,16 +228,15 @@
     [viewer stopViewer];
 }
 
-- (void)testAllDisplaysVisibilityReappearsAfterSameSizeMonitorRearrangement {
+- (void)assertAllDisplaysVisibilityReappearsFromViews:(NSArray<NSDictionary *> *)initialViews
+                                              toViews:(NSArray<NSDictionary *> *)updatedViews {
     CompanionVNCViewer *viewer = [CompanionVNCViewer new]; [viewer loadViewIfNeeded];
     ViewportSession *session = [ViewportSession new]; session.virtualLayout = @NO;
     viewer.session = session;
     viewer.view.frame = CGRectMake(0, 0, 440, 956);
     [(UIView *)[viewer valueForKey:@"login"] setHidden:YES];
-    NSDictionary *left = @{@"id": @1, @"title": @"Display 1", @"x": @0, @"y": @0, @"width": @.6, @"height": @1};
-    NSDictionary *right = @{@"id": @2, @"title": @"Display 2", @"x": @.6, @"y": @0, @"width": @.4, @"height": @.6};
     UIImage *frame = [self syntheticFrame:CGSizeMake(800, 600)];
-    viewer.displayLayout = @{@"aspectRatio": @(800.0 / 600), @"views": @[left, right]};
+    viewer.displayLayout = @{@"aspectRatio": @(800.0 / 600), @"views": initialViews};
     [viewer frame:frame]; [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
     UIView *badge = [viewer valueForKey:@"desktopVisibilityBadge"];
     UILabel *label = [viewer valueForKey:@"desktopVisibilityLabel"];
@@ -246,9 +245,8 @@
     NSValue *crop = [viewer valueForKey:@"activeCrop"];
     [viewer hideDesktopVisibilityBadge];
 
-    NSMutableDictionary *moved = [right mutableCopy]; moved[@"y"] = @.4;
     session.waitingForFrame = YES;
-    viewer.displayLayout = @{@"aspectRatio": @(800.0 / 600), @"views": @[left, moved]};
+    viewer.displayLayout = @{@"aspectRatio": @(800.0 / 600), @"views": updatedViews};
     [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
     XCTAssertTrue(badge.hidden);
     [viewer frame:frame];
@@ -259,11 +257,26 @@
     XCTAssertEqualObjects(label.text, @"Full desktop visible");
 
     [viewer hideDesktopVisibilityBadge];
-    NSMutableDictionary *renamed = [moved mutableCopy]; renamed[@"title"] = @"Other Display";
-    viewer.displayLayout = @{@"aspectRatio": @(800.0 / 600), @"views": @[renamed, left]};
+    NSMutableDictionary *renamed = [updatedViews.lastObject mutableCopy]; renamed[@"title"] = @"Other Display";
+    viewer.displayLayout = @{@"aspectRatio": @(800.0 / 600), @"views": @[renamed, updatedViews.firstObject]};
     [viewer frame:frame]; [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
     XCTAssertTrue(badge.hidden);
     [viewer stopViewer];
+}
+
+- (void)testAllDisplaysVisibilityReappearsAfterSameSizeMonitorRearrangement {
+    NSDictionary *left = @{@"id": @1, @"title": @"Display 1", @"x": @0, @"y": @0, @"width": @.6, @"height": @1};
+    NSDictionary *right = @{@"id": @2, @"title": @"Display 2", @"x": @.6, @"y": @0, @"width": @.4, @"height": @.6};
+    NSMutableDictionary *moved = [right mutableCopy]; moved[@"y"] = @.4;
+    [self assertAllDisplaysVisibilityReappearsFromViews:@[left, right] toViews:@[left, moved]];
+}
+
+- (void)testAllDisplaysVisibilityReappearsAfterSwappingEqualSizeMonitors {
+    NSDictionary *left = @{@"id": @1, @"title": @"Display 1", @"x": @0, @"y": @0, @"width": @.5, @"height": @1};
+    NSDictionary *right = @{@"id": @2, @"title": @"Display 2", @"x": @.5, @"y": @0, @"width": @.5, @"height": @1};
+    NSMutableDictionary *movedLeft = [left mutableCopy]; movedLeft[@"x"] = @.5;
+    NSMutableDictionary *movedRight = [right mutableCopy]; movedRight[@"x"] = @0;
+    [self assertAllDisplaysVisibilityReappearsFromViews:@[left, right] toViews:@[movedLeft, movedRight]];
 }
 
 - (void)testSameSizeReplacementShowsTheBadgeForItsFirstVerifiedFrame {

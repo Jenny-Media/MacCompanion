@@ -270,8 +270,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 @property CompanionVNCDesktopOverview *desktopOverview;
 @property CGRect lastVisibilityDesktopCrop;
 @property CGSize lastVisibilityViewportSize;
-@property(nonatomic, copy) NSSet<NSValue *> *allDisplaysMonitorRects;
-@property(nonatomic, copy) NSSet<NSValue *> *lastVisibilityMonitorRects;
+@property(nonatomic, copy) NSDictionary<NSNumber *, NSValue *> *allDisplaysMonitorRectsByID;
+@property(nonatomic, copy) NSDictionary<NSNumber *, NSValue *> *lastVisibilityMonitorRectsByID;
 @property NSUInteger desktopVisibilityGeneration;
 @property BOOL desktopVisibilityZooming;
 @property UIButton *desktopRotationButton;
@@ -332,14 +332,16 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     _displayLayout = [displayLayout copy];
     self.displayViews = displayLayout[@"views"] ?: @[];
     self.displayAspect = [displayLayout[@"aspectRatio"] doubleValue];
-    // Monitor positions can change while the full framebuffer keeps its size.
-    NSMutableSet<NSValue *> *monitorRects = nil;
+    // Equal-size monitors can trade positions without changing the occupied rectangles.
+    NSMutableDictionary<NSNumber *, NSValue *> *monitorRects = nil;
     if (self.displayViews.count > 1) {
-        monitorRects = [NSMutableSet setWithCapacity:self.displayViews.count];
-        for (NSDictionary *display in self.displayViews)
-            [monitorRects addObject:[NSValue valueWithCGRect:CompanionVNCNormalizedDisplayRect(display)]];
+        monitorRects = [NSMutableDictionary dictionaryWithCapacity:self.displayViews.count];
+        for (NSDictionary *display in self.displayViews) {
+            NSNumber *displayID = display[@"id"];
+            if (displayID) monitorRects[displayID] = [NSValue valueWithCGRect:CompanionVNCNormalizedDisplayRect(display)];
+        }
     }
-    self.allDisplaysMonitorRects = monitorRects;
+    self.allDisplaysMonitorRectsByID = monitorRects;
     if (self.awaitingReplacementLayout) {
         self.awaitingReplacementLayout = NO;
         UIImage *pending = self.pendingRestorationFrame; self.pendingRestorationFrame = nil;
@@ -793,7 +795,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self hideDesktopVisibilityBadge];
     self.lastVisibilityDesktopCrop = CGRectNull;
     self.lastVisibilityViewportSize = CGSizeZero;
-    self.lastVisibilityMonitorRects = nil;
+    self.lastVisibilityMonitorRectsByID = nil;
     self.lastDeviceOrientationPreset = 0;
     [self.displayHandoff prepareReplacement];
     self.backgroundRetiredVirtualSource = nil;
@@ -1422,10 +1424,10 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         && !self.desktopPresentationBusy && self.image.image && self.session.desktopFrameReady;
 }
 - (BOOL)desktopVisibilityGeometryChangedForViewportSize:(CGSize)viewportSize {
-    NSSet<NSValue *> *monitorRects = self.selectedDisplay ? nil : self.allDisplaysMonitorRects;
+    NSDictionary<NSNumber *, NSValue *> *monitorRects = self.selectedDisplay ? nil : self.allDisplaysMonitorRectsByID;
     return !CGSizeEqualToSize(self.lastVisibilityViewportSize, viewportSize)
         || !CGRectEqualToRect(self.lastVisibilityDesktopCrop, self.activeCrop)
-        || (self.lastVisibilityMonitorRects != monitorRects && ![self.lastVisibilityMonitorRects isEqual:monitorRects]);
+        || (self.lastVisibilityMonitorRectsByID != monitorRects && ![self.lastVisibilityMonitorRectsByID isEqual:monitorRects]);
 }
 - (void)updateStatusPresentation {
     [self updateRemoteKeyAvailability];
@@ -1524,7 +1526,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     }
     self.lastVisibilityViewportSize = viewportSize;
     self.lastVisibilityDesktopCrop = self.activeCrop;
-    self.lastVisibilityMonitorRects = self.selectedDisplay ? nil : self.allDisplaysMonitorRects;
+    self.lastVisibilityMonitorRectsByID = self.selectedDisplay ? nil : self.allDisplaysMonitorRectsByID;
     [self showDesktopVisibilityBadge];
 }
 - (void)showDesktopVisibilityBadge {
