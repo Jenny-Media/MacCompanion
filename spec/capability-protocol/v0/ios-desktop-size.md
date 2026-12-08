@@ -66,12 +66,14 @@ request would use. Refresh the menu before applying a selection whose shown
 dimensions no longer match the viewport.
 In Mirror Mac Screen and Virtual Display at any resolution, show a brief
 visibility badge after the first usable frame and when the shared area or
-available viewport dimensions change. Use the selected display or All Displays
-to calculate coverage. Show Full desktop visible when the entire shared area
-is visible, including when it is letterboxed, or Cropped view when an edge is
-clipped. Wait for a usable frame after a stream switch. The upper-right badge
-shows a small schematic of the visible portion and can appear alongside the
-rotation shortcut. It fades after two seconds and takes no layout space.
+available viewport dimensions change. In All Displays, a monitor rearrangement
+counts as a change even at the same combined resolution. Use the selected
+display or All Displays to calculate coverage. Show Full desktop visible when
+the entire shared area is visible, including when it is letterboxed, or Cropped
+view when an edge is clipped. Wait for a usable frame after a stream switch.
+The upper-right badge shows a small schematic of the visible portion and can
+appear alongside the rotation shortcut. It fades after two seconds and takes no
+layout space.
 During a pinch the badge reappears and tracks the visible portion. It fades two
 seconds after the gesture ends. User-initiated smart zoom and Fit to Window
 also bring it back. Repeated frames, panning alone, and automatic viewport

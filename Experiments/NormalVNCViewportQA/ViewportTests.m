@@ -228,6 +228,44 @@
     [viewer stopViewer];
 }
 
+- (void)testAllDisplaysVisibilityReappearsAfterSameSizeMonitorRearrangement {
+    CompanionVNCViewer *viewer = [CompanionVNCViewer new]; [viewer loadViewIfNeeded];
+    ViewportSession *session = [ViewportSession new]; session.virtualLayout = @NO;
+    viewer.session = session;
+    viewer.view.frame = CGRectMake(0, 0, 440, 956);
+    [(UIView *)[viewer valueForKey:@"login"] setHidden:YES];
+    NSDictionary *left = @{@"id": @1, @"title": @"Display 1", @"x": @0, @"y": @0, @"width": @.6, @"height": @1};
+    NSDictionary *right = @{@"id": @2, @"title": @"Display 2", @"x": @.6, @"y": @0, @"width": @.4, @"height": @.6};
+    UIImage *frame = [self syntheticFrame:CGSizeMake(800, 600)];
+    viewer.displayLayout = @{@"aspectRatio": @(800.0 / 600), @"views": @[left, right]};
+    [viewer frame:frame]; [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
+    UIView *badge = [viewer valueForKey:@"desktopVisibilityBadge"];
+    UILabel *label = [viewer valueForKey:@"desktopVisibilityLabel"];
+    XCTAssertFalse(badge.hidden);
+    XCTAssertNil([viewer valueForKey:@"selectedDisplay"]);
+    NSValue *crop = [viewer valueForKey:@"activeCrop"];
+    [viewer hideDesktopVisibilityBadge];
+
+    NSMutableDictionary *moved = [right mutableCopy]; moved[@"y"] = @.4;
+    session.waitingForFrame = YES;
+    viewer.displayLayout = @{@"aspectRatio": @(800.0 / 600), @"views": @[left, moved]};
+    [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
+    XCTAssertTrue(badge.hidden);
+    [viewer frame:frame];
+    session.waitingForFrame = NO;
+    [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
+    XCTAssertEqualObjects([viewer valueForKey:@"activeCrop"], crop);
+    XCTAssertFalse(badge.hidden);
+    XCTAssertEqualObjects(label.text, @"Full desktop visible");
+
+    [viewer hideDesktopVisibilityBadge];
+    NSMutableDictionary *renamed = [moved mutableCopy]; renamed[@"title"] = @"Other Display";
+    viewer.displayLayout = @{@"aspectRatio": @(800.0 / 600), @"views": @[renamed, left]};
+    [viewer frame:frame]; [viewer updateConnectionChrome]; [viewer.view layoutIfNeeded];
+    XCTAssertTrue(badge.hidden);
+    [viewer stopViewer];
+}
+
 - (void)testSameSizeReplacementShowsTheBadgeForItsFirstVerifiedFrame {
     CompanionVNCViewer *viewer = [CompanionVNCViewer new]; [viewer loadViewIfNeeded];
     ViewportSession *first = [ViewportSession new]; first.virtualLayout = @YES;
