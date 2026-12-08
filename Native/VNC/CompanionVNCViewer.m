@@ -263,7 +263,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 @property UIVisualEffectView *desktopVisibilityBadge;
 @property UILabel *desktopVisibilityLabel;
 @property CompanionVNCDesktopOverview *desktopOverview;
-@property CGSize lastVisibilityFramebufferSize, lastVisibilityViewportSize;
+@property CGRect lastVisibilityDesktopCrop;
+@property CGSize lastVisibilityViewportSize;
 @property NSUInteger desktopVisibilityGeneration;
 @property BOOL desktopVisibilityZooming;
 @property UIButton *desktopRotationButton;
@@ -775,7 +776,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (self.displayConfirmation.kind == CompanionVNCDisplayConfirmationResize) [self cancelDisplayModeConfirmation];
     [self hideDesktopRotationShortcut];
     [self hideDesktopVisibilityBadge];
-    self.lastVisibilityFramebufferSize = self.lastVisibilityViewportSize = CGSizeZero;
+    self.lastVisibilityDesktopCrop = CGRectNull;
+    self.lastVisibilityViewportSize = CGSizeZero;
     self.lastDeviceOrientationPreset = 0;
     [self.displayHandoff prepareReplacement];
     self.backgroundRetiredVirtualSource = nil;
@@ -1401,8 +1403,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 }
 - (BOOL)canShowDesktopVisibility {
     return self.connectionForegroundAvailable && !self.inputOnly && self.login.hidden && !self.recoveryPanel && !self.textReview
-        && !self.desktopPresentationBusy && self.image.image && self.session.desktopFrameReady
-        && [self.session.diagnosticCounters[@"layoutVirtual"] boolValue];
+        && !self.desktopPresentationBusy && self.image.image && self.session.desktopFrameReady;
 }
 - (void)updateStatusPresentation {
     [self updateRemoteKeyAvailability];
@@ -1414,7 +1415,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (self.displayConfirmation.kind == CompanionVNCDisplayConfirmationResize
         && ![self canOfferDesktopRotationToPreset:self.displayConfirmation.targetPreset]) [self cancelDisplayModeConfirmation];
     if (![self canShowDesktopVisibility]) [self hideDesktopVisibilityBadge];
-    else if (!CGSizeEqualToSize(self.lastVisibilityFramebufferSize, self.framebufferSize)
+    else if (!CGRectEqualToRect(self.lastVisibilityDesktopCrop, self.activeCrop)
         || !CGSizeEqualToSize(self.lastVisibilityViewportSize, [self canvasViewportBounds].size)) [self.view setNeedsLayout];
 }
 - (void)renderFramebuffer:(BOOL)reset {
@@ -1443,14 +1444,16 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (reset || changed) {
         self.canvas.zoomScale = 1; self.image.frame = (CGRect){CGPointZero, crop.size};
         self.canvas.contentSize = crop.size; [self fitDesktop];
-        if (reset) [self.view setNeedsLayout];
+        [self.view setNeedsLayout];
     }
     [self updateCursor];
 }
 - (void)selectDisplay:(NSDictionary *)display {
     [self releasePointer]; self.zoomGeneration++; self.smartZoomed = NO; self.smartZoomPending = NO;
+    NSNumber *previousID = self.selectedDisplay[@"id"], *displayID = display[@"id"];
+    if (previousID != displayID && ![previousID isEqual:displayID]) self.lastVisibilityDesktopCrop = CGRectNull;
     self.selectedDisplay = display;
-    self.displayPicker.selectedID = display[@"id"];
+    self.displayPicker.selectedID = displayID;
     self.views.accessibilityValue = display ? display[@"title"] : @"All Displays";
     [self.session viewChanged]; [self renderFramebuffer:YES];
 }
@@ -1496,12 +1499,12 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (void)showDesktopVisibilityForViewportSize:(CGSize)viewportSize {
     if (![self canShowDesktopVisibility]) { [self hideDesktopVisibilityBadge]; return; }
     if (CGSizeEqualToSize(self.lastVisibilityViewportSize, viewportSize)
-        && CGSizeEqualToSize(self.lastVisibilityFramebufferSize, self.framebufferSize)) {
+        && CGRectEqualToRect(self.lastVisibilityDesktopCrop, self.activeCrop)) {
         [self layoutDesktopVisibilityBadge];
         return;
     }
     self.lastVisibilityViewportSize = viewportSize;
-    self.lastVisibilityFramebufferSize = self.framebufferSize;
+    self.lastVisibilityDesktopCrop = self.activeCrop;
     [self showDesktopVisibilityBadge];
 }
 - (void)showDesktopVisibilityBadge {
