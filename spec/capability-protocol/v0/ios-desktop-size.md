@@ -51,7 +51,17 @@ device-specific choices as Balanced. Same-device recovery and restore rollback
 preserve the default size, remembered virtual size, pending choice, and last
 verified size.
 
-Edit Mac shows Desktop Size directly below the selected Virtual Display mode.
+In Edit Mac, Quick Connect’s Screen Sharing options and the connected Display
+menu, place the Desktop Size picker
+immediately below the selected Virtual Display mode. Show each available
+preset with the same name and symbol in each menu. During a session, open
+the choices in place, mark the verified preset and include the target
+dimensions in pixels. Confirm a reconnect with the preset name and pixel dimensions.
+Keep the main Quick Connect sheet compact. Only an explicit choice in
+Connection Options overrides the saved settings for a Screen Sharing launch.
+With multiple monitors in Mirror mode, show the active monitor directly under
+Mirror Mac Screen. Offer All Displays and individual monitors in place, using
+only geometry for previews. A menu selection still requires a current layout.
 Mirror Mac Screen hides the picker while retaining the chosen virtual size.
 Edit Mac can stage a device-specific request for the next Virtual Display
 connection. Edits to other Mac settings preserve the default size and the
@@ -289,7 +299,7 @@ resume verification on a fresh owner after foregrounding and transport retiremen
 Explicit cancellation still clears recovery. Stale callbacks cannot
 complete another owner's operation or save a preference.
 
-Choose Display sends the indexed message-13 request on the existing authenticated
+The Monitor picker sends the indexed message-13 request on the existing authenticated
 socket. IDs must come from validated metadata retained for this owner. ID zero
 requests All Displays. Retain the full physical catalogue while a single display
 is streamed, so another display and All Displays remain available. Menu visibility

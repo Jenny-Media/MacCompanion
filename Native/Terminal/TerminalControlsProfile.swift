@@ -20,7 +20,7 @@ enum TerminalAppAction: String, Codable, CaseIterable, Identifiable {
         case .rightClick: "Right Click"
         case .copyScreenText: "Copy Text from Screen"
         case .fitToWindow: "Fit to Window"
-        case .pointerMode: "Switch Pointer Mode"
+        case .pointerMode: "Pointer Mode"
         }
     }
     var symbol: String {

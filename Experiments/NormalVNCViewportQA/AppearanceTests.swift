@@ -3,6 +3,15 @@ import SwiftUI
 @testable import Mac_Companion
 
 @MainActor final class AppearanceTests: XCTestCase {
+    func testTerminalColorsShareDistinctSymbolsAndPointerModePreservesLegacyActions() {
+        let options = DirectTerminalAppearance.allCases
+        XCTAssertEqual(options.map(\.title), ["Follow App", "Light", "Dark"])
+        XCTAssertEqual(Set(options.map(\.symbol)).count, options.count)
+        for option in options { XCTAssertNotNil(UIImage(systemName: option.symbol)) }
+        XCTAssertEqual(TerminalAppAction.pointerMode.title, "Pointer Mode")
+        XCTAssertEqual(VNCQuickAction(title: "Mouse Mode", kind: .mode).displayTitle, "Pointer Mode")
+        XCTAssertEqual(VNCQuickAction(title: "My pointer", kind: .mode).displayTitle, "My pointer")
+    }
     func testAnAlreadyPresentedSettingsSheetTracksAppearanceWithoutReopening() async throws {
         let previous = DirectAppearanceV1.shared.app
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)

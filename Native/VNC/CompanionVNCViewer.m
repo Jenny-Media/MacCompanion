@@ -324,7 +324,6 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 @property CGSize resumeCropSize;
 @property CGFloat resumeZoomRatio;
 @property CGPoint resumeCenter;
-@property(nonatomic, weak) CompanionVNCDisplayPicker *displayPicker;
 @property CompanionVNCTextReview *textReview;
 @property NSNumber *deferredTextReviewFailure;
 @property NSNumber *deferredDisplayFailure;
@@ -400,7 +399,6 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         else if (self.videoSurface) [self updateVideoSurface:self.videoSurface];
         return;
     }
-    [self updateDisplayPicker];
     [self restoreSavedDisplay];
     if (self.selectedDisplay) {
         NSDictionary *replacement = nil;
@@ -1791,7 +1789,6 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     BOOL resized = !CGSizeEqualToSize(self.framebufferSize, pixels);
     if (resized) { [self.localPointerTargets removeAllObjects]; [self releasePointer]; self.zoomGeneration++; self.smartZoomed = NO; self.smartZoomPending = NO; [self invalidateCursorPosition]; }
     self.framebufferSize = pixels;
-    if (resized || restoring) [self updateDisplayPicker];
     if (restoring) [self restoreViewport];
     else { [self restoreSavedDisplay]; [self renderFramebuffer:resized]; }
     if (restoring && !self.restoreViewportPending && self.session.connected && self.currentFrameReady && self.session.stateHandler) {
@@ -1848,7 +1845,6 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         [self releasePointer]; self.activeCrop = CGRectNull; self.image.image = nil;
         // Old display bounds must not blank the working desktop after a resize.
         self.selectedDisplay = nil;
-        self.displayPicker.selectedID = nil;
         crop = (CGRect){CGPointZero, self.framebufferSize};
         self.status.text = @"Display layout changed. Showing all displays.";
     }
@@ -1880,7 +1876,6 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     NSNumber *previousID = self.selectedDisplay[@"id"], *displayID = display[@"id"];
     if (previousID != displayID && ![previousID isEqual:displayID]) self.lastVisibilityDesktopCrop = CGRectNull;
     self.selectedDisplay = display;
-    self.displayPicker.selectedID = displayID;
     self.views.accessibilityValue = display ? display[@"title"] : @"All Displays";
     [self.session viewChanged]; [self renderFramebuffer:YES];
 }
@@ -2058,7 +2053,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     NSString *title = preset == CompanionVNCDesktopPortrait ? @"Switch to Portrait" : @"Switch to Landscape";
     UIButtonConfiguration *style = self.desktopRotationButton.configuration;
     style.title = title;
-    style.image = [UIImage systemImageNamed:preset == CompanionVNCDesktopPortrait ? @"rectangle.portrait" : @"rectangle"];
+    style.image = [UIImage systemImageNamed:[DirectDesktopSizeOption optionForPreset:preset].symbol];
     self.desktopRotationButton.configuration = style;
     self.desktopRotationPhase = DesktopRotationAwaitingSpace;
     [self layoutDesktopRotationShortcut];
@@ -2406,63 +2401,49 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (void)presentViewController:(UIViewController *)controller animated:(BOOL)animated completion:(void (^)(void))completion {
     [self retirePointerForMenu]; [super presentViewController:controller animated:animated completion:completion];
 }
-- (void)chooseView {
-    if (self.restoreViewportPending) return;
-    if (!self.framebufferSize.width) return;
-    CompanionVNCDisplayPicker *picker = [CompanionVNCDisplayPicker new];
-    self.displayPicker = picker;
-    [self updateDisplayPicker];
-    __weak CompanionVNCViewer *weak = self;
-    picker.selectionHandler = ^(NSNumber *displayID) {
-        // A local choice explicitly hands control away from prior desktop touches.
-        [weak retirePointerForMenu];
-        // Resolve against the latest server layout, not a stale menu snapshot.
-        NSDictionary *selected = nil;
-        for (NSDictionary *d in weak.displayViews) if ([d[@"id"] isEqual:displayID]) { selected = d; break; }
-        weak.initialDisplayApplied = YES; weak.restoredDisplayID = nil;
-        BOOL changed = [weak.selectedDisplay[@"id"] unsignedIntValue] != displayID.unsignedIntValue;
-        if ([weak.session.desktopDisplayLayout[@"views"] count]) {
-            if ([weak applyStreamDisplay:displayID ?: @0]) {
-                if (changed) [weak.keyFeedback feedback:@"selection"];
-            } else {
-                weak.displaySelectionRejections++;
-                weak.displaySelectionRejectMask = (!weak.foreground || weak.exited ? 1 : 0)
-                    | (weak.inputInactive || weak.inputOnly || weak.textReview ? 2 : 0)
-                    | (weak.restoreViewportPending || weak.checkingResume ? 4 : 0)
-                    | (weak.pendingDesktopSizePreset || weak.pendingStreamDisplayID ? 8 : 0)
-                    | (weak.session.localPointerInteractionActive ? 16 : 0)
-                    | (!weak.session.desktopSizeAvailable ? 32 : 0);
-                weak.displayNoticeUntil = NSProcessInfo.processInfo.systemUptime + 4;
-                weak.status.text = @"Display could not be changed right now. Try again in a moment."; weak.status.hidden = NO;
-                [weak updateStatusPresentation]; [weak updateCursorDiagnostics];
-            }
-        } else {
-            [weak selectDisplay:selected];
-            if (changed && (!displayID || selected)) [weak.keyFeedback feedback:@"selection"];
-            if (weak.displaySelectionHandler) weak.displaySelectionHandler(selected[@"id"]);
-        }
-    };
-    if ([self.presentedViewController isKindOfClass:UINavigationController.class]) {
-        UINavigationController *navigation = (id)self.presentedViewController;
-        if ([navigation.topViewController isKindOfClass:CompanionVNCMenu.class]) {
-            [navigation pushViewController:picker animated:YES]; return;
-        }
-    }
-    UINavigationController *menu = [CompanionVNCMenu navigationControllerForContent:picker sourceView:self.views];
-    menu.preferredContentSize = CGSizeMake(360, MIN(520, 116 + 72 * (picker.displays.count + 1)));
-    [self presentViewController:menu animated:YES completion:nil];
+- (BOOL)localMonitorLayoutAvailable {
+    if (self.framebufferSize.height <= 0 || self.displayAspect <= 0) return NO;
+    CGFloat aspect = self.framebufferSize.width / self.framebufferSize.height;
+    return fabs(aspect - self.displayAspect) / self.displayAspect < .03;
 }
-- (void)updateDisplayPicker {
-    NSDictionary *catalogue = self.session.desktopDisplayLayout;
-    if ([catalogue[@"views"] count] && ![self.displayLayout[@"virtual"] boolValue]) {
-        self.displayPicker.layoutAspect = [catalogue[@"aspectRatio"] doubleValue];
-        self.displayPicker.displays = catalogue[@"views"];
-    } else {
-        self.displayPicker.layoutAspect = self.displayAspect;
-        CGFloat aspect = self.framebufferSize.width / self.framebufferSize.height;
-        self.displayPicker.displays = self.displayAspect > 0 && fabs(aspect - self.displayAspect) / self.displayAspect < .03 ? self.displayViews : @[];
+- (void)selectMonitor:(NSDictionary *)action {
+    // The menu is a snapshot. Never apply a stale stream choice as a local crop.
+    if (self.inputOnly || self.restoreViewportPending || self.displayHandoff.active
+        || [self.session.diagnosticCounters[@"layoutVirtual"] boolValue]) return;
+    NSArray *displays = self.session.desktopDisplayLayout[@"views"];
+    BOOL streaming = displays.count > 0;
+    if (streaming != [action[@"streaming"] boolValue] || (!streaming && ![self localMonitorLayoutAvailable])) return;
+    if (!streaming) {
+        if (!self.currentFrameReady || self.inputInactive || self.checkingResume) return;
+        displays = self.displayViews;
     }
-    self.displayPicker.selectedID = self.selectedDisplay[@"id"];
+    NSNumber *displayID = action[@"displayID"];
+    NSDictionary *selected = nil;
+    for (NSDictionary *d in displays) if ([d[@"id"] isEqual:displayID]) { selected = d; break; }
+    if (displays.count < 2 || !displayID || (displayID.unsignedIntValue && !selected)) return;
+    [self retirePointerForMenu];
+    self.initialDisplayApplied = YES; self.restoredDisplayID = nil;
+    BOOL changed = [self.selectedDisplay[@"id"] unsignedIntValue] != displayID.unsignedIntValue;
+    if (streaming) {
+        if (self.currentFrameReady && [self applyStreamDisplay:displayID]) {
+            if (changed) [self.keyFeedback feedback:@"selection"];
+        } else {
+            self.displaySelectionRejections++;
+            self.displaySelectionRejectMask = (!self.foreground || self.exited ? 1 : 0)
+                | (self.inputInactive || self.inputOnly || self.textReview ? 2 : 0)
+                | (self.restoreViewportPending || self.checkingResume ? 4 : 0)
+                | (self.pendingDesktopSizePreset || self.pendingStreamDisplayID ? 8 : 0)
+                | (self.session.localPointerInteractionActive ? 16 : 0)
+                | (!self.session.desktopSizeAvailable ? 32 : 0);
+            self.displayNoticeUntil = NSProcessInfo.processInfo.systemUptime + 4;
+            self.status.text = @"Display could not be changed right now. Try again in a moment."; self.status.hidden = NO;
+            [self updateStatusPresentation]; [self updateCursorDiagnostics];
+        }
+    } else {
+        [self selectDisplay:selected];
+        if (changed) [self.keyFeedback feedback:@"selection"];
+        if (self.displaySelectionHandler) self.displaySelectionHandler(selected[@"id"]);
+    }
 }
 - (void)chooseInputMode { [self showInputMenu]; }
 - (void)setTrackpadModeEnabled:(BOOL)enabled {
@@ -3162,7 +3143,6 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if ([kind isEqual:@"customize"]) { [self.remoteControls showSettings]; return; }
     if ([kind isEqual:@"copyText"]) { [self showCopyScreenText]; return; }
     if ([kind isEqual:@"viewMenu"]) { [self showViewMenu]; return; }
-    if ([kind isEqual:@"desktopSizeMenu"]) { [self showDesktopSizeMenu]; return; }
     if ([kind isEqual:@"mirrorDisplay"]) { [self confirmDisplayModePreset:0]; return; }
     if ([kind isEqual:@"virtualDisplay"]) {
         NSInteger preset = self.requestedVirtualDesktopSizePreset ?: (self.restoredDesktopSizePreset > 0
@@ -3170,6 +3150,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         [self confirmDisplayModePreset:CompanionVNCDesktopPresetValid((int)preset) ? preset : CompanionVNCDesktopBalanced]; return;
     }
     if ([kind isEqual:@"desktopSize"]) {
+        // A menu can outlive the virtual layout that supplied its choices.
+        if (!self.currentFrameReady || ![self.session.diagnosticCounters[@"layoutVirtual"] boolValue]) return;
         NSInteger preset = [action[@"preset"] integerValue];
         if ([self applyDesktopSizePreset:preset advertisedPixels:action[@"resizePixels"]]
             && self.pendingDesktopSizePreset && feedback) [self.keyFeedback feedback:@"selection"];
@@ -3202,7 +3184,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     }
     if ([kind isEqual:@"trackpadKeyboardBar"]) { [self.remoteControls toggleTrackpadKeyboardBar]; return; }
     if ([kind isEqual:@"keyboard"]) { [self toggleKeyboardWithFeedback:feedback]; return; }
-    if ([kind isEqual:@"displays"]) { [self chooseView]; return; }
+    if ([kind isEqual:@"selectMonitor"]) { [self selectMonitor:action]; return; }
     if ([kind isEqual:@"input"]) { if (self.settingsHandler) self.settingsHandler(); return; }
     if ([kind isEqual:@"fit"]) { [self fitDesktop]; [self showDesktopVisibilityBadge]; return; }
     if ([kind isEqual:@"keys"]) { [self.remoteControls showKeypad]; return; }
@@ -3422,7 +3404,6 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     menu.view.userInteractionEnabled = NO;
     for (UIViewController *controller in menu.viewControllers) {
         if ([controller isKindOfClass:CompanionVNCMenu.class]) ((CompanionVNCMenu *)controller).selectionHandler = nil;
-        else if ([controller isKindOfClass:CompanionVNCDisplayPicker.class]) ((CompanionVNCDisplayPicker *)controller).selectionHandler = nil;
     }
     // A presentation in progress is dismissed by its completion below.
     if (menu.presentingViewController && !menu.isBeingPresented) [menu dismissViewControllerAnimated:NO completion:nil];
@@ -3572,8 +3553,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (UIAlertController *)videoSizeConfirmation:(NSInteger)preset pixels:(CGSize)pixels rotation:(BOOL)rotation {
     if (!self.protectedVideo || ![self displayChangeAllowed] || ![self.credentialState loginForResume]) return nil;
     BOOL files = self.filesTransferActiveHandler && self.filesTransferActiveHandler();
-    NSString *message = [NSString stringWithFormat:@"Reconnect to use %ld × %ld pixels. Open windows may move.",
-                         (long)pixels.width, (long)pixels.height];
+    NSString *name = [DirectDesktopSizeOption optionForPreset:preset].title ?: @"Virtual Display";
+    NSString *message = [NSString stringWithFormat:@"Reconnect to use %@ (%ld × %ld px). Open windows may move.",
+                         name, (long)pixels.width, (long)pixels.height];
     if (files) message = [message stringByAppendingString:@" File transfers using this connection will stop."];
     UIAlertController *alert = [self displayConfirmation:rotation ? CompanionVNCDisplayConfirmationResize
         : CompanionVNCDisplayConfirmationVideoSize preset:preset title:@"Change Desktop Size?"
@@ -3878,7 +3860,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     NSDictionary *stats = self.session.diagnosticCounters;
     NSInteger width = [stats[@"framebufferWidth"] integerValue], height = [stats[@"framebufferHeight"] integerValue];
     if (width <= 0 || height <= 0) return;
-    NSString *notice = [NSString stringWithFormat:@"Requested size unavailable. Showing %ld × %ld pixels.", (long)width, (long)height];
+    NSString *notice = [NSString stringWithFormat:@"Requested size unavailable. Showing %ld × %ld px.", (long)width, (long)height];
     self.displayNoticeUntil = NSProcessInfo.processInfo.systemUptime + 5;
     self.status.text = notice;
     self.status.hidden = NO;
@@ -4124,11 +4106,11 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     CGSize pixels = deviceSize ? [self deviceDesktopViewportPixelsForPreset:preset] : CGSizeZero;
     CompanionVNCDesktopSize size;
     if (![self resolveDesktopSizePreset:preset viewportPixels:pixels size:&size]) {
-        if (advertised) [self showDesktopSizeMenu];
+        if (advertised) [self showViewMenu];
         return NO;
     }
     if (advertised && !CGSizeEqualToSize(advertised.CGSizeValue, CGSizeMake(size.width * 2, size.height * 2))) {
-        [self showDesktopSizeMenu];
+        [self showViewMenu];
         return NO;
     }
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
@@ -4174,7 +4156,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
                 self.status.text = @"The Mac couldn’t stream that display. Showing the current desktop."; self.status.hidden = NO;
             }
             self.restoringStreamViewport = NO;
-            [self updateStatusPresentation]; [self updateDisplayPicker];
+            [self updateStatusPresentation];
         }
     }
     if (self.displayHandoff.active && self.foreground && !self.inputInactive) [self updateDisplayModeRestoration];
@@ -4215,37 +4197,32 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         }
     }
 }
-- (void)showDesktopSizeMenu {
-    if (self.inputOnly || ![self.session.diagnosticCounters[@"layoutVirtual"] boolValue]
-        || ![self.session.desktopDisplayLayout[@"views"] count]) return;
+- (NSArray<NSDictionary *> *)desktopSizeChoices {
     NSMutableArray *items = [NSMutableArray new];
-    NSArray *titles = @[@"Larger Text", @"Balanced", @"More Space", @"Device Landscape", @"Device Portrait"];
     [self.view layoutIfNeeded];
     NSInteger verifiedPreset = self.verifiedVirtualDesktopSizePreset;
     CompanionVNCDesktopSize verifiedSize;
     BOOL verifiedDeviceIsActive = CompanionVNCDesktopUsesDeviceSize((int)verifiedPreset)
         && [self resolveDesktopSizePreset:verifiedPreset viewportPixels:self.verifiedVirtualDesktopPixels size:&verifiedSize]
         && [self desktopSizeMatchesPreset:verifiedPreset size:verifiedSize];
-    for (NSInteger preset = CompanionVNCDesktopLargerText; preset <= CompanionVNCDesktopPortrait; preset++) {
+    for (DirectDesktopSizeOption *option in DirectDesktopSizeOption.options) {
+        NSInteger preset = option.preset;
         CompanionVNCDesktopSize size;
         BOOL deviceSize = CompanionVNCDesktopUsesDeviceSize((int)preset);
         CGSize pixels = deviceSize ? [self deviceDesktopViewportPixelsForPreset:preset] : CGSizeZero;
         if (![self resolveDesktopSizePreset:preset viewportPixels:pixels size:&size]) continue;
         BOOL selected = verifiedDeviceIsActive ? preset == verifiedPreset
             : !deviceSize && [self desktopSizeMatchesPreset:preset size:size];
-        NSString *detail = deviceSize ? @" px" : preset == CompanionVNCDesktopBalanced ? @" · Recommended" : @"";
-        NSString *subtitle = [NSString stringWithFormat:@"%u × %u%@", deviceSize ? size.width * 2u : size.width,
-                              deviceSize ? size.height * 2u : size.height, detail];
+        NSString *detail = preset == CompanionVNCDesktopBalanced ? @" · Recommended" : @"";
+        NSString *subtitle = [NSString stringWithFormat:@"%u × %u px%@", size.width * 2u, size.height * 2u, detail];
         if (selected && verifiedDeviceIsActive && (verifiedSize.width != size.width || verifiedSize.height != size.height))
             subtitle = [@"Resize to " stringByAppendingString:subtitle];
-        NSString *symbol = preset == CompanionVNCDesktopPortrait ? @"rectangle.portrait" : deviceSize ? @"rectangle" : @"display";
-        NSMutableDictionary *row = [@{@"kind": @"desktopSize", @"preset": @(preset), @"title": titles[preset-1],
-            @"subtitle": subtitle, @"symbol": symbol, @"selected": @(selected),
-            @"disabled": @(![self desktopSizeChoiceAvailable] || self.inputOnly || self.restoreViewportPending || self.inputInactive)} mutableCopy];
+        NSMutableDictionary *row = [@{@"kind": @"desktopSize", @"preset": @(preset), @"title": option.title,
+            @"subtitle": subtitle, @"symbol": option.symbol, @"selected": @(selected)} mutableCopy];
         if (deviceSize) row[@"resizePixels"] = [NSValue valueWithCGSize:CGSizeMake(size.width * 2, size.height * 2)];
         [items addObject:row];
     }
-    [self presentMenu:@"Desktop Size" sections:@[@{@"title": @"Desktop Size", @"items": items}]];
+    return items;
 }
 // Build one immutable menu snapshot when it opens. Live frames and readiness
 // changes must not replace a row while the user is reaching for it.
@@ -4263,14 +4240,19 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         BOOL unavailable = busy || ![self displayChangeAllowed];
         NSMutableArray *modeItems = [NSMutableArray new];
         if (sizingSupported) {
-            [modeItems addObjectsFromArray:@[
-                @{@"kind": @"virtualDisplay", @"title": @"Virtual Display", @"subtitle": @"Remote desktop · Mac screen may go dark", @"symbol": @"display", @"selected": @(virtualDisplay), @"disabled": @(unavailable)},
-                @{@"kind": @"mirrorDisplay", @"title": @"Mirror Mac Screen", @"subtitle": @"Original resolution · Mac screen stays visible", @"symbol": @"display.2", @"selected": @(!virtualDisplay && self.currentFrameReady), @"disabled": @(unavailable)}]];
-            if (virtualDisplay) [modeItems addObject:@{@"kind": @"desktopSizeMenu", @"title": @"Desktop Size", @"symbol": @"arrow.up.left.and.arrow.down.right", @"submenu": @YES, @"push": @YES, @"disabled": @(unavailable)}];
+            [modeItems addObject:@{@"kind": @"virtualDisplay", @"title": @"Virtual Display", @"subtitle": @"Remote desktop · Mac screen may go dark", @"symbol": @"display", @"selected": @(virtualDisplay), @"disabled": @(unavailable)}];
+            if (virtualDisplay) {
+                [modeItems addObject:@{@"kind": @"desktopSizeMenu", @"title": @"Desktop Size",
+                    @"choices": [self desktopSizeChoices], @"disabled": @(unavailable)}];
+            }
+            [modeItems addObject:@{@"kind": @"mirrorDisplay", @"title": @"Mirror Mac Screen", @"subtitle": @"Original resolution · Mac screen stays visible", @"symbol": @"display.2", @"selected": @(!virtualDisplay && self.currentFrameReady), @"disabled": @(unavailable)}];
         }
         if (!virtualDisplay && availableDisplays.count > 1) {
-            [modeItems addObject:@{@"kind": @"displays", @"title": @"Choose Display", @"symbol": @"display.2", @"submenu": @YES, @"push": @YES,
-                @"disabled": @(busy || (sizingSupported && ![self displayChangeAllowed]))}];
+            CGFloat aspect = sizingSupported ? [catalogue[@"aspectRatio"] doubleValue] : self.displayAspect;
+            NSArray *choices = [CompanionVNCDisplayPicker choicesForDisplays:availableDisplays layoutAspect:aspect
+                selectedID:self.selectedDisplay[@"id"] streaming:sizingSupported];
+            [modeItems addObject:@{@"kind": @"displays", @"title": @"Monitor", @"choices": choices,
+                @"disabled": @(sizingSupported ? unavailable : busy || ![self localMonitorLayoutAvailable])}];
         }
         if (modeItems.count) [sections addObject:@{@"title": @"Screen Sharing", @"items": modeItems}];
         CGPoint fittedOffset = CGPointMake(-self.canvas.contentInset.left, -self.canvas.contentInset.top);
@@ -4294,7 +4276,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (void)showViewMenu { [self presentMenu:@"Display" sections:[self displayMenuSections]]; }
 - (NSArray<NSDictionary *> *)inputMenuSections {
     NSMutableArray *sections = [NSMutableArray new];
-    if (!self.inputOnly) [sections addObject:@{@"title": @"Mouse Mode", @"items": @[
+    if (!self.inputOnly) [sections addObject:@{@"title": @"Pointer Mode", @"items": @[
         @{@"kind": @"setPointer", @"title": @"Pointer", @"symbol": @"cursorarrow", @"selected": @(!self.trackpadMode)},
         @{@"kind": @"setTrackpad", @"title": @"Trackpad", @"symbol": @"cursorarrow.motionlines", @"selected": @(self.trackpadMode)}]}];
     [sections addObject:@{@"title": @"Keyboard", @"items": @[

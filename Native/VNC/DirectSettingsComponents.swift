@@ -88,6 +88,52 @@ struct DirectMacLibraryRow: View {
     }
 }
 
+/// All desktop pickers and the rotation shortcut use the same preset labels and symbols.
+@MainActor @objcMembers final class DirectDesktopSizeOption: NSObject {
+    let preset: Int
+    let title: String
+    let symbol: String
+
+    private init(_ preset: Int, _ title: String, _ symbol: String) {
+        self.preset = preset
+        self.title = title
+        self.symbol = symbol
+    }
+
+    @objc(optionForPreset:) static func option(for preset: Int) -> DirectDesktopSizeOption? {
+        options.first { $0.preset == preset }
+    }
+
+    static let options: [DirectDesktopSizeOption] = {
+        let phone = UIDevice.current.userInterfaceIdiom == .phone
+        var options = [
+            DirectDesktopSizeOption(Int(CompanionVNCDesktopLargerText), "Larger Text", "textformat.size.larger"),
+            DirectDesktopSizeOption(Int(CompanionVNCDesktopBalanced), "Balanced", "display"),
+            DirectDesktopSizeOption(Int(CompanionVNCDesktopMoreSpace), "More Space", "arrow.up.left.and.arrow.down.right"),
+            DirectDesktopSizeOption(Int(CompanionVNCDesktopMatchDevice), "Device Landscape", phone ? "iphone.landscape" : "ipad.landscape")
+        ]
+        if phone {
+            options.append(DirectDesktopSizeOption(Int(CompanionVNCDesktopPortrait), "Device Portrait", "iphone"))
+        }
+        return options
+    }()
+}
+
+/// Both editors show a pending device size without replacing the last working size.
+struct DirectDesktopDisplayDraft: Equatable {
+    let macID: UUID?
+    var selection: Int
+    var virtualSize: Int
+
+    @MainActor init(macID: UUID?) {
+        self.macID = macID
+        let saved = macID.map { VNCSessionPreferences.desktopSize($0) } ?? Int(CompanionVNCDesktopBalanced)
+        let pending = macID.flatMap { VNCSessionPreferences.requestedDeviceDesktopSize($0) }
+        selection = saved == 0 ? 0 : pending ?? saved
+        virtualSize = pending ?? macID.map { VNCSessionPreferences.virtualDesktopSize($0) } ?? Int(CompanionVNCDesktopBalanced)
+    }
+}
+
 /// A draft binding keeps Cancel independent from the saved per-Mac preference.
 struct DirectDesktopDisplaySection: View {
     @Binding var selection: Int
@@ -103,13 +149,13 @@ struct DirectDesktopDisplaySection: View {
                     virtualSize = size
                     if selection != 0 { selection = size }
                 })) {
-                    Text("Larger Text").tag(1)
-                    Text("Balanced").tag(2)
-                    Text("More Space").tag(3)
-                    Text("Device Landscape").tag(4)
-                    if UIDevice.current.userInterfaceIdiom == .phone { Text("Device Portrait").tag(5) }
+                    ForEach(DirectDesktopSizeOption.options, id: \.preset) { option in
+                        Label(option.title, systemImage: option.symbol).tag(option.preset)
+                    }
                 }
+                .pickerStyle(.menu)
                 .padding(.leading, 40)
+                .accessibilityValue(Text(DirectDesktopSizeOption.option(for: selection)?.title ?? "Choose"))
                 .accessibilityIdentifier("mac-desktop-size")
             }
             choice("Mirror Mac Screen", detail: "Use the Mac’s screen resolution and layout.", symbol: "display.2", selected: selection == 0) {
@@ -119,7 +165,7 @@ struct DirectDesktopDisplaySection: View {
         footer: {
             Text(selection == 0
                  ? "The Mac’s screen stays visible. Large displays may use more data."
-                 : "Recommended. The Mac’s screen may go dark while connected. Rotating your iPhone or opening the keyboard won’t resize the desktop.")
+                 : "Recommended. The Mac’s screen may go dark while connected. Rotating this device or opening the keyboard won’t resize the desktop.")
         }
     }
     private func choice(_ title: String, detail: String, symbol: String, selected: Bool, action: @escaping () -> Void) -> some View {

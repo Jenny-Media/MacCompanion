@@ -1067,7 +1067,7 @@ private struct TerminalSurface: UIViewControllerRepresentable {
             keyboardBar.refresh()
         case "appearance":
             let choices = DirectTerminalAppearance.allCases.map { value in
-                ["kind": "colors-" + value.rawValue, "title": value.title, "symbol": "circle.lefthalf.filled", "selected": DirectAppearanceV1.shared.terminal == value] as [String: Any]
+                ["kind": "colors-" + value.rawValue, "title": value.title, "symbol": value.symbol, "selected": DirectAppearanceV1.shared.terminal == value] as [String: Any]
             }
             presentControlsMenu("Appearance", sections: [["title": "Terminal Colors", "items": choices]])
         case "session":

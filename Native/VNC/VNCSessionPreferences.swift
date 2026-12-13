@@ -64,7 +64,11 @@ struct VNCQuickAction: Codable, Identifiable, Equatable, Sendable {
     var modifiers: [UInt32] = []
     var text = ""
     var isCustom: Bool { kind == .shortcut || kind == .text }
-    var displayTitle: String { kind == .fit ? "Fit to Window" : title }
+    var displayTitle: String {
+        // Preserve the original stored title for legacy default matching.
+        if kind == .mode && title == "Mouse Mode" { return "Pointer Mode" }
+        return kind == .fit ? "Fit to Window" : title
+    }
     static func canAddCustom(to actions: [Self]) -> Bool {
         actions.count < maximumCount && actions.filter(\.isCustom).count < maximumCustomCount
     }
@@ -423,9 +427,11 @@ struct VNCPointerSettings: View {
             if macID != nil {
                 Section {
                     if mode == .desktop {
-                        Picker("Interaction", selection: $trackpad) {
-                            Text("Pointer").tag(false); Text("Trackpad").tag(true)
-                        }.accessibilityIdentifier("remote-interaction-mode")
+                        Picker("Pointer Mode", selection: $trackpad) {
+                            Label("Pointer", systemImage: "cursorarrow").tag(false)
+                            Label("Trackpad", systemImage: "cursorarrow.motionlines").tag(true)
+                        }.accessibilityValue(trackpad ? "Trackpad" : "Pointer")
+                            .accessibilityIdentifier("remote-interaction-mode")
                     }
                     LabeledContent("Pointer Speed", value: speed.formatted(.number.precision(.fractionLength(1))))
                     Slider(value: $speed, in: 0.5...3, step: 0.1).accessibilityLabel("Pointer Speed")

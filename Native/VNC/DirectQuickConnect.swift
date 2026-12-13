@@ -6,6 +6,7 @@ struct DirectQuickConnectRequest {
     let mac: DirectMacRecordV1
     let connection: DirectMacConnection
     let saveMac: Bool
+    var desktopPreset: Int?
 }
 
 struct DirectQuickConnectDraft: Equatable {
@@ -14,7 +15,8 @@ struct DirectQuickConnectDraft: Equatable {
         didSet { usesAutomaticName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
     private(set) var usesAutomaticName = true
-    var host = ""
+    var host = "" { didSet { if host != oldValue { display = nil } } }
+    var display: DirectDesktopDisplayDraft?
     var additionalAddresses = ""
     var port = "5900"
     var sshPort = "22"
@@ -51,9 +53,12 @@ struct DirectQuickConnectDraft: Equatable {
         return matches.count == 1 ? matches[0] : nil
     }
     func request(in macs: [DirectMacRecordV1]) -> DirectQuickConnectRequest? {
-        guard let mac = savedMac(in: macs) ?? record else { return nil }
         let existing = savedMac(in: macs)
-        return .init(mac: mac, connection: choseConnection ? connection : existing?.preferredConnection ?? connection, saveMac: saveMac)
+        guard let mac = existing ?? record else { return nil }
+        let destination = choseConnection ? connection : existing?.preferredConnection ?? connection
+        let applyDisplay = destination == .desktop && display?.macID == existing?.id
+        return .init(mac: mac, connection: destination, saveMac: saveMac,
+                     desktopPreset: applyDisplay ? display?.selection : nil)
     }
     func effectiveConnection(in macs: [DirectMacRecordV1]) -> DirectMacConnection {
         choseConnection ? connection : savedMac(in: macs)?.preferredConnection ?? connection
@@ -185,6 +190,12 @@ private struct DirectQuickConnectOptions: View {
     let connect: () -> Void
     private enum Port: Hashable { case screenSharing, remoteLogin }
     @FocusState private var focusedPort: Port?
+    private func displayBinding(for macID: UUID?) -> Binding<DirectDesktopDisplayDraft> {
+        Binding(get: {
+            if let display = draft.display, display.macID == macID { return display }
+            return DirectDesktopDisplayDraft(macID: macID)
+        }, set: { draft.display = $0 })
+    }
     var body: some View {
         ScrollViewReader { proxy in
         Form {
@@ -199,7 +210,20 @@ private struct DirectQuickConnectOptions: View {
                 TextField("Hostname or IP address", text: $draft.host).textInputAutocapitalization(.never).autocorrectionDisabled()
                 TextField("Additional addresses, one per line", text: $draft.additionalAddresses, axis: .vertical).textInputAutocapitalization(.never).autocorrectionDisabled()
             }.disabled(checkingPurchases)
-            Section("Open") { Picker("Connection", selection: Binding(get: { draft.choseConnection ? draft.connection : draft.savedMac(in: macs)?.preferredConnection ?? draft.connection }, set: { draft.connection = $0; draft.choseConnection = true })) { ForEach(DirectMacConnection.allCases) { Label($0.title, systemImage: $0.symbol).tag($0) } }.pickerStyle(.inline).labelsHidden() }.disabled(checkingPurchases)
+            Section("Open") {
+                Picker("Connection", selection: Binding(get: { draft.effectiveConnection(in: macs) }, set: {
+                    draft.connection = $0
+                    draft.choseConnection = true
+                })) {
+                    ForEach(DirectMacConnection.allCases) { Label($0.title, systemImage: $0.symbol).tag($0) }
+                }.pickerStyle(.inline).labelsHidden()
+            }.disabled(checkingPurchases)
+            if draft.effectiveConnection(in: macs) == .desktop {
+                let macID = draft.savedMac(in: macs)?.id
+                let display = displayBinding(for: macID)
+                DirectDesktopDisplaySection(selection: display.selection, virtualSize: display.virtualSize)
+                    .id(macID).disabled(checkingPurchases)
+            }
             Section("Service Ports") {
                 LabeledContent("Screen Sharing") { TextField("5900", text: $draft.port).keyboardType(.numbersAndPunctuation).submitLabel(.done).onSubmit { focusedPort = nil }.focused($focusedPort, equals: .screenSharing).multilineTextAlignment(.trailing).accessibilityIdentifier("quick-connect-vnc-port") }.id(Port.screenSharing)
                 LabeledContent("Remote Login") { TextField("22", text: $draft.sshPort).keyboardType(.numbersAndPunctuation).submitLabel(.done).onSubmit { focusedPort = nil }.focused($focusedPort, equals: .remoteLogin).multilineTextAlignment(.trailing).accessibilityIdentifier("quick-connect-ssh-port") }.id(Port.remoteLogin)

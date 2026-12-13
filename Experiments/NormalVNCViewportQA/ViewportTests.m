@@ -1,7 +1,6 @@
 #import <XCTest/XCTest.h>
 #import "CompanionVNCViewer.h"
 #import "PresentedDesktop.h"
-#import "CompanionVNCDisplayPicker.h"
 #import <rfb/rfbclient.h>
 
 @interface CompanionVNCViewer (ViewportTests)
@@ -20,7 +19,8 @@
 - (CGPoint)viewportCenter;
 - (void)applyViewportRatio:(CGFloat)ratio center:(CGPoint)center;
 - (void)setTrackpadModeEnabled:(BOOL)enabled;
-- (void)chooseView;
+- (NSArray *)displayMenuSections;
+- (void)performControlAction:(NSDictionary *)action;
 - (void)dragAt:(UIPanGestureRecognizer *)gesture;
 - (void)holdAt:(UILongPressGestureRecognizer *)gesture;
 - (void)scrollRemote:(UIPanGestureRecognizer *)gesture;
@@ -325,6 +325,8 @@
 - (void)testDisplayPickerShowsArrangementDimensionsSelectionAndResolvesUpdatedIDs {
     CompanionVNCViewer *viewer = [CompanionVNCViewer new]; [viewer loadViewIfNeeded];
     viewer.view.frame = CGRectMake(0, 0, 440, 956); [viewer.view layoutIfNeeded];
+    ViewportSession *session = [ViewportSession new]; session.virtualLayout = @NO; viewer.session = session;
+    [viewer setValue:@YES forKey:@"foreground"];
     [viewer frame:[self syntheticFrame:CGSizeMake(800, 600)]];
     NSDictionary *left = @{@"id": @1, @"title": @"Display 1", @"pixelWidth": @400, @"pixelHeight": @600,
         @"x": @0, @"y": @0, @"width": @.5, @"height": @1};
@@ -333,34 +335,28 @@
     UIWindowScene *scene = (id)UIApplication.sharedApplication.connectedScenes.anyObject;
     UIWindow *previous = nil; for (UIWindow *w in scene.windows) if (w.isKeyWindow) previous = w;
     UIWindow *window = [[UIWindow alloc] initWithWindowScene:scene]; window.rootViewController = viewer; [window makeKeyAndVisible];
-    [viewer chooseView];
-    CompanionVNCDisplayPicker *picker = [viewer valueForKey:@"displayPicker"];
-    XCTAssertNotNil(picker); [picker loadViewIfNeeded];
-    XCTAssertEqual([picker tableView:picker.tableView numberOfRowsInSection:0], 3);
-    UITableViewCell *first = [picker tableView:picker.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
-    UIListContentConfiguration *content = (id)first.contentConfiguration;
-    XCTAssertEqualObjects(content.text, @"Display 1"); XCTAssertEqualObjects(content.secondaryText, @"400 × 600");
-    XCTAssertEqual(content.image.size.width, 80); XCTAssertEqual(content.image.size.height, 44);
-    UITableViewCell *all = [picker tableView:picker.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:2 inSection:0]];
-    XCTAssertEqual(all.accessoryType, UITableViewCellAccessoryCheckmark);
-    // An open picker receives layout updates and selects by the latest ID.
+    NSArray *choices = [viewer displayMenuSections][0][@"items"][0][@"choices"];
+    XCTAssertEqual(choices.count, 3);
+    XCTAssertEqualObjects(choices[0][@"title"], @"Display 1");
+    XCTAssertEqualObjects(choices[0][@"subtitle"], @"400 × 600 px");
+    UIImage *preview = choices[0][@"image"];
+    XCTAssertEqual(preview.size.width, 32); XCTAssertEqual(preview.size.height, 22);
+    XCTAssertNotEqualObjects(UIImagePNGRepresentation(preview), UIImagePNGRepresentation(choices[1][@"image"]));
+    XCTAssertEqualObjects(choices[2][@"selected"], @YES);
+    // The menu stays frozen, but crops are resolved against current geometry.
     right[@"width"] = @.25;
     viewer.displayLayout = @{@"aspectRatio": @(800.0 / 600), @"views": @[left, right]};
-    picker.selectionHandler(@2);
+    [viewer performControlAction:choices[1]];
     XCTAssertEqual(CGImageGetWidth(((UIImageView *)[viewer valueForKey:@"image"]).image.CGImage), 200);
-    UITableViewCell *second = [picker tableView:picker.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:1 inSection:0]];
-    XCTAssertEqual(second.accessoryType, UITableViewCellAccessoryCheckmark);
+    NSArray *updated = [viewer displayMenuSections][0][@"items"][0][@"choices"];
+    XCTAssertEqualObjects(updated[1][@"selected"], @YES);
+    XCTAssertEqualObjects(choices[2][@"selected"], @YES);
     viewer.displayLayout = @{@"aspectRatio": @(800.0 / 600), @"views": @[left]};
-    picker.selectionHandler(@2); XCTAssertNil([viewer valueForKey:@"selectedDisplay"]);
+    [viewer performControlAction:choices[1]]; XCTAssertNil([viewer valueForKey:@"selectedDisplay"]);
     XCTAssertEqual(CGImageGetWidth(((UIImageView *)[viewer valueForKey:@"image"]).image.CGImage), 800);
-    // Arrangement snapshots use only synthetic geometry, never desktop pixels.
-    picker.displays = @[left, right]; picker.selectedID = @2;
-    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.4]];
-    [window layoutIfNeeded]; [picker.tableView layoutIfNeeded];
-    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:window.bounds.size];
-    UIImage *snapshot = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) { [window drawViewHierarchyInRect:window.bounds afterScreenUpdates:YES]; }];
-    XCTAttachment *attachment = [XCTAttachment attachmentWithImage:snapshot]; attachment.name = @"Synthetic display picker"; attachment.lifetime = XCTAttachmentLifetimeKeepAlways;
-    [self addAttachment:attachment]; [viewer dismissViewControllerAnimated:NO completion:nil]; [viewer stopViewer];
+    XCTAttachment *attachment = [XCTAttachment attachmentWithImage:preview];
+    attachment.name = @"Synthetic display picker"; attachment.lifetime = XCTAttachmentLifetimeKeepAlways;
+    [self addAttachment:attachment]; [viewer stopViewer];
     window.hidden = YES; window.rootViewController = nil; [previous makeKeyAndVisible];
 }
 - (void)testTrackpadUsesRelativeMotionAndReleasesDragOnModeAndDisplayChanges {

@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 @MainActor final class MacShortcutsUITests: XCTestCase {
     private let first = "00000000-0000-0000-0000-000000000011"
@@ -75,7 +76,14 @@ import XCTest
         XCTAssertFalse(app.buttons["Advanced"].exists)
         capture("virtual-display-choice-large-text", app: app)
         size.tap()
-        let more = app.buttons["More Space"]; XCTAssertTrue(more.waitForExistence(timeout: 3)); more.tap()
+        let more = app.buttons["More Space"]
+        XCTAssertTrue(more.waitForExistence(timeout: 3))
+        for title in ["Larger Text", "Balanced", "Device Landscape"] {
+            XCTAssertTrue(app.buttons[title].exists, title)
+        }
+        XCTAssertEqual(app.buttons["Device Portrait"].exists, UIDevice.current.userInterfaceIdiom == .phone)
+        capture("virtual-display-size-options", app: app)
+        more.tap()
         reveal(mirror, in: app, editor: true); mirror.tap(); XCTAssertTrue(mirror.isSelected)
         XCTAssertFalse(size.exists)
         capture("mirror-display-hides-desktop-size", app: app)

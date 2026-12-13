@@ -19,6 +19,38 @@ import LocalAuthentication
         context.biometrics = true; context.deviceAuthentication = true; context.kind = .faceID
         XCTAssertEqual(DirectUnlockMethod.current(context: context), .faceID, "Availability can recover after Settings or biometric lockout")
     }
+    func testDisplayDraftOnlyOverridesAnExplicitScreenSharingLaunchForThatMac() throws {
+        let mac = DirectMacRecordV1(id: UUID(), name: "Office", addresses: ["office.invalid"])
+        defer { VNCSessionPreferences.clear(mac.id) }
+        VNCSessionPreferences.setDesktopSize(0, mac: mac.id)
+        VNCSessionPreferences.saveEditedDesktopSize(0, virtualSize: 4, mac: mac.id)
+        var draft = DirectQuickConnectDraft()
+        draft.host = mac.address
+        let menu = DirectDesktopDisplayDraft(macID: mac.id)
+        XCTAssertEqual(menu.selection, 0)
+        XCTAssertEqual(menu.virtualSize, 4)
+        XCTAssertNil(try XCTUnwrap(draft.request(in: [mac])).desktopPreset)
+        draft.display = menu
+        draft.display?.selection = 3
+        XCTAssertEqual(try XCTUnwrap(draft.request(in: [mac])).desktopPreset, 3)
+        XCTAssertEqual(VNCSessionPreferences.desktopSize(mac.id), 0)
+        XCTAssertEqual(VNCSessionPreferences.requestedDeviceDesktopSize(mac.id), 4)
+        draft.choseConnection = true
+        for destination in [DirectMacConnection.terminal, .trackpad] {
+            draft.connection = destination
+            XCTAssertNil(try XCTUnwrap(draft.request(in: [mac])).desktopPreset)
+        }
+        draft.connection = .desktop
+        draft.port = "5901"
+        XCTAssertNil(try XCTUnwrap(draft.request(in: [mac])).desktopPreset)
+        draft.host = "new.invalid"
+        draft.display = DirectDesktopDisplayDraft(macID: nil)
+        XCTAssertEqual(draft.display?.selection, 2)
+        draft.display?.selection = 0
+        XCTAssertEqual(try XCTUnwrap(draft.request(in: [mac])).desktopPreset, 0)
+        draft.host = "another.invalid"
+        XCTAssertNil(try XCTUnwrap(draft.request(in: [mac])).desktopPreset)
+    }
     func testDraftValidatesWithoutSavingAndKeepsAStableIdentity() throws {
         var draft = DirectQuickConnectDraft(); draft.host = " EXAMPLE.local "
         let id = draft.id

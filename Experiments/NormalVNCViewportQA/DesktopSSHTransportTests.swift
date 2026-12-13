@@ -3323,8 +3323,9 @@ extension DesktopSSHTransportTests {
             if trial.preset == Int(CompanionVNCDesktopPortrait) { viewer.testPortraitViewport = pixels }
             else { viewer.testLandscapeViewport = pixels }
         }
-        viewer.testSizeMenu()
-        let rows = try XCTUnwrap(viewer.menuSections?.first?["items"] as? [[String: Any]])
+        let modes = try XCTUnwrap(viewer.testDisplaySections().first?["items"] as? [[String: Any]])
+        let picker = try XCTUnwrap(modes.first { $0["kind"] as? String == "desktopSizeMenu" })
+        let rows = try XCTUnwrap(picker["choices"] as? [[String: Any]])
         let row = try XCTUnwrap(rows.first { $0["preset"] as? Int == trial.preset })
         let pixels = row["resizePixels"] as? NSValue
         if let expected = trial.videoPixels {
@@ -3344,6 +3345,9 @@ extension DesktopSSHTransportTests {
         } else {
             XCTAssertFalse(viewer.testSize(trial.preset, pixels: pixels))
         }
+        let confirmation = try XCTUnwrap(viewer.capturedAlert?.message)
+        XCTAssertTrue(confirmation.contains(try XCTUnwrap(row["title"] as? String)))
+        XCTAssertTrue(confirmation.contains(" px)"))
         XCTAssertEqual(viewer.capturedAlert?.actions.last?.title, "Switch & Reconnect")
         XCTAssertTrue(viewer.testAccept(try XCTUnwrap(viewer.value(forKey: "displayConfirmation"))))
         if wake != .silent {
@@ -3611,14 +3615,12 @@ extension DesktopSSHTransportTests {
             viewer.connectHandler = nil
         }
         let modes = try XCTUnwrap(viewer.testDisplaySections().first?["items"] as? [[String: Any]])
-        XCTAssertEqual(modes.compactMap { $0["kind"] as? String }, ["virtualDisplay", "mirrorDisplay", "desktopSizeMenu"])
+        XCTAssertEqual(modes.compactMap { $0["kind"] as? String }, ["virtualDisplay", "desktopSizeMenu", "mirrorDisplay"])
         XCTAssertEqual(modes.first?["selected"] as? Bool, true)
         XCTAssertTrue(modes.allSatisfy { $0["disabled"] as? Bool == false }, name)
-        viewer.testSizeMenu()
-        let rows = try XCTUnwrap(viewer.menuSections?.first?["items"] as? [[String: Any]])
+        let rows = try XCTUnwrap(modes[1]["choices"] as? [[String: Any]])
         let choices = profile.sizes.filter { $0 < 5 || UIDevice.current.userInterfaceIdiom == .phone }
         XCTAssertEqual(rows.compactMap { $0["preset"] as? Int }, choices, name)
-        XCTAssertTrue(rows.allSatisfy { $0["disabled"] as? Bool == false })
         if name == "switchCancel" {
             original.localPointerInteractionActive = true
             XCTAssertNil(viewer.testMirror(0))

@@ -209,9 +209,10 @@ The library gear opens Settings directly; Help contains Set Up Your Mac. Open
 settings and nested sheets observe appearance changes without being recreated.
 
 The floating iOS session menu groups Display, Input and Session. Display keeps
-Fit, Copy Text and (only with multiple physical monitors) Choose Display. Count
-physical monitors from the retained host catalogue, not the currently selected
-stream; streaming one monitor must keep other monitors and All Displays reachable. Display
+Fit and Copy Text. With multiple physical monitors, a Monitor picker below
+Mirror Mac Screen shows the active choice and previews the screen arrangement.
+Use the retained host catalogue so streaming one monitor keeps other monitors
+and All Displays reachable. Display
 offers Virtual Display/Mirror Mac Screen directly, with Desktop Size
 only while using Virtual Display. Unsupported hosts omit desktop sizing. A Mirror
 handoff verifies physical metadata and fresh pixels before reopening remote input.
@@ -241,7 +242,7 @@ profile scope, Pro gating and the 15-total/12-custom limits are preserved.
 On iOS Screen Sharing, the default quick actions are Compose Text, Copy Text and
 Right Click. Untouched previous defaults migrate on read while retaining surviving
 action identities; customized labels, order, disabled state, snippets and chords
-remain unchanged. Add Action still offers Mouse Mode and Fit to Window. Display
+remain unchanged. Add Action still offers Pointer Mode and Fit to Window. Display
 also contains Copy Text from Screen. This free tool freezes original received pixels and automatically enables native
 Live Text selection on supported devices. Touch and hold text to select and copy;
 use Review to open a resizable drawer without opening the keyboard. Text and Area share a compact bottom selector beside Review and Copy. Area provides a connected crop outline, small handles with large hit targets, a resize magnifier and automatic on-device recognition after adjustment settles. Results become ready without opening Review. The frozen image stays behind the drawer; closing Review preserves corrections. Native Back and a leading-edge swipe return to Screen Sharing.
@@ -587,8 +588,13 @@ host helper is linked into the direct app.
 
 Edit Mac saves Virtual Display (Balanced recommended) or Mirror Mac Screen locally
 for this viewer. Mirror preserves physical resolution. Virtual Display follows the
-Mac's reported orientation and may blank its physical screens. Desktop Size retains
-three sizes. Phone rotation and keyboard use do not resize the Mac's desktop.
+Mac's reported orientation and may blank its physical screens. Edit Mac,
+Quick Connect’s Screen Sharing options and the live Display menu offer the
+same Desktop Size choices under Virtual Display. The three fixed sizes appear
+alongside Device Landscape and, on iPhone, Device Portrait. Session menus and
+reconnect confirmations show dimensions in pixels. Phone rotation and keyboard
+use alone do not resize the Mac's desktop. Quick Connect keeps these controls
+inside Connection Options and preserves a saved Mac’s default display mode.
 Display mode changes ask for confirmation and fully
 retire the native/SSH owner before reconnecting with the active transient login.
 
@@ -609,7 +615,7 @@ quiet allowance and at most one further unexpected-virtual recovery. The
 replacement must confirm the target layout and
 fresh pixels; a virtual layout alone does not identify another viewer. Failed
 changes keep the saved mode, retain their specific error and allow explicit retry.
-Choose Display requests a host-selected stream using validated IDs. It retains the
+The Monitor picker requests a host-selected stream using validated IDs. It retains the
 monitor catalogue, requires fresh matching layout/pixels, and never saves a failed
 selection. Standard retains its existing transport and codec negotiation.
 
