@@ -1,0 +1,772 @@
+--- a/Sources/RFBProtocol/StateMachine/ConnectionStateMachine.swift
++++ b/Sources/RFBProtocol/StateMachine/ConnectionStateMachine.swift
+@@ -271,6 +271,12 @@
+     private func selectBestSecurityType(from types: [SecurityType]) -> SecurityType? {
+         // A diagnostic override must never downgrade an explicitly encrypted
+         // session. Handle this policy before consulting process state.
++        if securityPolicy == .macAuthentication {
++            return types.contains(.macAuthentication) ? .macAuthentication : nil
++        }
++        if securityPolicy == .appleSRP {
++            return types.contains(.appleSRP) ? .appleSRP : nil
++        }
+         if securityPolicy == .requireEncryption {
+             return types.contains(.vencrypt) ? .vencrypt : nil
+         }
+--- a/Sources/RFBTransport/Session/TransportSession.swift
++++ b/Sources/RFBTransport/Session/TransportSession.swift
+@@ -1,6 +1,22 @@
+ import Foundation
+ import RFBProtocol
+ import Security
++
++/// Per attempt. Only fixed labels are recorded, including on early teardown.
++public final class ProbeMilestones: @unchecked Sendable {
++    private let lock = NSLock()
++    private var stages: [String] = []
++    private var moves = 0
++    public var writtenMoves: Int { lock.withLock { moves } }
++    fileprivate func didWriteMove() { lock.withLock { moves += 1 } }
++    public init() {}
++    public var snapshot: [String] { lock.withLock { stages } }
++    fileprivate func add(_ stage: String) {
++        lock.withLock {
++            if stages.count < 24 && !stages.contains(stage) { stages.append(stage) }
++        }
++    }
++}
+
+ /// Login-window and console state published by Apple's DisplayInfo2 extension.
+ public struct AppleRemoteSessionState: Sendable, Equatable {
+@@ -644,6 +660,25 @@
+     private var emittedAppleMediaControlDiagnostics = 0
+     private var latestAppleMediaControlDiagnostic: String?
+     private var appleSessionKey: Data?
++    private let directKeyCheck: MacAuthenticator.ProbeKeyCheck?
++    private let probeSecurityPolicy: VNCSecurityPolicy
++    private let milestones: ProbeMilestones?
++    private let requiresProtectedHighPerformance: Bool
++    private var probeVideoRTP: UInt64 = 0
++    private var probeDatagrams: UInt64 = 0
++    public var probeCounts: (Bool, Bool, UInt64, UInt64, UInt64) {
++        (verifiedMediaControl, sentAppleMediaServerConfiguration && sentProtectedMediaKeys,
++         probeDatagrams, probeVideoRTP, UInt64(appleMediaUnprotectFailures))
++    }
++    private var verifiedMediaControl = false
++    private var sentProtectedMediaKeys = false
++
++    private func requireProtectedInput() throws {
++        guard !requiresProtectedHighPerformance ||
++            (verifiedMediaControl && sentProtectedMediaKeys && appleMediaComCryptionChannel != nil) else {
++            throw VNCProtocolError.protocolViolation("High Performance input requires protected control")
++        }
++    }
+     private var appleEncryptedControlChannel: AESCBCChannel?
+     private var appleMediaComCryptionChannel: AppleComCryptionChannel?
+     private var applePreviousMediaComCryptionChannel: AppleComCryptionChannel?
+@@ -1016,11 +1051,18 @@
+         datagramProvider: AppleMediaDatagramProvider? = nil,
+         securityPolicy: VNCSecurityPolicy = .automatic,
+         certificateValidationHandler: VNCCertificateValidationHandler? = nil,
+-        appleSessionPreference: AppleSessionPreference = .shareConsole
++        appleSessionPreference: AppleSessionPreference = .shareConsole,
++        directKeyCheck: MacAuthenticator.ProbeKeyCheck? = nil,
++        milestones: ProbeMilestones? = nil,
++        requiresProtectedHighPerformance: Bool = false
+     ) {
+         self.appleSessionPreference = appleSessionPreference
+         let environment = ProcessInfo.processInfo.environment
+-        self.runtimeEnvironment = environment
++        self.runtimeEnvironment = requiresProtectedHighPerformance ? [:] : environment
++        self.probeSecurityPolicy = securityPolicy
++        self.directKeyCheck = directKeyCheck
++        self.milestones = milestones
++        self.requiresProtectedHighPerformance = requiresProtectedHighPerformance
+         self.appleMediaTilesPerFrameOverride = appleMediaTilesPerFrameOverride
+         self.appleMediaBandwidthProfile = appleMediaBandwidthProfile
+         #if DEBUG
+@@ -1148,7 +1190,16 @@
+         emitState()
+
+         // Establish TCP
++        if requiresProtectedHighPerformance {
++            let validSRP = probeSecurityPolicy == .appleSRP && directKeyCheck == nil
++            let validMac = probeSecurityPolicy == .macAuthentication && datagramProvider != nil
++                && (usesCustomTransport ? directKeyCheck == nil : directKeyCheck != nil)
++            guard validSRP || validMac else {
++                throw VNCProtocolError.protocolViolation("Missing verified transport")
++            }
++        }
+         try await tcp.connect()
++        milestones?.add("RFB stream open")
+         if let connectedPeer = await tcp.remoteEndpointHost() {
+             appleMediaRemoteHost = Self.selectAppleMediaRemoteHost(
+                 dialHost: dialHost,
+@@ -1182,6 +1233,7 @@
+         // Perform handshake
+         try await performHandshake()
+         handshakeComplete = true
++        milestones?.add("RFB handshake complete")
+         connectionEstablishedNanos = DispatchTime.now().uptimeNanoseconds
+         // Standard has no media graph to wait for: ask for the virtual
+         // display before the first update so it arrives at the right size.
+@@ -1239,6 +1291,7 @@
+
+     /// Send a key event to the server.
+     public func sendKeyEvent(downFlag: Bool, key: UInt32) async throws {
++        try requireProtectedInput()
+         try await sendClientPayload { [self] in keyMessage(downFlag: downFlag, keysym: key) }
+     }
+
+@@ -1278,6 +1331,7 @@
+     /// a burst (typed text, pointer transitions) to a single send instead of
+     /// one awaited write per 6-8 byte message.
+     public func sendInputEvents(_ events: [ClientInputEvent]) async throws {
++        try requireProtectedInput()
+         guard !events.isEmpty else { return }
+         for case .pointer(let buttonMask, _, _) in events {
+             pointerButtonMask = buttonMask
+@@ -1294,14 +1348,17 @@
+             }
+             return payload
+         }
++        for case .pointer(0, _, _) in events { milestones?.didWriteMove() }
+     }
+
+     /// Send a pointer (mouse/touch) event to the server.
+     public func sendPointerEvent(buttonMask: UInt8, x: UInt16, y: UInt16) async throws {
++        try requireProtectedInput()
+         pointerButtonMask = buttonMask
+         try await sendClientPayload { [self] in
+             pointerMessage(buttonMask: buttonMask, x: x, y: y)
+         }
++        if buttonMask == 0 { milestones?.didWriteMove() }
+     }
+
+     /// Mac servers that take command 0x10 get the encrypted mouse event, which
+@@ -1345,6 +1402,7 @@
+     /// extension used by its media connection. Conventional servers retain
+     /// ordinary RFB wheel-button events.
+     public func sendScrollEvent(_ event: AppleScrollEvent) async throws {
++        try requireProtectedInput()
+         if supportsApplePreciseInput {
+             var payload = ClientMessage.appleScrollEvent(event).serialize()
+             if event.momentumPhase == .none, event.scrollPhase != .none {
+@@ -1394,6 +1452,7 @@
+     /// media connections. Conventional RFB servers have no equivalent message;
+     /// their wheel fallback remains unchanged.
+     public func sendGestureEvent(_ event: AppleGestureEvent) async throws {
++        try requireProtectedInput()
+         guard supportsApplePreciseInput else { return }
+         try await sendClientPayload(
+             ClientMessage.appleGestureEvent(event).serialize())
+@@ -2081,9 +2140,13 @@
+         // Step 1: Read server protocol version (12 bytes)
+         let versionData = try await readControlChannel(exactly: ProtocolVersion.wireSize)
+         let serverVersion = try ProtocolVersion(data: versionData)
++        milestones?.add("RFB version received")
+         log.info("Server version: \(serverVersion)")
+
+         requestAppleMediaStream = requestedAppleMediaStream && serverVersion.isApple
++        if requiresProtectedHighPerformance, !requestAppleMediaStream {
++            throw VNCProtocolError.unsupportedVersion
++        }
+         if requestAppleMediaStream, usesCustomTransport, datagramProvider == nil {
+             throw VNCProtocolError.protocolViolation(
+                 "High Performance (UDP media) mode cannot run over a custom transport")
+@@ -2153,6 +2216,7 @@
+
+         let typesData = try await readControlChannel(exactly: count)
+         let types = typesData.map { SecurityType(rawValue: $0) }
++        milestones?.add("Security types received")
+         log.info("Server offers security types: \(types)")
+
+         let actions = stateMachine.handle(event: .receivedSecurityTypes(types))
+@@ -2269,10 +2333,20 @@
+                 password: password
+             )
+         case .macAuthentication:
++            if requiresProtectedHighPerformance {
++                guard usesCustomTransport || directKeyCheck != nil,
++                      probeSecurityPolicy == .macAuthentication,
++                      ProcessInfo.processInfo.environment["ROOTSHELL_VNC_TYPE33_DH"] == nil,
++                      ProcessInfo.processInfo.environment["ROOTSHELL_VNC_TYPE33_SRP"] == nil else {
++                    throw VNCProtocolError.protocolViolation("Unexpected authentication mode")
++                }
++            }
++            milestones?.add("Mac Authentication selected")
+             var macAuth = MacAuthenticator(
+                 username: username ?? "user",
+                 password: password
+             )
++            macAuth.probeKeyCheck = directKeyCheck
+             macAuth.securityTypeAlreadySent = securityTypeSentSeparately
+             authenticator = macAuth
+         case .vencrypt:
+@@ -2289,6 +2363,7 @@
+                 password: password
+             )
+         case .appleSRP:
++            milestones?.add("Apple SRP selected")
+             authenticator = AppleSRPAuthenticator(
+                 username: username ?? "user",
+                 password: password
+@@ -2303,6 +2378,8 @@
+
+         let authResult = try await authenticator.authenticate(connection: tcp)
+         appleSessionKey = authResult.appleSessionKey
++        if securityType == .appleSRP { milestones?.add("Apple SRP server proof verified") }
++        if securityType == .macAuthentication { milestones?.add("Mac Authentication accepted") }
+         log.info("Authentication completed for \(securityType)")
+     }
+
+@@ -2352,6 +2429,7 @@
+             flags = 0x01
+         }
+         try await sendControlChannel(Data([flags]))
++        milestones?.add("Login accepted, ClientInit sent")
+         log.debug("Sent ClientInit flags=0x\(String(flags, radix: 16))")
+     }
+
+@@ -2359,6 +2437,7 @@
+         // Read the fixed-size portion: width(2) + height(2) + pixelFormat(16) + nameLength(4) = 24
+         log.info("Reading ServerInit (\(ServerInit.minWireSize) bytes)...")
+         let headerData = try await readControlChannel(exactly: ServerInit.minWireSize)
++        milestones?.add("ServerInit header received")
+         log.debug("ServerInit raw header: \(headerData.map { String(format: "%02x", $0) }.joined(separator: " "))")
+         var reader = MessageReader(data: headerData)
+         let width = try reader.readUInt16()
+@@ -2371,6 +2450,7 @@
+                 Int(nameLen), limit: Self.maxTextFieldBytes, context: "ServerInit name")
+         }
+         let serverInitNameField = try await readControlChannel(exactly: Int(nameLen))
++        milestones?.add("ServerInit complete")
+         var nameData = serverInitNameField
+         if stateMachine.negotiatedVersion?.isApple == true,
+            let capabilities = AppleServerCapabilities(
+@@ -2417,6 +2497,10 @@
+             log.info("Separate session wanted, but the Mac asks no session question; connecting to the screen")
+         }
+         if requestAppleMediaStream {
++            if requiresProtectedHighPerformance && announcesSessionChoice {
++                milestones?.add("Session selection required")
++                throw VNCProtocolError.protocolViolation("Separate session decision required")
++            }
+             if stateMachine.selectedSecurityType == .vncAuthentication || announcesSessionChoice {
+                 try await selectPasswordOnlyAppleSession()
+             }
+@@ -3093,6 +3177,7 @@
+                 pixelData = payload
+
+             case .encryptionInfo:
++                milestones?.add("Encryption information")
+                 // Apple encryption pseudo-encoding: read 8 bytes
+                 let eiData = try await readControlChannel(exactly: 8)
+                 var eiReader = MessageReader(data: eiData)
+@@ -3105,6 +3190,7 @@
+                 pixelData = Data()
+
+             case .serverDisplayInfo:
++                milestones?.add("Display information")
+                 // Apple display info pseudo-encoding: read 24 bytes
+                 let diData = try await readControlChannel(exactly: 24)
+                 var diReader = MessageReader(data: diData)
+@@ -3126,6 +3212,7 @@
+                 pixelData = Data()
+
+             case .mediaStreamOffer:
++                milestones?.add("Media offer header")
+                 // Apple RFBMediaStreamMessage1: current macOS payload is 36 bytes.
+                 let offerData = try await readControlChannel(exactly: AppleMediaStreamOffer.wirePayloadSize)
+                 // The first offer answers our SetEncryption; only a later one
+@@ -3141,6 +3228,7 @@
+                 pixelData = offerData
+
+             case .appleH264:
++                milestones?.add("Video control header")
+                 // In password-only capability mode macOS carries the initial
+                 // media-stream message 1 inside encoding 1010, prefixed by a
+                 // UInt16 payload size. It is not a payload-free marker.
+@@ -5588,6 +5676,8 @@
+                 if appleMediaComCryptionChannel != nil {
+                     do {
+                         let record = try decryptAppleMediaComCryptionRecord(encryptedRecord)
++                        if !verifiedMediaControl { milestones?.add("Control record verified") }
++                        verifiedMediaControl = true
+                         dumpAppleMediaPlaintextIfRequested(record.payload)
+                         dumpAppleMediaServerRecordIfRequested(record.payload)
+                         if isAppleFileTransferRecord(record.payload) {
+@@ -6026,6 +6116,7 @@
+         }
+         var offerReader = MessageReader(data: offerData)
+         let offer = try AppleMediaStreamOffer(reader: &offerReader)
++        milestones?.add("Media offer parsed")
+         if !isAppleMediaComCryptionTransition(offer.rawPayload) {
+             // DisplayInfo2 is authoritative for the stream display count; keep
+             // the offer-field interpretation only for old virtual-display servers.
+@@ -6130,6 +6221,7 @@
+         applePreviousMediaComCryptionChannel = appleMediaComCryptionChannel
+         applePreviousMediaServerPacketID = appleMediaServerPacketID
+         appleMediaComCryptionChannel = try AppleComCryptionChannel(key: key, iv: iv)
++        milestones?.add("Control encryption configured")
+         // From here the Mac decrypts input events with the stream key too.
+         appleInputEncryptionKey = key
+         appleMediaServerPacketID = 0
+@@ -6840,6 +6932,7 @@
+         try await sendControlChannel(appleMediaStreamConfiguration(localPort: mediaUDPPort))
+         try await sendControlChannel(ClientMessage.appleMediaStreamRequest.serialize())
+         sentAppleMediaStreamConfiguration = true
++        milestones?.add("High Performance requested")
+         log.debug("Sent Apple media stream configuration and request udpPort=\(mediaUDPPort)")
+     }
+
+@@ -6868,6 +6961,12 @@
+
+     private func sendAppleMediaServerConfigurationIfNeeded() async throws {
+         guard !sentAppleMediaServerConfiguration else { return }
++        if requiresProtectedHighPerformance {
++            guard verifiedMediaControl, appleMediaComCryptionChannel != nil else { return }
++            // The initial UDP burst can precede completion of the control write.
++            // The receive path still verifies each packet with its random key.
++            sentProtectedMediaKeys = true
++        }
+
+         let configuration = try appleMediaServerConfigurationMessage()
+         if rateControlEnabled, appleMediaRateController == nil {
+@@ -6876,6 +6975,7 @@
+         rebuildAppleMediaSRTPContexts()
+         try await sendAppleMediaControlPayload(configuration)
+         sentAppleMediaServerConfiguration = true
++        milestones?.add("Media configuration sent")
+         log.debug("Sent Apple media server configuration message length=\(configuration.count)")
+     }
+
+@@ -7117,6 +7217,10 @@
+         // No 1103 offer preceded this: password-only Macs and servers that
+         // skip the 1103 exchange (wayshare) enter High Performance here.
+         let entersThroughMessageOne = !acceptedAppleMediaStream
++        if requiresProtectedHighPerformance, entersThroughMessageOne {
++            milestones?.add("Media setup without protected offer")
++            throw VNCProtocolError.protocolViolation("The Mac did not negotiate protected media control")
++        }
+
+         guard let transition = appleMediaGenerationTracker.beginMessageOne() else {
+             log.warning("Ignoring duplicate AVC media message 1 while its answer is pending")
+@@ -7198,6 +7302,7 @@
+         _ transition: AppleMediaNegotiationGenerationTracker.Transition
+     ) {
+         sentAppleMediaServerConfiguration = false
++        sentProtectedMediaKeys = false
+         sentAppleMediaPostAnswerViewerInfo = false
+         sentAppleMediaInitialSetDisplay = false
+         sentAppleMediaAutoFrameUpdate = false
+@@ -7421,6 +7526,7 @@
+         // loopback.
+         let channel: PosixUDPChannel
+         if let datagramProvider {
++            milestones?.add("Opening direct UDP")
+             let fd = try await datagramProvider(
+                 appleMediaRemoteHost,
+                 binding.remotePort,
+@@ -7442,6 +7548,7 @@
+         // and server media that reaches a NAT first takes the port mapping.
+         try? await channel.send(Self.appleMediaUDPKeepaliveDatagram)
+         udpChannels.append(channel)
++        milestones?.add("UDP connected")
+         let actualPort = await channel.localPort ?? binding.localPort ?? 0
+         continuation?.yield(.appleMediaUDPStarted(localPort: actualPort))
+         log.debug("Started Apple media UDP localPort=\(actualPort) remotePort=\(binding.remotePort)")
+@@ -7510,6 +7617,7 @@
+         _ datagrams: [PosixUDPDatagram],
+         from channel: PosixUDPChannel
+     ) {
++        probeDatagrams &+= UInt64(datagrams.count)
+         let processingStart = DispatchTime.now().uptimeNanoseconds
+         for datagram in datagrams {
+             handleAppleMediaUDPDatagram(
+@@ -7532,6 +7640,7 @@
+         _ batch: AppleMediaSRTPDecryptor.DecryptedBatch,
+         from channel: PosixUDPChannel
+     ) {
++        probeDatagrams &+= UInt64(batch.items.count)
+         let items = batch.items
+         guard !items.isEmpty else { return }
+         let generationMatches = batch.generation == appleMediaSRTPDecryptorGeneration
+@@ -7935,6 +8044,7 @@
+     }
+
+     private func emitAppleMediaRTPPacket(_ packet: Data) {
++        guard !requiresProtectedHighPerformance else { return }
+         dumpAppleMediaDecodedRTPIfRequested(packet)
+         let displayIndex = appleMediaRTPSSRC(packet)
+             .flatMap { appleMediaFeedbackRouteByRemoteSSRC[$0] }
+@@ -8009,12 +8119,12 @@
+             handleAppleMediaServerSenderReport(
+                 datagram,
+                 arrivalNanos: arrivalNanos)
+-            continuation?.yield(.udpDatagram(datagram))
++            if !requiresProtectedHighPerformance { continuation?.yield(.udpDatagram(datagram)) }
+             return
+         }
+
+         guard let ssrc = appleMediaRTPSSRC(datagram) else {
+-            continuation?.yield(.udpDatagram(datagram))
++            if !requiresProtectedHighPerformance { continuation?.yield(.udpDatagram(datagram)) }
+             return
+         }
+
+@@ -8080,6 +8190,7 @@
+             return
+         }
+
++        guard !requiresProtectedHighPerformance else { return }
+         acceptAppleMediaRTPPacket(
+             datagram,
+             wireByteCount: datagram.count,
+@@ -8197,6 +8308,10 @@
+             }
+         }
+
++        if requiresProtectedHighPerformance {
++            guard verifiedMediaControl, sentProtectedMediaKeys else { return }
++            probeVideoRTP &+= 1
++        }
+         let isNew = appleMediaVideoSSRCChannels[header.ssrc] == nil
+         appleMediaVideoSSRCChannels[header.ssrc] = channel
+         if isNew {
+--- a/Sources/rootshellVNC/API/VNCConfiguration.swift
++++ b/Sources/rootshellVNC/API/VNCConfiguration.swift
+@@ -29,6 +29,9 @@
+     /// Security negotiation policy. Automatic is the zero-configuration
+     /// default and adapts to Apple and conventional RFB servers.
+     public var securityPolicy: VNCSecurityPolicy
++
++    public var requiresProtectedHighPerformance = false
++    public var directKeyCheck: MacAuthenticator.ProbeKeyCheck?
+
+     /// Called only when the platform trust store rejects a VeNCrypt X.509
+     /// certificate. Hosts can implement TOFU without weakening validation for
+--- a/Sources/rootshellVNC/API/VNCSession.swift
++++ b/Sources/rootshellVNC/API/VNCSession.swift
+@@ -896,6 +896,7 @@
+     /// Number of independently decoded Apple video displays in the current
+     /// media generation.
+     public private(set) var activeVideoDisplayCount: Int = 1
++    public private(set) var hasProtectedHighPerformanceFrame = false
+
+     /// Server display rectangles, normalized into framebuffer coordinates and
+     /// ordered as announced by the server (primary first). Standard mode uses
+@@ -1070,6 +1071,11 @@
+
+     // MARK: - Internal
+
++    public let probeMilestones = ProbeMilestones()
++    public func routeProbeCounts() async -> (Bool, Bool, UInt64, UInt64, UInt64)? {
++        guard let transport = transportSession else { return nil }
++        return await transport.probeCounts
++    }
+     @ObservationIgnored
+     private var transportSession: TransportSession?
+     /// Credentials for the active connection. Kept private so UI code can
+@@ -1442,6 +1448,10 @@
+             })
+         videoBandRenderer.onFrameCommitted = {
+             [weak self] pixelBuffer, streamGeneration in
++            if let self, self.configuration.requiresProtectedHighPerformance,
++               self.isHighPerformanceMode, self.connectionState.isConnected {
++                self.hasProtectedHighPerformanceFrame = true
++            }
+             self?.considerAppleLoginVisionFrame(
+                 .pixelBuffer(pixelBuffer),
+                 source: "High Performance full frame",
+@@ -1515,6 +1525,7 @@
+         connectionState = .connecting
+         connectionPhaseDescription = String(localized: "Opening connection…", bundle: .module)
+         activeCredentials = credentials
++        hasProtectedHighPerformanceFrame = false
+         resetAppleLoginPromptState()
+         logger.debug(
+             "Apple login prompt configured: enabled="
+@@ -1608,6 +1619,14 @@
+         }
+     }
+
++    public func disconnectAndWait() async {
++        let serverKey = transportServerKey
++        disconnect()
++        if let serverKey {
++            await Self.transportRetirementRegistry.waitForPendingRetirement(serverKey: serverKey)
++        }
++    }
++
+     /// Disconnect from the current VNC server.
+     ///
+     /// Cancels all active tasks, closes the transport, and resets the session
+@@ -1624,6 +1643,7 @@
+         backgroundVirtualDisplayExitTask = nil
+         #endif
+         connectionState = .disconnecting
++        hasProtectedHighPerformanceFrame = false
+         logger.info("Disconnecting")
+
+         // Cancel background tasks
+@@ -2544,6 +2564,10 @@
+             await handleServerInit(serverInit)
+
+         case .framebufferUpdate(let rects):
++            if configuration.requiresProtectedHighPerformance {
++                try? await transport.finishFramebufferUpdate()
++                return
++            }
+             // Returning the credit below requests the next incremental frame.
+             // Keeping one update in flight prevents stale reference frames
+             // from queueing while decode/presentation is busy.
+@@ -2640,7 +2664,7 @@
+             await refreshHandshakeDiagnostics(from: transport)
+
+         case .udpDatagram(let datagram):
+-            routeAppleMediaRTPPacket(datagram)
++            if !configuration.requiresProtectedHighPerformance { routeAppleMediaRTPPacket(datagram) }
+
+         case .appleMediaRTPPacket(let packet):
+             routeAppleMediaRTPPacket(packet)
+@@ -2649,7 +2673,11 @@
+             logger.info("Apple media UDP started on local port \(localPort)")
+
+         case .appleMediaUnavailable(let reason):
+-            stepDownHighPerformance(reason: reason)
++            if configuration.requiresProtectedHighPerformance {
++                await transport.terminateFromSessionConsumer(.protocolViolation(reason), origin: "media unavailable")
++            } else {
++                stepDownHighPerformance(reason: reason)
++            }
+
+         case .appleMediaControlRecord:
+             break
+@@ -3350,7 +3378,7 @@
+         logger.info("Disconnected")
+         let separateSessionEnded = appleSeparateSessionEnded
+         appleSeparateSessionEnded = false
+-        cleanupTransport(clearCredentials: intentionallyDisconnected)
++        cleanupTransport(clearCredentials: intentionallyDisconnected || configuration.requiresProtectedHighPerformance)
+
+         // A manual configuration restart or media-bootstrap recovery already
+         // owns the replacement attempt. Do not publish `.disconnected` (which
+@@ -3398,6 +3426,7 @@
+     // MARK: - Private: Helpers
+
+     private func cleanupTransport(clearCredentials: Bool) {
++        hasProtectedHighPerformanceFrame = false
+         eventTask?.cancel()
+         eventTask = nil
+         remoteDisplayResizeTask?.cancel()
+@@ -3906,6 +3935,7 @@
+     /// escalation to a reconnect still happens if the new generation fails
+     /// too. `consecutiveMediaStreamRestarts` bounds the loop.
+     private func requestMediaStreamRestart(reason: String) -> Bool {
++        guard !configuration.requiresProtectedHighPerformance else { return false }
+         guard connectionState.isConnected,
+               reconnectTask == nil,
+               isHighPerformanceMode,
+@@ -4042,7 +4072,8 @@
+     /// video decodes. Returns whether a reconnect started.
+     @discardableResult
+     private func stepDownHighPerformance(reason: String) -> Bool {
+-        guard configuration.videoQualityMode == .adaptive else { return false }
++        guard !configuration.requiresProtectedHighPerformance,
++              configuration.videoQualityMode == .adaptive else { return false }
+         guard configuration.highPerformanceBandwidth == .constrained else {
+             var constrained = configuration
+             constrained.highPerformanceBandwidth = .constrained
+@@ -4063,7 +4094,8 @@
+     /// keeping the display sizing. Returns whether the fallback started.
+     @discardableResult
+     private func fallBackToStandard(reason: String) -> Bool {
+-        guard configuration.videoQualityMode == .adaptive,
++        guard !configuration.requiresProtectedHighPerformance,
++              configuration.videoQualityMode == .adaptive,
+               highPerformanceFallbackReason == nil else { return false }
+         var standard = configuration
+         standard.videoQualityMode = .standard
+@@ -4121,7 +4153,10 @@
+             securityPolicy: configuration.securityPolicy,
+             certificateValidationHandler: configuration.certificateValidationHandler,
+             appleSessionPreference: configuration.sessionPreference == .separateSession
+-                ? .separateSession : .shareConsole)
++                ? .separateSession : .shareConsole,
++            directKeyCheck: configuration.directKeyCheck,
++            milestones: configuration.requiresProtectedHighPerformance ? probeMilestones : nil,
++            requiresProtectedHighPerformance: configuration.requiresProtectedHighPerformance)
+         negotiatedCursorRendering = cursorRendering
+         transportSession = transport
+         let centersPaddedPicture = configuration.highPerformanceBandwidth == .constrained
+@@ -4141,10 +4176,12 @@
+         // The display the user chose survives a reconnect.
+         await transport.setPreferredAppleDisplayID(standardPreferredDisplayID)
+
+-        let pipeline = standardPipeline!
+-        await transport.setFramebufferUpdateSink { [weak transport, weak pipeline] rects in
+-            guard let transport, let pipeline else { return false }
+-            return pipeline.enqueueDirect(rects, from: transport)
++        if !configuration.requiresProtectedHighPerformance {
++            let pipeline = standardPipeline!
++            await transport.setFramebufferUpdateSink { [weak transport, weak pipeline] rects in
++                guard let transport, let pipeline else { return false }
++                return pipeline.enqueueDirect(rects, from: transport)
++            }
+         }
+         startEventProcessing(transport: transport)
+         try await transport.connectReportingAppleClipboardReplies()
+@@ -4172,7 +4209,8 @@
+         freeLeadingAttempt: Bool = false,
+         cause: String? = nil
+     ) {
+-        guard reconnectTask == nil, let credentials = activeCredentials else { return }
++        guard !configuration.requiresProtectedHighPerformance,
++              reconnectTask == nil, let credentials = activeCredentials else { return }
+         let policy = configuration.reconnectionPolicy
+         let maximumAttempts = max(policy.maximumAttempts, minimumAttempts)
+         guard maximumAttempts > 0 else {
+@@ -4287,6 +4325,13 @@
+     /// and queued continuous-scroll samples are coalesced while button/key and
+     /// gesture lifecycle transitions remain exact.
+     private func enqueueInput(_ event: SessionInputEvent) {
++        if configuration.requiresProtectedHighPerformance {
++            guard hasProtectedHighPerformanceFrame else { return }
++            switch event {
++            case .key, .pointer, .scroll, .gesture: break
++            default: return
++            }
++        }
+         guard connectionState.isConnected,
+               let transport = transportSession else { return }
+
+--- a/Sources/rootshellVNC/Views/VideoBandView.swift
++++ b/Sources/rootshellVNC/Views/VideoBandView.swift
+@@ -375,7 +375,40 @@
+         commitDisplayFrame(frame)
+     }
+
++    /// Only sample the active on-screen rendering path. Counts may reset on a flush.
++    public var probeDisplayState: (attached: Bool, ready: Bool, failed: Bool) {
++        let video = displayLayer.sampleBufferRenderer
++        let attached = containerLayer.superlayer != nil && displayLayer.superlayer === containerLayer
++            && !containerLayer.isHidden && !displayLayer.isHidden && !viewBounds.isEmpty
++            && !displayLayer.bounds.isEmpty && !isPresentationSuspended
++        return (attached, displayLayer.isReadyForDisplay,
++                video.status == .failed || video.requiresFlushToResumeDecoding)
++    }
++
++    public func probeLight(_ sample: (CVPixelBuffer) -> Bool?) -> (decoded: Bool, composed: Bool)? {
++        guard !isPresentationSuspended, !VNCPresentationPolicy.isPresentationProhibited(),
++              !replaceLayersOnNextFrame, bandBuffers.count == expectedBandCount,
++              let displayedBuffer, let composed = sample(displayedBuffer) else { return nil }
++        var decoded = false
++        for band in bandBuffers.values {
++            guard let lit = sample(band) else { return nil }
++            decoded = decoded || lit
++        }
++        return (decoded, composed)
++    }
++
++    public func probeDisplayMetrics() async -> (total: Int, dropped: Int, corrupted: Int, delay: Double)? {
++        guard containerLayer.superlayer != nil, !displayLayer.isHidden, !viewBounds.isEmpty,
++              let metrics = await displayLayer.sampleBufferRenderer.videoPerformanceMetrics else { return nil }
++        return (metrics.totalNumberOfFrames, metrics.numberOfDroppedFrames,
++                metrics.numberOfCorruptedFrames, metrics.totalAccumulatedFrameDelay)
++    }
++
++    public private(set) var completeProbeFrames: UInt64 = 0
+     private func commitDisplayFrame(_ frame: CVPixelBuffer) {
++        if bandBuffers.count == expectedBandCount && !bandBuffers.isEmpty {
++            completeProbeFrames &+= 1
++        }
+         // The display renderer can retain an enqueued sample beyond this call.
+         // Keep two explicit generations as well so neither Core Animation nor
+         // Core Image can observe a pool surface after it has been recycled.
+--- a/Sources/RFBProtocol/Logging/VNCLogger.swift
++++ b/Sources/RFBProtocol/Logging/VNCLogger.swift
+@@ -126,7 +126,7 @@
+     /// Create a logger with the given category.
+     public init(category: String) {
+         self.category = category
+-        self.logger = os.Logger(subsystem: Self.subsystem, category: category)
++        self.logger = os.Logger(.disabled)
+     }
+
+     // MARK: - Log methods
+--- a/Sources/RFBTransport/Crypto/MacAuthenticator.swift
++++ b/Sources/RFBTransport/Crypto/MacAuthenticator.swift
+@@ -26,6 +26,7 @@
+ /// **Key Derivation**
+ /// Shared secret → PBKDF2-SHA512 → ChaCha20-Poly1305 keys
+ public struct MacAuthenticator: Authenticator, Sendable {
++    public typealias ProbeKeyCheck = @MainActor @Sendable (String?, Data) throws -> Void
+
+     private let username: String
+     private let password: String
+@@ -43,11 +44,32 @@
+     /// Whether the security type byte has already been sent by the caller.
+     /// If false, MacAuthenticator will prepend it to the first message.
+     public var securityTypeAlreadySent = false
++    var probeKeyCheck: ProbeKeyCheck?
++
++    /// Use a new, already connected SSH stream. Stop at the public key.
++    public static func probeReference(over connection: any RFBConnection) async throws -> Data {
++        let version = ProtocolVersion.apple.wireBytes()
++        guard try await connection.read(exactly: version.count) == version else {
++            throw VNCProtocolError.unsupportedVersion
++        }
++        try await connection.send(version)
++        let count = try await connection.read(exactly: 1)
++        guard let size = count.first, size > 0,
++              try await connection.read(exactly: Int(size)).contains(SecurityType.macAuthentication.rawValue) else {
++            throw VNCProtocolError.protocolViolation("Mac Authentication unavailable")
++        }
++        let query = MacAuthenticator(username: "", password: "")
++        return try await query.requestRSAKey(connection: connection).der
++    }
+
+     public func authenticate(connection: any RFBConnection) async throws -> AuthenticationResult {
+         log.info("Starting Mac Authentication (Type 33)")
+
+-        let rsaKey = try await requestRSAKey(connection: connection)
++        let (rsaKey, der) = try await requestRSAKey(connection: connection)
++        if let probeKeyCheck {
++            try await probeKeyCheck(await connection.remoteEndpointHost(), der)
++            try Task.checkCancellation()
++        }
+         if ProcessInfo.processInfo.environment["ROOTSHELL_VNC_TYPE33_DH"] == "1" {
+             return try await authenticateDHMode(connection: connection, rsaKey: rsaKey)
+         }
+@@ -160,7 +182,7 @@
+
+     // MARK: - Phase 1: RSA Key Exchange
+
+-    private func requestRSAKey(connection: any RFBConnection) async throws -> RSAPublicKey {
++    private func requestRSAKey(connection: any RFBConnection) async throws -> (key: RSAPublicKey, der: Data) {
+         // Step 1: Send RSA1 capability request
+         // The security type byte (0x21) and the RSA1 request MUST be in the same
+         // TCP segment — the macOS server reads them as one unit.
+@@ -181,6 +203,9 @@
+         let responseLen = try await readUInt32(connection: connection)
+         log.info("Server RSA response length: \(responseLen)")
+
++        guard (7...8192).contains(responseLen) else {
++            throw VNCProtocolError.protocolViolation("Unexpected RSA key response length")
++        }
+         let responseBody = try await connection.read(exactly: Int(responseLen))
+         log.hexDump("Server RSA response", data: responseBody, maxBytes: 128)
+
+@@ -211,7 +236,10 @@
+
+         let rsaKey = try RSAPublicKey(derData: Data(derKeyData))
+         log.info("Loaded server RSA public key (\(rsaKey.blockSize * 8) bits)")
+-        return rsaKey
++        guard rsaKey.blockSize >= 256 else {
++            throw VNCProtocolError.protocolViolation("Unexpected RSA key size")
++        }
++        return (rsaKey, Data(derKeyData))
+     }
+
+     private func generateAESKey() throws -> Data {

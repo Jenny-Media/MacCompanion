@@ -1,0 +1,394 @@
+#import <XCTest/XCTest.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
+#import "VideoPresentationQA.h"
+#import "CompanionVNCDesktopSize.h"
+
+@interface CompanionVNCViewer (ProtectedMenuTesting)
+- (NSInteger)devicePresetForSceneOrientation;
+- (CGSize)deviceDesktopViewportPixelsForPreset:(NSInteger)preset;
+- (void)presentMenu:(NSString *)title sections:(NSArray<NSDictionary *> *)sections;
+@end
+
+@implementation HostedVideoViewer
+- (NSInteger)devicePresetForSceneOrientation {
+    return self.testOrientationPreset ?: [super devicePresetForSceneOrientation];
+}
+- (CGSize)deviceDesktopViewportPixelsForPreset:(NSInteger)preset {
+    if (preset == CompanionVNCDesktopMatchDevice && self.testLandscapeViewport.width > 0)
+        return self.testLandscapeViewport;
+    if (preset == CompanionVNCDesktopPortrait && self.testPortraitViewport.width > 0)
+        return self.testPortraitViewport;
+    return [super deviceDesktopViewportPixelsForPreset:preset];
+}
+- (void)presentMenu:(NSString *)title sections:(NSArray<NSDictionary *> *)sections {
+    if (self.captureMenus) { self.menuSections = sections; return; }
+    [super presentMenu:title sections:sections];
+}
+- (void)presentViewController:(UIViewController *)controller animated:(BOOL)animated completion:(void (^)(void))completion {
+    if (self.captureMenus && [controller isKindOfClass:UIAlertController.class]) {
+        self.capturedAlert = (UIAlertController *)controller;
+        if (completion) completion();
+        return;
+    }
+    [super presentViewController:controller animated:animated completion:completion];
+}
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    if (self.onAppearance) self.onAppearance();
+    self.onAppearance = nil;
+}
+@end
+@interface CompanionVNCViewer (VideoPresentationQA)
+- (void)detachVideoOwner;
+- (BOOL)canShowDesktopVisibility;
+- (void)showDesktopVisibilityBadge;
+- (void)hideDesktopVisibilityBadge;
+- (UIImage *)desktopSnapshot;
+- (void)selectDisplay:(NSDictionary *)display;
+- (void)applyViewportRatio:(CGFloat)ratio center:(CGPoint)center;
+- (void)background;
+- (void)foregrounded;
+@end
+
+@implementation SurfaceSession
+@synthesize videoSurfaceHandler = _videoSurfaceHandler;
+- (id<CompanionDesktopVideoSurface>)videoSurface { return self.getSurface ? self.getSurface() : self.surface; }
+- (BOOL)running { return YES; }
+- (BOOL)connected { return YES; }
+- (BOOL)established { return YES; }
+- (BOOL)desktopFrameReady { return self.getReady ? self.getReady() : self.ready; }
+- (void)pauseWithCompletion:(void (^)(void))done { if (done) done(); }
+- (void)resume {}
+@end
+
+@interface CountingSurface : DesktopVideoSurface
+@property NSUInteger fullImages, previews;
+@end
+@implementation CountingSurface
+- (UIImage *)snapshotForCrop:(CGRect)crop maximumDimension:(NSUInteger)limit {
+    if (limit) self.previews++; else self.fullImages++;
+    return [super snapshotForCrop:crop maximumDimension:limit];
+}
+@end
+
+@interface DesktopVideoSurfaceTests : XCTestCase
+@property NSUUID *generation;
+@end
+@implementation DesktopVideoSurfaceTests
+- (void)setUp {
+    [super setUp];
+    self.generation = NSUUID.UUID;
+}
+- (DesktopVideoBand *)band:(CGRect)rect red:(BOOL)red update:(uint64_t)update {
+    CVPixelBufferRef pixel = NULL;
+    CVReturn status = CVPixelBufferCreate(NULL, rect.size.width, rect.size.height, kCVPixelFormatType_32BGRA,
+        (__bridge CFDictionaryRef)@{(NSString *)kCVPixelBufferIOSurfacePropertiesKey:@{}}, &pixel);
+    XCTAssertEqual(status, kCVReturnSuccess);
+    if (!pixel) return nil;
+    CVPixelBufferLockBaseAddress(pixel, 0);
+    uint8_t *bytes = CVPixelBufferGetBaseAddress(pixel);
+    for (NSUInteger y = 0; y < rect.size.height; y++) {
+        uint32_t *row = (uint32_t *)(bytes + y * CVPixelBufferGetBytesPerRow(pixel));
+        for (NSUInteger x = 0; x < rect.size.width; x++) row[x] = red ? 0xffff0000 : 0xff0000ff;
+    }
+    CVPixelBufferUnlockBaseAddress(pixel, 0);
+    DesktopVideoBand *band = [[DesktopVideoBand alloc] initWithBuffer:pixel origin:rect.origin
+        generation:self.generation update:update];
+    CVPixelBufferRelease(pixel);
+    return band;
+}
+- (void)assertImage:(UIImage *)image red:(BOOL)red {
+    XCTAssertNotNil(image);
+    if (!image.CGImage) return;
+    uint8_t rgba[4] = {0};
+    CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef context = CGBitmapContextCreate(rgba, 1, 1, 8, 4, rgb,
+        kCGBitmapByteOrder32Big | (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGContextDrawImage(context, CGRectMake(0, 0, 1, 1), image.CGImage);
+    CGContextRelease(context);
+    CGColorSpaceRelease(rgb);
+    XCTAssertGreaterThan(rgba[red ? 0 : 2], 245);
+    XCTAssertLessThan(rgba[red ? 2 : 0], 10);
+    XCTAssertEqual(rgba[3], 255);
+}
+- (void)testExactFrameCoverageAndOwnerIsolation {
+    NSBundle *bundle = [NSBundle bundleForClass:self.class];
+    NSDictionary *index = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:
+        [bundle URLForResource:@"manifest" withExtension:@"json"]] options:0 error:NULL];
+    NSString *name = nil;
+    for (NSDictionary *entry in index[@"fixtures"]) {
+        if ([entry[@"kind"] isEqual:@"directScreenSharing.iosHighPerformance.v1"]) name = entry[@"path"];
+    }
+    XCTAssertNotNil(name);
+    NSDictionary *fixture = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:
+        [bundle URLForResource:name withExtension:nil]] options:0 error:NULL];
+    NSArray *cases = fixture[@"surfaceCoverage"];
+    XCTAssertEqual(cases.count, 9u);
+    CGSize size = CGSizeMake(64, 48);
+    DesktopVideoSurface *surface = [[DesktopVideoSurface alloc] initWithPixelSize:size generation:self.generation];
+    XCTAssertNotNil(surface);
+    uint64_t update = 0;
+    for (NSDictionary *row in cases) {
+        NSMutableArray *bands = [NSMutableArray new];
+        for (NSArray<NSNumber *> *r in row[@"bands"]) {
+            CGRect rect = CGRectMake(r[0].doubleValue, r[1].doubleValue, r[2].doubleValue, r[3].doubleValue);
+            [bands addObject:[self band:rect red:YES update:update]];
+        }
+        XCTAssertEqual([surface enqueue:bands], [row[@"complete"] boolValue]);
+        [surface presented:update time:0];
+        XCTAssertFalse(surface.presented);
+        update++;
+    }
+    DesktopVideoBand *top = [self band:CGRectMake(0, 0, 64, 24) red:YES update:22];
+    DesktopVideoBand *other = [self band:CGRectMake(0, 24, 64, 24) red:NO update:23];
+    XCTAssertFalse(([surface enqueue:@[top, other]]));
+    self.generation = NSUUID.UUID;
+    other = [self band:CGRectMake(0, 24, 64, 24) red:NO update:22];
+    XCTAssertFalse(([surface enqueue:@[top, other]]));
+    XCTAssertEqual(surface.pendingCount, 0u);
+    XCTAssertNil([[DesktopVideoSurface alloc] initWithPixelSize:CGSizeMake(16000, 16000) generation:self.generation]);
+    XCTAssertNil([[DesktopVideoSurface alloc] initWithPixelSize:CGSizeMake(NAN, 48) generation:self.generation]);
+    [surface retire];
+}
+- (void)testMetalTextureRowsMatchMacAndSnapshotCoordinates {
+    DesktopVideoSurface *surface = [[DesktopVideoSurface alloc] initWithPixelSize:CGSizeMake(64, 48) generation:self.generation];
+    NSArray *bands = @[[self band:CGRectMake(0, 24, 64, 24) red:NO update:1],
+                       [self band:CGRectMake(0, 0, 64, 24) red:YES update:1]];
+    id<MTLCommandQueue> queue = [surface valueForKey:@"commands"];
+    id<MTLCommandBuffer> buffer = [queue commandBuffer];
+    MTLTextureDescriptor *spec = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+        width:64 height:48 mipmapped:NO];
+    spec.storageMode = MTLStorageModeShared;
+    spec.usage = MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+    id<MTLTexture> texture = [queue.device newTextureWithDescriptor:spec];
+    XCTAssertNotNil(texture);
+    XCTAssertTrue([surface encodeImage:[surface compose:bands] texture:texture commandBuffer:buffer]);
+    [buffer commit];
+    [buffer waitUntilCompleted];
+    XCTAssertEqual(buffer.status, MTLCommandBufferStatusCompleted);
+    for (NSUInteger y = 0; y < 48; y++) {
+        uint8_t bgra[4] = {0};
+        [texture getBytes:bgra bytesPerRow:4 fromRegion:MTLRegionMake2D(13, y, 1, 1) mipmapLevel:0];
+        BOOL red = y < 24;
+        XCTAssertGreaterThan(bgra[red ? 2 : 0], 245, @"row %lu", (unsigned long)y);
+        XCTAssertLessThan(bgra[red ? 0 : 2], 10);
+        XCTAssertEqual(bgra[3], 255);
+    }
+    XCTAssertFalse(surface.presented);
+    XCTAssertEqual(surface.presentedCount, 0u);
+    [surface retire];
+}
+- (void)testBoundedPresentationCropOrientationAndImmutableReview {
+    CGSize size = CGSizeMake(64, 48);
+    CGRect full = (CGRect){CGPointZero, size}, top = CGRectMake(0, 0, 64, 24), bottom = CGRectMake(0, 24, 64, 24);
+    DesktopVideoSurface *surface = [[DesktopVideoSurface alloc] initWithPixelSize:size generation:self.generation];
+    CALayer *parent = [CALayer layer];
+    [parent addSublayer:surface.layer];
+    NSArray *first = @[[self band:bottom red:NO update:1], [self band:top red:YES update:1]];
+    NSArray *second = @[[self band:full red:NO update:2]];
+    NSArray *third = @[[self band:full red:YES update:3]];
+    XCTAssertFalse([surface submitCompleteUpdate:first]);
+    XCTAssertTrue([surface enqueue:first]);
+    XCTAssertFalse([surface enqueue:first]);
+    XCTAssertTrue([surface enqueue:second]);
+    XCTAssertFalse([surface enqueue:third]);
+    XCTAssertNil([surface snapshotForCrop:full maximumDimension:0]);
+    [surface presented:1 time:1];
+    UIImage *frozen = [surface snapshotForCrop:top maximumDimension:0];
+    [self assertImage:frozen red:YES];
+    [self assertImage:[surface snapshotForCrop:bottom maximumDimension:0] red:NO];
+    XCTAssertNil([surface snapshotForCrop:CGRectOffset(top, 1, 0) maximumDimension:0]);
+    UIImage *small = [surface snapshotForCrop:full maximumDimension:16];
+    XCTAssertTrue(CGSizeEqualToSize(small.size, CGSizeMake(16, 12)));
+    [surface presented:2 time:2];
+    [self assertImage:[surface snapshotForCrop:top maximumDimension:0] red:NO];
+    [self assertImage:frozen red:YES];
+    XCTAssertTrue([surface enqueue:third]);
+    XCTAssertTrue([surface enqueue:@[[self band:full red:NO update:4]]]);
+    [surface presented:4 time:4];
+    XCTAssertEqual(surface.pendingCount, 0u);
+    [surface presented:3 time:5];
+    XCTAssertEqual(surface.presentedCount, 3u);
+    [self assertImage:[surface snapshotForCrop:full maximumDimension:0] red:NO];
+    [surface retire];
+    XCTAssertNil(surface.layer.superlayer);
+    XCTAssertFalse(surface.presented);
+    XCTAssertNil([surface snapshotForCrop:full maximumDimension:0]);
+    [self assertImage:frozen red:YES];
+}
+- (void)testCoveredRedrawRecoversFullQueueWithoutReplayingOldPictures {
+    CGRect full = CGRectMake(0, 0, 64, 48);
+    DesktopVideoSurface *surface = [[DesktopVideoSurface alloc] initWithPixelSize:full.size generation:self.generation];
+    CALayer *host = [CALayer layer];
+    [host addSublayer:surface.layer];
+    XCTAssertFalse([surface retryCoveredUpdate]);
+    XCTAssertTrue([surface enqueue:@[[self band:full red:YES update:1]]]);
+    XCTAssertTrue([surface enqueue:@[[self band:full red:NO update:2]]]);
+    XCTAssertEqual(surface.pendingCount, 2u);
+    XCTAssertTrue([surface retryCoveredUpdate]);
+    XCTAssertEqual(surface.pendingCount, 1u);
+    [surface presented:1 time:1];
+    XCTAssertFalse(surface.presented);
+    XCTAssertNil([surface snapshotForCrop:full maximumDimension:0]);
+    [surface presented:2 time:2];
+    [self assertImage:[surface snapshotForCrop:full maximumDimension:0] red:NO];
+    XCTAssertFalse([surface retryCoveredUpdate]);
+    [surface retire];
+    XCTAssertFalse([surface retryCoveredUpdate]);
+    XCTAssertEqual(surface.pendingCount, 0u);
+}
+- (void)testVideoUsesSharedCanvasWithoutPerFrameSnapshots {
+    UIWindowScene *scene = (UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject;
+    XCTAssertNotNil(scene);
+    UIWindow *previous = scene.keyWindow;
+    UIWindow *window = [[UIWindow alloc] initWithWindowScene:scene];
+    HostedVideoViewer *viewer = [HostedVideoViewer new];
+    XCTestExpectation *appeared = [self expectationWithDescription:@"Foreground desktop viewer"];
+    viewer.onAppearance = ^{ [appeared fulfill]; };
+    window.rootViewController = viewer;
+    [window makeKeyAndVisible];
+    [self waitForExpectations:@[appeared] timeout:3];
+    [viewer.view layoutIfNeeded];
+    SurfaceSession *session = [SurfaceSession new];
+    [viewer prepareConnectionWithSession:session];
+    XCTAssertNil(session.frameHandler);
+    XCTAssertNotNil(session.videoSurfaceHandler);
+    __block NSUInteger connected = 0;
+    viewer.connectedHandler = ^{ connected++; };
+    void (^deliver)(id<CompanionDesktopVideoSurface>) = session.videoSurfaceHandler;
+    CGRect full = CGRectMake(0, 0, 960, 640);
+    CountingSurface *surface = [[CountingSurface alloc] initWithPixelSize:full.size generation:self.generation];
+    session.surface = surface;
+    deliver(surface);
+    UIImageView *image = [viewer valueForKey:@"image"];
+    UIScrollView *canvas = [viewer valueForKey:@"canvas"];
+    XCTAssertEqual(surface.layer.superlayer, image.layer);
+    XCTAssertNotNil([viewer valueForKey:@"videoCover"]);
+    XCTAssertNil(image.image);
+    session.stateHandler(@"Connected", @{});
+    XCTAssertEqual(connected, 0u);
+    XCTAssertFalse(viewer.controlsInputAvailable);
+    XCTAssertFalse(viewer.controlsCopyTextAvailable);
+    XCTAssertFalse(viewer.canShowDesktopVisibility);
+    XCTAssertTrue([surface enqueue:@[[self band:full red:YES update:1]]]);
+    session.ready = YES;
+    deliver(surface);
+    XCTAssertFalse(viewer.controlsInputAvailable);
+    [surface presented:1 time:2];
+    deliver(surface);
+    session.stateHandler(@"Connected", @{});
+    XCTAssertEqual(connected, 1u);
+    XCTAssertNil([viewer valueForKey:@"videoCover"]);
+    XCTAssertNil(image.image);
+    XCTAssertNil([viewer valueForKey:@"lastFramebuffer"]);
+    XCTAssertTrue(CGSizeEqualToSize(image.bounds.size, full.size));
+    XCTAssertTrue(CGRectEqualToRect(surface.layer.frame, full));
+    XCTAssertTrue(viewer.controlsInputAvailable);
+    XCTAssertTrue(viewer.controlsCopyTextAvailable);
+    XCTAssertTrue(viewer.canShowDesktopVisibility);
+    [viewer.view layoutIfNeeded];
+    [viewer showDesktopVisibilityBadge];
+    XCTAssertEqual(surface.previews, 1u);
+    UIImage *preview = [viewer valueForKeyPath:@"desktopOverview.preview"];
+    XCTAssertNotNil(preview);
+    XCTAssertLessThanOrEqual(MAX(preview.size.width, preview.size.height), 80);
+    [viewer applyViewportRatio:2 center:CGPointMake(0.5, 0.5)];
+    CGFloat zoom = canvas.zoomScale;
+    for (NSUInteger i = 2; i < 7; i++) {
+        XCTAssertTrue([surface enqueue:@[[self band:full red:NO update:i]]]);
+        [surface presented:i time:i + 1];
+        deliver(surface);
+    }
+    XCTAssertEqual(surface.fullImages, 0u);
+    XCTAssertEqualWithAccuracy(canvas.zoomScale, zoom, .001);
+    XCTAssertNil(image.image);
+    [viewer becameInactive];
+    XCTAssertNil([viewer valueForKeyPath:@"desktopOverview.preview"]);
+    XCTAssertFalse(viewer.controlsInputAvailable);
+    XCTAssertNil([viewer desktopSnapshot]);
+    [viewer foregrounded];
+    XCTAssertTrue(viewer.controlsInputAvailable);
+    NSDictionary *left = @{@"id": @1, @"title": @"Left", @"x": @0, @"y": @0, @"width": @0.5, @"height": @1};
+    NSDictionary *right = @{@"id": @2, @"title": @"Right", @"x": @0.5, @"y": @0, @"width": @0.5, @"height": @1};
+    viewer.displayLayout = @{@"aspectRatio": @1.5, @"views": @[left, right]};
+    [viewer selectDisplay:right];
+    XCTAssertTrue(CGRectEqualToRect(surface.layer.frame, CGRectMake(-480, 0, 960, 640)));
+    UIImage *copy = [viewer desktopSnapshot];
+    XCTAssertEqual(surface.fullImages, 1u);
+    XCTAssertTrue(CGSizeEqualToSize(copy.size, CGSizeMake(480, 640)));
+    [self assertImage:copy red:NO];
+    [viewer background];
+    XCTAssertNil(surface.layer.superlayer);
+    XCTAssertTrue(surface.retired);
+    XCTAssertNil([viewer desktopSnapshot]);
+    XCTAssertFalse(viewer.controlsInputAvailable);
+    deliver(surface);
+    XCTAssertNil(surface.layer.superlayer);
+    [viewer foregrounded];
+    deliver(surface);
+    XCTAssertFalse(viewer.controlsInputAvailable);
+    [viewer prepareConnection];
+    XCTAssertTrue([viewer.session isKindOfClass:CompanionVNCSession.class]);
+    XCTAssertNotNil(viewer.session.frameHandler);
+    XCTAssertNil(session.videoSurfaceHandler);
+    deliver(surface);
+    XCTAssertNil([viewer valueForKey:@"videoSurface"]);
+    XCTAssertNil(surface.layer.superlayer);
+    [viewer stopViewer];
+    window.hidden = YES;
+    window.rootViewController = nil;
+    [previous makeKeyAndVisible];
+}
+
+- (void)testRetiredCallbackCannotAttachAnotherSurfaceEvenOnReusedOwner {
+    CompanionVNCViewer *viewer = [CompanionVNCViewer new];
+    [viewer loadViewIfNeeded];
+    SurfaceSession *session = [SurfaceSession new];
+    [viewer prepareConnectionWithSession:session];
+    void (^late)(id<CompanionDesktopVideoSurface>) = session.videoSurfaceHandler;
+    [viewer detachVideoOwner];
+    DesktopVideoSurface *surface = [[DesktopVideoSurface alloc] initWithPixelSize:CGSizeMake(64, 48) generation:self.generation];
+    session.surface = surface;
+    late(surface);
+    XCTAssertNil(surface.layer.superlayer);
+    [viewer prepareConnectionWithSession:session];
+    late(surface);
+    XCTAssertNil(surface.layer.superlayer);
+    session.videoSurfaceHandler(surface);
+    XCTAssertNotNil(surface.layer.superlayer);
+    [viewer stopViewer];
+    XCTAssertTrue(surface.retired);
+}
+- (void)testReplacementRevokesOldPresentationAndPendingReceipts {
+    CompanionVNCViewer *viewer = [CompanionVNCViewer new];
+    [viewer loadViewIfNeeded];
+    SurfaceSession *session = [SurfaceSession new];
+    [viewer prepareConnectionWithSession:session];
+    CGRect full = CGRectMake(0, 0, 64, 48);
+    DesktopVideoSurface *first = [[DesktopVideoSurface alloc] initWithPixelSize:full.size generation:self.generation];
+    DesktopVideoSurface *replacement = [[DesktopVideoSurface alloc] initWithPixelSize:full.size generation:NSUUID.UUID];
+    session.surface = first;
+    session.videoSurfaceHandler(first);
+    XCTAssertTrue([first enqueue:@[[self band:full red:YES update:1]]]);
+    session.surface = replacement;
+    session.videoSurfaceHandler(replacement);
+    XCTAssertTrue(first.retired);
+    XCTAssertEqual(first.pendingCount, 0u);
+    [first presented:1 time:1];
+    session.videoSurfaceHandler(first);
+    session.videoSurfaceHandler(nil);
+    XCTAssertEqual([viewer valueForKey:@"videoSurface"], replacement);
+    XCTAssertFalse(viewer.controlsInputAvailable);
+    XCTAssertFalse(first.presented);
+    XCTestExpectation *retired = [self expectationWithDescription:@"joined twice"];
+    retired.expectedFulfillmentCount = 2;
+    [first retireWithCompletion:^{ [retired fulfill]; }];
+    [first retireWithCompletion:^{ [retired fulfill]; }];
+    [self waitForExpectations:@[retired] timeout:2];
+    [viewer stopViewer];
+    XCTAssertTrue(replacement.retired);
+    XCTAssertNil(replacement.layer.superlayer);
+    XCTAssertNil(session.videoSurfaceHandler);
+}
+@end

@@ -118,29 +118,189 @@ final class DesktopSSHRelay: ChannelDuplexHandler, @unchecked Sendable {
     private func closeBoth() { context?.close(promise: nil); partner?.context?.close(promise: nil) }
 }
 
+/// A single NIO completion wins, including cancellation and deadline races.
+/// A late channel is closed by the callback that lost the race.
+private final class DesktopSSHResult<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private let promise: EventLoopPromise<Value>
+    private var finished = false
+    init(on loop: EventLoop) { promise = loop.makePromise(of: Value.self) }
+    var future: EventLoopFuture<Value> { promise.futureResult }
+    @discardableResult
+    func complete(_ result: Result<Value, Error>) -> Bool {
+        let won = lock.withLock {
+            guard !finished else { return false }
+            finished = true
+            return true
+        }
+        if won { promise.completeWith(result) }
+        return won
+    }
+}
+
+/// Authenticated desktop SSH lifetime. SFTP borrows this object independently
+/// of the single, replaceable desktop channel. No credentials are retained here.
+final class DesktopSSHSession: @unchecked Sendable {
+    let id = UUID()
+    let macID: UUID?
+    let account: String
+    let peer: SocketAddress
+    let endpoint: DirectConnectionEndpoint
+    let client: SSHClient
+    let screenSharingPort: Int
+    fileprivate let channel: Channel
+    private let opening: DesktopSSHOpening
+    private let reusable: Bool
+    private let lock = NSLock()
+    private var latest: UUID?
+    private var available = true
+    private var closing: Task<Void, Never>?
+
+    fileprivate init(client: SSHClient, channel: Channel, opening: DesktopSSHOpening, peer: SocketAddress,
+                     endpoint: DirectConnectionEndpoint, port: Int, macID: UUID?, account: String, reusable: Bool) {
+        self.client = client
+        self.channel = channel
+        self.opening = opening
+        self.peer = peer
+        self.endpoint = endpoint
+        self.screenSharingPort = port
+        self.macID = macID
+        self.account = account
+        self.reusable = reusable
+    }
+
+    var isActive: Bool { lock.withLock { closing == nil && channel.isActive } }
+
+    #if MACCOMPANION_DEVICE_TRIAL
+    // Pair the authenticated remote address with this same socket's local interface.
+    var trialLocalAddress: SocketAddress? { channel.localAddress }
+    #endif
+
+    #if os(iOS) && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    #if MACCOMPANION_PROTECTED_TRANSPORT_QA
+    // Created only after SSH authentication, immediately before forwarding.
+    let authenticatedAt = ContinuousClock.now
+    #endif
+    /// Closing a forwarded child leaves this observer intact. Only the
+    /// authenticated parent has authority over the direct connection.
+    func onParentClose(_ handler: @escaping @Sendable () -> Void) {
+        channel.closeFuture.whenComplete { _ in handler() }
+    }
+    #endif
+
+    // Read before NIO takes ownership. The sockaddr retains the IPv6 scope,
+    // even when the saved endpoint is a hostname with several DNS answers.
+    static func connectedPeer(_ fd: Int32) throws -> SocketAddress {
+        var address = sockaddr_storage()
+        var length = socklen_t(MemoryLayout<sockaddr_storage>.size)
+        return try withUnsafeMutablePointer(to: &address) { storage in
+            let status = storage.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                getpeername(fd, $0, &length)
+            }
+            guard status == 0 else { throw DesktopSSHFailure.socket }
+            switch Int32(storage.pointee.ss_family) {
+            case AF_INET where length == MemoryLayout<sockaddr_in>.size:
+                return storage.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { SocketAddress($0.pointee) }
+            case AF_INET6 where length == MemoryLayout<sockaddr_in6>.size:
+                return storage.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { SocketAddress($0.pointee) }
+            default: throw DesktopSSHFailure.socket
+            }
+        }
+    }
+
+    func openDesktopStream() async throws -> DirectDesktopSSHTunnel {
+        try Task.checkCancellation()
+        let token = UUID()
+        try lock.withLock {
+            guard available, closing == nil, channel.isActive else { throw DesktopSSHFailure.forwarding }
+            available = false
+            latest = token
+        }
+        // An uncertain opening or failed close seals further desktop admission.
+        // Only the session owner can end the parent and revoke Files.
+        let stream = try await DirectDesktopSSHTunnel.forward(session: self, token: token)
+        if !reusable {
+            stream.remote.closeFuture.whenComplete { [weak self] _ in
+                self?.beginClose(ifLatest: token)
+            }
+        }
+        return stream
+    }
+
+    fileprivate func retired(_ token: UUID, clean: Bool) {
+        lock.withLock {
+            guard latest == token, closing == nil else { return }
+            available = reusable && clean
+        }
+    }
+
+    @discardableResult
+    fileprivate func beginClose(ifLatest token: UUID? = nil) -> Task<Void, Never>? {
+        lock.withLock {
+            if let token, latest != token { return nil }
+            if let closing { return closing }
+            available = false
+            let close = Task { [opening, client, channel] in
+                try? await client.close()
+                opening.cancel()
+                try? await channel.closeFuture.get()
+                return ()
+            }
+            closing = close
+            return close
+        }
+    }
+
+    func close() async { await beginClose()?.value }
+}
+
 final class DirectDesktopSSHTunnel: @unchecked Sendable {
     // The pinned NIOSSH library also uses this as its initial receive window.
     // Keep this Desktop-only; Terminal and Files have independent settings.
     static let maximumPacketBytes = 1024 * 1024
     static let retirementSeconds: Int64 = 2
-    let client: SSHClient
-    let endpoint: DirectConnectionEndpoint
+    let session: DesktopSSHSession
+    let id: UUID
+    var client: SSHClient { session.client }
+    var endpoint: DirectConnectionEndpoint { session.endpoint }
     let remote: Channel
     let bridge: Channel
+    private let retirement: DesktopSSHResult<Bool>
+    private var closeTask: Task<Bool, Never>?
     private var consumerSocket: Int32
     // A duplicate allows cancellation to wake a synchronous LibVNCClient read
     // after ownership of the original descriptor has passed to C.
     private var cancellationSocket: Int32
     private let lock = NSLock()
-    private let opening: DesktopSSHOpening
     private let relays: (DesktopSSHRelay, DesktopSSHRelay)
-    private init(client: SSHClient, endpoint: DirectConnectionEndpoint, remote: Channel, bridge: Channel, socket: Int32,
-                 cancellationSocket: Int32, opening: DesktopSSHOpening, relays: (DesktopSSHRelay, DesktopSSHRelay)) {
-        self.client = client; self.endpoint = endpoint; self.remote = remote; self.bridge = bridge
-        consumerSocket = socket; self.cancellationSocket = cancellationSocket; self.relays = relays; self.opening = opening
+    private init(session: DesktopSSHSession, token: UUID, remote: Channel, bridge: Channel, socket: Int32,
+                 cancellationSocket: Int32, relays: (DesktopSSHRelay, DesktopSSHRelay)) {
+        self.session = session
+        self.id = token
+        self.remote = remote
+        self.bridge = bridge
+        consumerSocket = socket
+        self.cancellationSocket = cancellationSocket
+        self.relays = relays
+        retirement = DesktopSSHResult(on: remote.eventLoop)
+        remote.closeFuture.whenComplete { [retirement] result in
+            retirement.complete(result.map { true })
+        }
+        bridge.closeFuture.whenComplete { [retirement] _ in
+            Self.boundRetirement(remote, bridge, retirement)
+        }
+    }
+    private static func boundRetirement(_ remote: Channel, _ bridge: Channel, _ retirement: DesktopSSHResult<Bool>) {
+        let watchdog = remote.eventLoop.scheduleTask(in: .seconds(retirementSeconds)) {
+            guard retirement.complete(.success(false)) else { return }
+            bridge.close(promise: nil)
+            remote.close(promise: nil)
+        }
+        retirement.future.whenComplete { _ in watchdog.cancel() }
     }
     func takeSocket() -> Int32 {
         lock.lock(); defer { lock.unlock() }
+        guard closeTask == nil else { return -1 }
         let fd = consumerSocket; consumerSocket = -1; return fd
     }
     func cancelReads() {
@@ -152,21 +312,32 @@ final class DirectDesktopSSHTunnel: @unchecked Sendable {
         // Trigger forwarded EOF even when backpressure has stopped bridge reads.
         bridge.close(promise: nil)
     }
-    func close() async {
-        // Native input has retired. Let the bridge drain to EOF and send SSH
-        // EOF before closing the parent; SSH channel close awaits the peer's
-        // reply. Closing the parent first aborts that exchange on the host.
-        let opening = opening, bridge = bridge, remote = remote
-        let watchdog = remote.eventLoop.scheduleTask(in: .seconds(Self.retirementSeconds)) {
-            opening.cancel(); bridge.close(promise: nil); remote.close(promise: nil)
+    /// Await remote EOF/close without ending the parent. A timeout leaves
+    /// SFTP alive but does not allow another desktop channel.
+    @discardableResult
+    func closeStream() async -> Bool {
+        let task = lock.withLock {
+            if let closeTask { return closeTask }
+            let task = Task {
+                Self.boundRetirement(remote, bridge, retirement)
+                cancelReads()
+                let clean = (try? await retirement.future.get()) == true
+                try? await bridge.close()
+                try? await bridge.closeFuture.get()
+                for fd in releaseDescriptors() where fd >= 0 { Darwin.close(fd) }
+                session.retired(id, clean: clean)
+                return clean
+            }
+            closeTask = task
+            return task
         }
-        cancelReads()
-        try? await remote.closeFuture.get()
-        watchdog.cancel()
-        try? await bridge.close(); try? await client.close()
-        opening.cancel()
-        let descriptors = releaseDescriptors()
-        for fd in descriptors where fd >= 0 { Darwin.close(fd) }
+        return await task.value
+    }
+    /// Compatibility for callers owning both lifetimes. A retired child
+    /// cannot close a parent already claimed by its successor.
+    func close() async {
+        await closeStream()
+        await session.beginClose(ifLatest: id)?.value
     }
     private func releaseDescriptors() -> [Int32] {
         lock.lock(); defer { lock.unlock() }
@@ -175,7 +346,7 @@ final class DirectDesktopSSHTunnel: @unchecked Sendable {
         return descriptors
     }
     deinit {
-        opening.cancel(); bridge.close(promise: nil); remote.close(promise: nil)
+        bridge.close(promise: nil); remote.close(promise: nil)
         for fd in [consumerSocket, cancellationSocket] where fd >= 0 {
             _ = shutdown(fd, SHUT_RDWR); Darwin.close(fd)
         }
@@ -197,6 +368,9 @@ final class DirectDesktopSSHTunnel: @unchecked Sendable {
         }.get()
     }
     static func failureStage(_ error: Error) -> Int {
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+        if error is DesktopKeyFailure { return 122 }
+#endif
         if error is TerminalSecretStore.HostKeyMismatch { return 112 }
         if let error = error as? TerminalSecretStore.Failure {
             switch error {
@@ -214,24 +388,26 @@ final class DirectDesktopSSHTunnel: @unchecked Sendable {
         return 110
     }
     static func open(addresses: [String], sshPort: Int, screenSharingPort: Int,
-                     username: String, password: String, coordinatorOwnsParent: Bool = false,
+                     username: String, password: String, coordinatorOwnsParent: Bool = false, macID: UUID? = nil,
                      validateHost: @escaping @MainActor @Sendable (String) async throws -> Void,
                      attemptingAddress: @escaping @MainActor @Sendable (String) -> Void = { _ in },
+                     routeReport: @escaping @MainActor @Sendable (String, CompanionVNCRouteResult, Int) -> Void = { _, _, _ in },
                      progress: @escaping @MainActor @Sendable (String) -> Void = { _ in }) async throws -> DirectDesktopSSHTunnel {
         let opening = DesktopSSHOpening()
         return try await withTaskCancellationHandler {
             do {
                 return try await openUnchecked(addresses: addresses, sshPort: sshPort, screenSharingPort: screenSharingPort,
-                    username: username, password: password, coordinatorOwnsParent: coordinatorOwnsParent,
+                    username: username, password: password, coordinatorOwnsParent: coordinatorOwnsParent, macID: macID,
                     validateHost: validateHost, attemptingAddress: attemptingAddress,
-                    progress: progress, opening: opening)
+                    routeReport: routeReport, progress: progress, opening: opening)
             } catch { opening.cancel(); throw error }
         } onCancel: { opening.cancel() }
     }
     private static func openUnchecked(addresses: [String], sshPort: Int, screenSharingPort: Int,
-                                      username: String, password: String, coordinatorOwnsParent: Bool,
+                                      username: String, password: String, coordinatorOwnsParent: Bool, macID: UUID?,
                                       validateHost: @escaping @MainActor @Sendable (String) async throws -> Void,
                                       attemptingAddress: @escaping @MainActor @Sendable (String) -> Void,
+                                      routeReport: @escaping @MainActor @Sendable (String, CompanionVNCRouteResult, Int) -> Void,
                                       progress: @escaping @MainActor @Sendable (String) -> Void,
                                       opening: DesktopSSHOpening) async throws -> DirectDesktopSSHTunnel {
         guard (1...65535).contains(sshPort), (1...65535).contains(screenSharingPort),
@@ -239,17 +415,21 @@ final class DirectDesktopSSHTunnel: @unchecked Sendable {
         try Task.checkCancellation()
         await progress("Connecting to Remote Login…")
         let (fd, failure, index) = await connectDirectSocket(addresses: addresses, port: sshPort,
-            cancelled: { opening.isCancelled }, registerSocket: { opening.registerSocket($0) }, attemptingAddress: attemptingAddress)
+            cancelled: { opening.isCancelled }, registerSocket: { opening.registerSocket($0) },
+            report: routeReport, attemptingAddress: attemptingAddress)
         guard fd >= 0 else {
             if opening.isCancelled { throw CancellationError() }
             throw failure == 10 ? TerminalConnectionFailure.lookup : DesktopSSHFailure.socket
         }
         if opening.isCancelled || Task.isCancelled { Darwin.close(fd); throw CancellationError() }
+        let peer: SocketAddress
+        do { peer = try DesktopSSHSession.connectedPeer(fd) }
+        catch { Darwin.close(fd); throw error }
         await progress("Verifying SSH server…")
         let parent = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .channelOption(ChannelOptions.autoRead, value: false).withConnectedSocket(fd).get()
         opening.register(parent)
-        var settings = SSHClientSettings(host: addresses[0], port: sshPort,
+        var settings = SSHClientSettings(host: addresses[index], port: sshPort,
             authenticationMethod: {
                 .custom(TerminalAuthenticationProgress(authentication: .passwordBased(username: username, password: password),
                     started: { progress("Signing in to Remote Login…") }))
@@ -261,9 +441,50 @@ final class DirectDesktopSSHTunnel: @unchecked Sendable {
         do { try Task.checkCancellation(); client = try await SSHClient.connect(on: parent, settings: settings); try Task.checkCancellation() }
         catch { try? await parent.close(); throw error }
         await progress("Opening encrypted connection…")
+        let endpoint = DirectConnectionEndpoint(address: addresses[index], port: sshPort)
+        let session = DesktopSSHSession(client: client, channel: parent, opening: opening, peer: peer,
+                                        endpoint: endpoint, port: screenSharingPort, macID: macID,
+                                        account: username, reusable: coordinatorOwnsParent)
+        do { return try await session.openDesktopStream() }
+        catch { await session.close(); throw error }
+    }
+
+    // Citadel's async channel open has no cancellation handle. Race its
+    // completion against a child-only deadline. An eventual late success
+    // closes only that channel, never the authenticated SSH connection.
+    private static func openRemote(_ session: DesktopSSHSession, relay: DesktopSSHRelay) async throws -> Channel {
+        let client = session.client
+        let result = DesktopSSHResult<Channel>(on: client.eventLoop)
+        let timeout = client.eventLoop.scheduleTask(in: .seconds(10)) {
+            result.complete(.failure(DesktopSSHFailure.forwarding))
+        }
+        defer { timeout.cancel() }
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            Task { [port = session.screenSharingPort] in
+                do {
+                    let remote = try await client.createDirectTCPIPChannel(using: .init(
+                        targetHost: "127.0.0.1", targetPort: port,
+                        originatorAddress: try SocketAddress(ipAddress: "127.0.0.1", port: 0))) {
+                        $0.pipeline.addHandler(relay)
+                    }
+                    if !result.complete(.success(remote)) { remote.close(promise: nil) }
+                } catch {
+                    result.complete(.failure(error))
+                }
+            }
+            return try await result.future.get()
+        } onCancel: {
+            result.complete(.failure(CancellationError()))
+        }
+    }
+
+    fileprivate static func forward(session: DesktopSSHSession, token: UUID) async throws -> DirectDesktopSSHTunnel {
+        let client = session.client
+        try Task.checkCancellation()
         var pair: [Int32] = [-1, -1]
         guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else {
-            try? await client.close(); throw DesktopSSHFailure.socket
+            throw DesktopSSHFailure.socket
         }
         for fd in pair {
             var enabled: Int32 = 1
@@ -271,10 +492,11 @@ final class DirectDesktopSSHTunnel: @unchecked Sendable {
         }
         let cancelFD = dup(pair[0])
         guard cancelFD >= 0 else {
-            for fd in pair { Darwin.close(fd) }; try? await client.close(); throw DesktopSSHFailure.socket
+            for fd in pair { Darwin.close(fd) }; throw DesktopSSHFailure.socket
         }
         let relays = DesktopSSHRelay.pair()
         var bridge: Channel?
+        var opened: Channel?
         do {
             // Read only after both directions have handlers. Keeping this on the
             // SSH event loop makes queue accounting and closure deterministic.
@@ -287,35 +509,20 @@ final class DirectDesktopSSHTunnel: @unchecked Sendable {
                 .channelInitializer { $0.pipeline.addHandler(relays.0) }
                 .withConnectedSocket(bridgeFD).get()
             bridge = local
-            let deadline = parent.eventLoop.scheduleTask(in: .seconds(10)) { parent.close(promise: nil) }
-            defer { deadline.cancel() }
-            let remote = try await client.createDirectTCPIPChannel(using: .init(
-                targetHost: "127.0.0.1", targetPort: screenSharingPort,
-                originatorAddress: try SocketAddress(ipAddress: "127.0.0.1", port: 0))) {
-                $0.pipeline.addHandler(relays.1)
-            }
-            // Keep the parent alive for the forwarded EOF/close exchange.
-            // Local closure alone is not proof the remote socket has retired.
-            // The desktop coordinator can retain the SSH parent for a borrowed Files channel.
-            // Still bound the desktop channel's own cleanup after consumer closure.
-            local.closeFuture.whenComplete { _ in
-                let watchdog = parent.eventLoop.scheduleTask(in: .seconds(Self.retirementSeconds)) {
-                    if coordinatorOwnsParent { remote.close(promise: nil) }
-                    else { parent.close(promise: nil) }
-                }
-                remote.closeFuture.whenComplete { _ in watchdog.cancel() }
-            }
-            if !coordinatorOwnsParent { remote.closeFuture.whenComplete { _ in parent.close(promise: nil) } }
+            let remote = try await openRemote(session, relay: relays.1)
+            opened = remote
             try await local.setOption(ChannelOptions.autoRead, value: true).get()
             try Task.checkCancellation()
-            let endpoint = DirectConnectionEndpoint(address: addresses[index], port: sshPort)
-            return DirectDesktopSSHTunnel(client: client, endpoint: endpoint, remote: remote, bridge: local, socket: pair[0],
-                             cancellationSocket: cancelFD, opening: opening, relays: relays)
+            guard session.isActive else { throw DesktopSSHFailure.forwarding }
+            return DirectDesktopSSHTunnel(session: session, token: token, remote: remote, bridge: local, socket: pair[0],
+                                           cancellationSocket: cancelFD, relays: relays)
         } catch {
+            opened?.close(promise: nil)
             if let bridge { try? await bridge.close() }
             for fd in pair where fd >= 0 { Darwin.close(fd) }
-            Darwin.close(cancelFD); try? await client.close()
-            if error is CancellationError { throw error }; throw DesktopSSHFailure.forwarding
+            Darwin.close(cancelFD)
+            if error is CancellationError { throw error }
+            throw DesktopSSHFailure.forwarding
         }
     }
 }

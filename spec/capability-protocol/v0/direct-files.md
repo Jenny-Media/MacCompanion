@@ -23,6 +23,14 @@ its actual account. Hidden unsaved downloads for removed Macs MUST remain
 discoverable in My Macs until Save or explicit Discard, without restoring remote
 authority. Recovery entries are scoped to their originating saved-Mac library.
 
+For both Standard and [High Performance](ios-high-performance.md), borrow
+the live verified Desktop SSH parent, never a desktop channel. The temporary
+key query, direct media session, and fresh Standard channel have separate
+lifetimes. Closing any one of them cannot revoke a valid SFTP borrow, create
+a replacement SSH login or authorize Files after parent loss. Retirement of
+the parent invalidates every borrow. A callback from an old parent cannot
+touch a later borrow, even with identical account and endpoint strings.
+
 Migrate legacy logins only after all inputs can be read. Preserve differing SSH
 passwords and selected key accounts as explicit overrides. Write and verify the
 canonical profile before cleaning legacy items. Existing canonical profiles,

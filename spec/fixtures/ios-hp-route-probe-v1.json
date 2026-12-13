@@ -1,0 +1,3204 @@
+{
+  "profile": "ios.hpRouteProbe.v1",
+  "engineRevision": "d77ebf5fc8a4bc72e9219d0fe1a8df4dd033f1ce",
+  "candidateSHA256": {
+    "Package.swift": "2747d9f7dd3a835519d1e402d5af84f35ea947bf12078a67914cd0d248c66baf",
+    "Package.resolved": "5eae90ea2e87ecd6dabeffa4ee184f1722c8298447574c049dacb7bc4e5ac51a",
+    "LICENSE": "a262166dbf148a28d773f62b48decef801c7c7f319fe3429f3bafe16ade12be1",
+    "protection.patch": "4f7e9a438532f4e1d5120a85b0aaecaf29b123a91c7969fde7553b9163068857",
+    "transport.patch": "f959adb09f4d8a77bb3e9fd9751e99f717bb5ed4ac986050dcda8ede42350e63",
+    "ProtectedTransport.swift": "db45655f5d90a8e69efcb2421f7b85962a64c8e1249e362d5cb65c077fa3e0de",
+    "DesktopRSAEnvelope.swift": "dac9928f0dce68bcc7486570b164cfc0867632727d9f96e7e15424d1ce05a17c",
+    "DesktopReplayWindow.swift": "c49d091647ab3f79574dbdfea675f95dc16c95a347c59f7f35bb406fd813d47c",
+    "Sources": "abd48c0507f6ce93434d1541662b542dde86f91874d8e57628650b490d23aca3",
+    "Tests": "12f2af57cac1ab50c0fefc1448c615fd6cd3db1272174aa61d59a85c2cb477b7",
+    "video.patch": "dc7e62ad13b95ddfa30e58b85d39ef364ed2f52e1c2897b156cb0afb480f72ca",
+    "TaggedVideoTests.swift": "d9f548d6a1150ed365405d81adc6489ec5e73a389219a9624875387d43cf3f48",
+    "DesktopVideoUpdates.swift": "24a45199c1b5523c75f701849564a68a114e73793e66701d79d92e1af9cf58e9",
+    "DesktopHEVCDecoder.swift": "84c08062234aa2b50050b715c95343517773ce26b5a68ff189d8fab420f7c5a4",
+    "delivery.patch": "a56856eb576505be1b1ad7edb9b9fd634d5b4ddcec55c06b344a8a7fe82d5660",
+    "ProtectedTransportTests.swift": "6aa5e79d4ca8aec64935a6379d885837e27faca14c9bb57793cde8b2c9c32935",
+    "privacy.patch": "04233c45f7785e673a252e002ab3a7def98fccbb4e0e83e9a4263b822e615208",
+    "control.patch": "f4826d49403e8574c05d9a3ad93c1d334169a1d016e68d32105f0265675da209",
+    "ControlSocketTests.swift": "667220938a96ab8df08c96554baa6f7f9f15c645a2d2f6808a58c154041ce2e5",
+    "DesktopControlStream.swift": "f719fa3e2bf3e6aa8b9454cb48bb735769e12a4d61ab4dc59eb014ecba9af7f3",
+    "DesktopRFBControl.swift": "b10ea000d9cf8cf7fca8213184fac94d3a2fd7a6b956e241f8628b50310bc251",
+    "ScreenSharingKeyQuery.swift": "3545aeceb589813a15e5a2c911a34a517e27ab6b5e5842fb71944b81ef8b5868"
+  },
+  "opticalObservation": {
+    "centers": [0.15, 0.605, 0.85],
+    "draws": [
+      {
+        "counter": 1, "marker": 0,
+        "rows": ["1101000100000000000000001000100110101001", "1101001000000000000000001001011111001001", "1101001100000000000000001001110111101001"]
+      },
+      {
+        "counter": 2, "marker": 1,
+        "rows": ["1101000100000000000000010010110111001001", "1101001000000000000000010011001110101001", "1101001100000000000000010011100110001001"]
+      },
+      {
+        "counter": 3, "marker": 2,
+        "rows": ["1101000100000000000000011100111101101001", "1101001000000000000000011101000100001001", "1101001100000000000000011101101100101001"]
+      },
+      {
+        "counter": 99999, "marker": 2,
+        "rows": ["1101000111000011010011111101000010001001", "1101001011000011010011111100111011101001", "1101001111000011010011111100010011001001"]
+      },
+      {
+        "counter": 0, "marker": 0,
+        "rows": ["1101000100000000000000000000101000101001", "1101001000000000000000000001010001001001", "1101001100000000000000000001111001101001"]
+      }
+    ],
+    "clean": {
+      "sampleMS": 10, "drawIndices": [3, 4, 0, 0, 1, 1, 2],
+      "trailingRepeats": 34, "changes": 4, "durationMS": 400,
+      "changesPerSecond": 10, "longestHoldMS": 340, "longHolds": 1,
+      "moveMS": 25, "expectedMarker": "left", "delayRangeMS": [5, 15]
+    }
+  },
+  "referenceTests": [
+    "AppleSRPAuthenticatorTests",
+    "AppleComCryptionChannelTests",
+    "AppleSRTPContextTests",
+    "AppleSRTCPContextTests",
+    "PosixUDPChannelAdoptedDescriptorTests"
+  ],
+  "fields": [
+    "forwarded",
+    "pinned",
+    "controlBytesBothWays",
+    "authenticated",
+    "protectedConfiguration",
+    "videoSRTP",
+    "decoded",
+    "completeFrame",
+    "udpSocket",
+    "receivedDatagram"
+  ],
+  "cases": [
+    {
+      "name": "direct reference",
+      "flags": [
+        false,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "route": false
+    },
+    {
+      "name": "no host proof",
+      "flags": [
+        true,
+        false,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "route": false
+    },
+    {
+      "name": "control only",
+      "flags": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
+        false,
+        false,
+        true,
+        true
+      ],
+      "route": false
+    },
+    {
+      "name": "no protected configuration",
+      "flags": [
+        true,
+        true,
+        true,
+        true,
+        false,
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "route": false
+    },
+    {
+      "name": "no server proof",
+      "flags": [
+        true,
+        true,
+        true,
+        false,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "route": false
+    },
+    {
+      "name": "no exchange through SSH",
+      "flags": [
+        true,
+        true,
+        false,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "route": false
+    },
+    {
+      "name": "no authenticated UDP",
+      "flags": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
+        true,
+        true,
+        true,
+        true
+      ],
+      "route": false
+    },
+    {
+      "name": "no decoded frame",
+      "flags": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
+        true,
+        true,
+        true
+      ],
+      "route": false
+    },
+    {
+      "name": "no complete surface",
+      "flags": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
+        true,
+        true
+      ],
+      "route": false
+    },
+    {
+      "name": "no UDP socket",
+      "flags": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        false,
+        true
+      ],
+      "route": false
+    },
+    {
+      "name": "no received UDP datagram",
+      "flags": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        false
+      ],
+      "route": false
+    },
+    {
+      "name": "route confirmed",
+      "flags": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "route": true
+    }
+  ],
+  "macAuthenticationAdmission": [
+    {
+      "forwarded": false,
+      "pinned": false,
+      "channelOpen": false,
+      "permitted": false
+    },
+    {
+      "forwarded": false,
+      "pinned": true,
+      "channelOpen": true,
+      "permitted": false
+    },
+    {
+      "forwarded": true,
+      "pinned": false,
+      "channelOpen": true,
+      "permitted": false
+    },
+    {
+      "forwarded": true,
+      "pinned": true,
+      "channelOpen": false,
+      "permitted": false
+    },
+    {
+      "forwarded": true,
+      "pinned": true,
+      "channelOpen": true,
+      "permitted": true
+    }
+  ],
+  "directKeyAdmission": [
+    {
+      "name": "verified match",
+      "verifiedSSH": true,
+      "samePeer": true,
+      "hasReference": true,
+      "matchingKey": true,
+      "active": true,
+      "allow": true
+    },
+    {
+      "name": "unverified SSH",
+      "verifiedSSH": false,
+      "samePeer": true,
+      "hasReference": true,
+      "matchingKey": true,
+      "active": true,
+      "allow": false
+    },
+    {
+      "name": "different peer",
+      "verifiedSSH": true,
+      "samePeer": false,
+      "hasReference": true,
+      "matchingKey": true,
+      "active": true,
+      "allow": false
+    },
+    {
+      "name": "no reference",
+      "verifiedSSH": true,
+      "samePeer": true,
+      "hasReference": false,
+      "matchingKey": true,
+      "active": true,
+      "allow": false
+    },
+    {
+      "name": "changed key",
+      "verifiedSSH": true,
+      "samePeer": true,
+      "hasReference": true,
+      "matchingKey": false,
+      "active": true,
+      "allow": false
+    },
+    {
+      "name": "cancelled",
+      "verifiedSSH": true,
+      "samePeer": true,
+      "hasReference": true,
+      "matchingKey": true,
+      "active": false,
+      "allow": false
+    }
+  ],
+  "rendererSamples": [
+    {
+      "name": "delivered",
+      "elapsedMS": 1000,
+      "totals": [
+        20,
+        81
+      ],
+      "drops": [
+        1,
+        2
+      ],
+      "expected": 60
+    },
+    {
+      "name": "no activity",
+      "elapsedMS": 1000,
+      "totals": [
+        10,
+        10
+      ],
+      "drops": [
+        1,
+        1
+      ],
+      "expected": 0
+    },
+    {
+      "name": "same time",
+      "elapsedMS": 0,
+      "totals": [
+        1,
+        2
+      ],
+      "drops": [
+        0,
+        0
+      ],
+      "expected": null
+    },
+    {
+      "name": "counter reset",
+      "elapsedMS": 300,
+      "totals": [
+        21,
+        9
+      ],
+      "drops": [
+        1,
+        0
+      ],
+      "expected": null
+    },
+    {
+      "name": "invalid drops",
+      "elapsedMS": 500,
+      "totals": [
+        20,
+        21
+      ],
+      "drops": [
+        0,
+        5
+      ],
+      "expected": null
+    },
+    {
+      "name": "rounded interval",
+      "elapsedMS": 2000,
+      "totals": [
+        14,
+        136
+      ],
+      "drops": [
+        0,
+        2
+      ],
+      "expected": 60
+    }
+  ],
+  "lightSamples": [
+    {
+      "rgba": [],
+      "lit": null
+    },
+    {
+      "rgba": [
+        0,
+        0,
+        0
+      ],
+      "lit": null
+    },
+    {
+      "rgba": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "lit": null
+    },
+    {
+      "rgba": [
+        0,
+        0,
+        0,
+        255
+      ],
+      "lit": false
+    },
+    {
+      "rgba": [
+        16,
+        16,
+        16,
+        255
+      ],
+      "lit": false
+    },
+    {
+      "rgba": [
+        0,
+        17,
+        0,
+        255
+      ],
+      "lit": true
+    },
+    {
+      "rgba": [
+        0,
+        0,
+        0,
+        255,
+        0,
+        0,
+        20,
+        255
+      ],
+      "lit": true
+    },
+    {
+      "rgba": [
+        255,
+        255,
+        255,
+        255,
+        0,
+        0,
+        0,
+        0
+      ],
+      "lit": null
+    }
+  ],
+  "savedLoginAdmission": [
+    {
+      "name": "eligible",
+      "verifiedDirect": true,
+      "active": true,
+      "matchingBinding": true,
+      "fieldsValid": true,
+      "allowed": true
+    },
+    {
+      "name": "other route",
+      "verifiedDirect": false,
+      "active": true,
+      "matchingBinding": true,
+      "fieldsValid": true,
+      "allowed": false
+    },
+    {
+      "name": "interrupted",
+      "verifiedDirect": true,
+      "active": false,
+      "matchingBinding": true,
+      "fieldsValid": true,
+      "allowed": false
+    },
+    {
+      "name": "other target or pins",
+      "verifiedDirect": true,
+      "active": true,
+      "matchingBinding": false,
+      "fieldsValid": true,
+      "allowed": false
+    },
+    {
+      "name": "invalid fields",
+      "verifiedDirect": true,
+      "active": true,
+      "matchingBinding": true,
+      "fieldsValid": false,
+      "allowed": false
+    }
+  ],
+  "automatedObservation": [
+    {
+      "name": "two separate writes",
+      "ms": [
+        0,
+        2000,
+        3200,
+        4100,
+        60000
+      ],
+      "ready": [
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "light": [
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "frames": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "writes": [
+        0,
+        0,
+        1,
+        1,
+        2
+      ],
+      "expected": [
+        "wait",
+        "left",
+        "wait",
+        "center",
+        "finish"
+      ]
+    },
+    {
+      "name": "all black",
+      "ms": [
+        0,
+        2300,
+        10100
+      ],
+      "ready": [
+        true,
+        true,
+        true
+      ],
+      "light": [
+        false,
+        false,
+        false
+      ],
+      "frames": [
+        1,
+        2,
+        3
+      ],
+      "writes": [
+        0,
+        0,
+        0
+      ],
+      "expected": [
+        "wait",
+        "wait",
+        "stop"
+      ]
+    },
+    {
+      "name": "renderer missing",
+      "ms": [
+        0,
+        3100,
+        10000
+      ],
+      "ready": [
+        false,
+        false,
+        false
+      ],
+      "light": [
+        true,
+        true,
+        true
+      ],
+      "frames": [
+        1,
+        2,
+        3
+      ],
+      "writes": [
+        0,
+        0,
+        0
+      ],
+      "expected": [
+        "wait",
+        "wait",
+        "stop"
+      ]
+    },
+    {
+      "name": "unknown sample",
+      "ms": [
+        11000
+      ],
+      "ready": [
+        true
+      ],
+      "light": [
+        null
+      ],
+      "frames": [
+        5
+      ],
+      "writes": [
+        0
+      ],
+      "expected": [
+        "stop"
+      ]
+    },
+    {
+      "name": "stale frames",
+      "ms": [
+        0,
+        2500,
+        4500
+      ],
+      "ready": [
+        true,
+        true,
+        true
+      ],
+      "light": [
+        true,
+        true,
+        true
+      ],
+      "frames": [
+        1,
+        1,
+        1
+      ],
+      "writes": [
+        0,
+        0,
+        0
+      ],
+      "expected": [
+        "wait",
+        "wait",
+        "stop"
+      ]
+    },
+    {
+      "name": "became dark",
+      "ms": [
+        0,
+        2000,
+        4000
+      ],
+      "ready": [
+        true,
+        true,
+        true
+      ],
+      "light": [
+        true,
+        true,
+        false
+      ],
+      "frames": [
+        1,
+        2,
+        3
+      ],
+      "writes": [
+        0,
+        0,
+        1
+      ],
+      "expected": [
+        "wait",
+        "left",
+        "stop"
+      ]
+    },
+    {
+      "name": "lost readiness",
+      "ms": [
+        0,
+        2000,
+        4000
+      ],
+      "ready": [
+        true,
+        true,
+        false
+      ],
+      "light": [
+        true,
+        true,
+        true
+      ],
+      "frames": [
+        1,
+        2,
+        3
+      ],
+      "writes": [
+        0,
+        0,
+        1
+      ],
+      "expected": [
+        "wait",
+        "left",
+        "stop"
+      ]
+    },
+    {
+      "name": "write did not finish",
+      "ms": [
+        0,
+        2000,
+        4100,
+        10100
+      ],
+      "ready": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "light": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "frames": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "writes": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "expected": [
+        "wait",
+        "left",
+        "wait",
+        "stop"
+      ]
+    },
+    {
+      "name": "both moves required",
+      "ms": [
+        0,
+        2000,
+        4000,
+        60000
+      ],
+      "ready": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "light": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "frames": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "writes": [
+        0,
+        0,
+        1,
+        1
+      ],
+      "expected": [
+        "wait",
+        "left",
+        "center",
+        "stop"
+      ]
+    },
+    {
+      "name": "isolated dark after both moves",
+      "displayObserverExpected": ["wait", "left", "center", "stop", "stop", "stop", "stop"],
+      "ms": [0, 2000, 4100, 35000, 35250, 36000, 60000],
+      "ready": [true, true, true, true, true, true, true],
+      "light": [true, true, true, false, false, true, true],
+      "frames": [1, 2, 3, 4, 5, 6, 7],
+      "writes": [0, 0, 1, 2, 2, 2, 2],
+      "expected": ["wait", "left", "center", "wait", "wait", "wait", "finish"],
+      "freshSamples": [true, true, true, true, false, true, true],
+      "rechecks": 1,
+      "recovered": 1
+    },
+    {
+      "name": "two dark samples",
+      "ms": [0, 2000, 4100, 35000, 36000],
+      "ready": [true, true, true, true, true],
+      "light": [true, true, true, false, false],
+      "frames": [1, 2, 3, 4, 5],
+      "writes": [0, 0, 1, 2, 2],
+      "expected": ["wait", "left", "center", "wait", "stop"],
+      "freshSamples": [true, true, true, true, true],
+      "rechecks": 1,
+      "recovered": 0
+    },
+    {
+      "name": "recheck unavailable",
+      "ms": [0, 2000, 4100, 35000, 36000],
+      "ready": [true, true, true, true, true],
+      "light": [true, true, true, false, null],
+      "frames": [1, 2, 3, 4, 5],
+      "writes": [0, 0, 1, 2, 2],
+      "expected": ["wait", "left", "center", "wait", "stop"],
+      "freshSamples": [true, true, true, true, true],
+      "rechecks": 1,
+      "recovered": 0
+    },
+    {
+      "name": "cached light cannot clear deadline",
+      "ms": [0, 2000, 4100, 35000, 36000, 37000],
+      "ready": [true, true, true, true, true, true],
+      "light": [true, true, true, false, true, true],
+      "frames": [1, 2, 3, 4, 5, 6],
+      "writes": [0, 0, 1, 2, 2, 2],
+      "expected": ["wait", "left", "center", "wait", "wait", "stop"],
+      "freshSamples": [true, true, true, true, false, true],
+      "rechecks": 1,
+      "recovered": 0
+    },
+    {
+      "name": "unadvanced picture despite light",
+      "ms": [0, 2000, 4100, 35000, 36000],
+      "ready": [true, true, true, true, true],
+      "light": [true, true, true, false, true],
+      "frames": [1, 2, 3, 4, 4],
+      "writes": [0, 0, 1, 2, 2],
+      "expected": ["wait", "left", "center", "wait", "stop"],
+      "freshSamples": [true, true, true, true, true],
+      "rechecks": 1,
+      "recovered": 0
+    },
+    {
+      "name": "layer lost while rechecking",
+      "ms": [0, 2000, 4100, 35000, 35250],
+      "ready": [true, true, true, true, false],
+      "light": [true, true, true, false, false],
+      "frames": [1, 2, 3, 4, 5],
+      "writes": [0, 0, 1, 2, 2],
+      "expected": ["wait", "left", "center", "wait", "stop"],
+      "freshSamples": [true, true, true, true, false],
+      "rechecks": 1,
+      "recovered": 0
+    },
+    {
+      "name": "pending recheck at end",
+      "ms": [0, 2000, 4100, 59500, 60000],
+      "ready": [true, true, true, true, true],
+      "light": [true, true, true, false, true],
+      "frames": [1, 2, 3, 4, 5],
+      "writes": [0, 0, 1, 2, 2],
+      "expected": ["wait", "left", "center", "wait", "stop"],
+      "freshSamples": [true, true, true, true, true],
+      "rechecks": 1,
+      "recovered": 0
+    },
+    {
+      "name": "dark at end",
+      "ms": [0, 2000, 4100, 60000],
+      "ready": [true, true, true, true],
+      "light": [true, true, true, false],
+      "frames": [1, 2, 3, 4],
+      "writes": [0, 0, 1, 2],
+      "expected": ["wait", "left", "center", "stop"],
+      "freshSamples": [true, true, true, true],
+      "rechecks": 0,
+      "recovered": 0
+    },
+    {
+      "name": "center not written before darkness",
+      "ms": [0, 2000, 4100, 5000],
+      "ready": [true, true, true, true],
+      "light": [true, true, true, false],
+      "frames": [1, 2, 3, 4],
+      "writes": [0, 0, 1, 1],
+      "expected": ["wait", "left", "center", "stop"],
+      "freshSamples": [true, true, true, true],
+      "rechecks": 0,
+      "recovered": 0
+    },
+    {
+      "name": "two separated transients",
+      "ms": [0, 2000, 4100, 12000, 13000, 26000, 27000, 60000],
+      "ready": [true, true, true, true, true, true, true, true],
+      "light": [true, true, true, false, true, false, true, true],
+      "frames": [1, 2, 3, 4, 5, 6, 7, 8],
+      "writes": [0, 0, 1, 2, 2, 2, 2, 2],
+      "expected": ["wait", "left", "center", "wait", "wait", "wait", "wait", "finish"],
+      "freshSamples": [true, true, true, true, true, true, true, true],
+      "rechecks": 2,
+      "recovered": 2
+    }
+  ],
+  "knownAnswer": {
+    "source": "https://www.rfc-editor.org/rfc/rfc6188.html#section-7.2",
+    "publicTestMaterial": "f0f04914b513f2763a1b1fa130f10e2998f6f6e43e4309d1e622a0e332b9f1b63b04803de51ee7c96423ab5b78d2",
+    "ssrc": 287454020,
+    "video": {
+      "plain": "806000090000000011223344000102030405060708090a0b0c0d0e0f",
+      "protected": "806000090000000011223344fb94f0e5042627f3a76f8ee57c952334b64e044f87c62d64b847"
+    },
+    "feedback": {
+      "plain": "80c8000611223344000102030405060708090a0b0c0d0e0f10111213",
+      "protected": "80c800061122334465113f12672950844790672cfbe60ceb5cbf9d5f80000001df31ebcc64df39131abd"
+    }
+  },
+  "controlExample": {
+    "session": "000102030405060708090a0b0c0d0e0f",
+    "stream": "101112131415161718191a1b1c1d1e1f",
+    "iv": "202122232425262728292a2b2c2d2e2f",
+    "wrappedStream": "07feef74e1d5036e900eee118e949293",
+    "wrappedIV": "5be87e2e5b447c944b21c9af7756c0d8",
+    "records": [
+      {
+        "plain": "0001020304",
+        "protected": "4b992864cf4146d6e7c6d3349d3e01b6de6dd60229584076038999d498ff14a3"
+      },
+      {
+        "plain": "0708090a0b0c0d0e0f10111213141516171819",
+        "protected": "ec56c5967fcb6096c221249e85b12fc44243c7ad36bda4a8ac6b19a0ecde44bab5326373d64991a56c5548922dee9dec"
+      }
+    ]
+  },
+  "controlEpochs": {
+    "first": {
+      "offer": "0000000107feef74e1d5036e900eee118e9492935be87e2e5b447c944b21c9af7756c0d8",
+      "payload": "000000010000000000000000000003f200240001000100000000170c00000001170d0000000100000000000000000000000000000000",
+      "frame": "005077813b95014ba19938548abdb22cf3998440b6e556b03546ab23e82ae0950acae6f4b0611ca1872180f6891e22d20820861007387eaa119194b2409f0cc4199df201aade3eb2aa21cf9b8064b62a1c13"
+    },
+    "rotated": {
+      "offer": "0000000103f2c3bdca826bf082d7cfb035cdb8c1d533e59b45a153ed7e5e9c5dfcfd4aaa",
+      "payload": "000000010000000000000000000003f200240001000100000000170c00000001170d0000000100000000000000000000000000000000",
+      "frame": "0050c4ca985e6b83ceb0ab5451009915b45375cc29853fbf451d2f7b6648e3c41537c0ef63a53067376fcb20b2399f3406894d4ef4ae65df5caa44f17965e5d8a304ab6595cce0d6d838a26a075d462fb90a"
+    },
+    "unexpectedInitialCounter": "005077813b95014ba19938548abdb22cf3998440b6e556b03546ab23e82ae0950acae6f4b0611ca1872180f6891e22d2082055939d3f52237467fb682fea76230c2ca001f71c2cd2f1c916abae4190c1c0b8",
+    "malformedLengths": [
+      0,
+      1,
+      16,
+      31,
+      33,
+      65535
+    ]
+  },
+  "authenticatedMedia": {
+    "video": {
+      "65472": {
+        "plain": "8060ffc00000000011223344000102030405060708090a0b0c0d0e0f",
+        "protected": "8060ffc00000000011223344c8d8b43a97d02568b3856e0cb58ca7b88f4e42b0121bd9be1379"
+      },
+      "65473": {
+        "plain": "8060ffc10000000011223344000102030405060708090a0b0c0d0e0f",
+        "protected": "8060ffc1000000001122334411d75d52f889afd50dd11497c3a3dfafc589ab873833ad910c39"
+      },
+      "65534": {
+        "plain": "8060fffe0000000011223344000102030405060708090a0b0c0d0e0f",
+        "protected": "8060fffe00000000112233447b3d12b926a436424254cf7c3152c242a881548ffb6550358bf2"
+      },
+      "65535": {
+        "plain": "8060ffff0000000011223344000102030405060708090a0b0c0d0e0f",
+        "protected": "8060ffff000000001122334447e9e8c767b7e1d8e161a78ae39c54c14e10162bb24cf784cd21"
+      },
+      "65536": {
+        "plain": "806000000000000011223344000102030405060708090a0b0c0d0e0f",
+        "protected": "806000000000000011223344bfd41ded519ceffe6b6fb14b7ef420337d4ce2cde67a822963f7"
+      },
+      "65537": {
+        "plain": "806000010000000011223344000102030405060708090a0b0c0d0e0f",
+        "protected": "806000010000000011223344eace38fce0c17e3264ae87a4046099fbc3abfea26eed8789f8d8"
+      }
+    },
+    "feedback": {
+      "1": {
+        "plain": "80c8000611223344000102030405060708090a0b0c0d0e0f10111213",
+        "protected": "80c800061122334465113f12672950844790672cfbe60ceb5cbf9d5f80000001df31ebcc64df39131abd"
+      },
+      "2": {
+        "plain": "80c8000611223344000102030405060708090a0b0c0d0e0f10111213",
+        "protected": "80c8000611223344cf6351328fcdabb18bac742f129c910ee4d0aa8580000002bfc80e3a6ffe4ea1ff82"
+      },
+      "3": {
+        "plain": "80c8000611223344000102030405060708090a0b0c0d0e0f10111213",
+        "protected": "80c8000611223344957998d172fe21fb2a686c5a476b74d3ed7670c6800000035c9ff360cab85b9d2139"
+      },
+      "64": {
+        "plain": "80c8000611223344000102030405060708090a0b0c0d0e0f10111213",
+        "protected": "80c8000611223344133b8945dfa09fd3278c3692a2472a13da14b40e800000405baf7386d8a6fbaa3a03"
+      },
+      "65": {
+        "plain": "80c8000611223344000102030405060708090a0b0c0d0e0f10111213",
+        "protected": "80c8000611223344ab29d709cf7cc6a7944b446a16ae10e42fa692ad8000004167fbc2d8e7e03cbfc040"
+      }
+    },
+    "anotherVideoSource": {
+      "plain": "8060ffff0000000011223345000102030405060708090a0b0c0d0e0f",
+      "protected": "8060ffff000000001122334557856faf2c722a48445e60429b7c7410b407e2a02b6c20397392"
+    },
+    "anotherFeedbackSource": {
+      "plain": "80c8000611223345000102030405060708090a0b0c0d0e0f10111213",
+      "protected": "80c80006112233454040731051829353419be48502bf7e7bd4c5978880000001ac2a55594b4504b14e88"
+    },
+    "unencryptedFeedback": {
+      "plain": "80c8000611223344000102030405060708090a0b0c0d0e0f10111213",
+      "protected": "80c8000611223344000102030405060708090a0b0c0d0e0f10111213000000013a238bf62831a1b60bcb"
+    },
+    "videoSteps": [
+      [
+        65535,
+        true
+      ],
+      [
+        65536,
+        true
+      ],
+      [
+        65534,
+        true
+      ],
+      [
+        65535,
+        false
+      ],
+      [
+        65473,
+        true
+      ],
+      [
+        65472,
+        false
+      ],
+      [
+        65536,
+        false
+      ],
+      [
+        65537,
+        true
+      ]
+    ],
+    "feedbackSteps": [
+      [
+        1,
+        true
+      ],
+      [
+        1,
+        false
+      ],
+      [
+        65,
+        true
+      ],
+      [
+        2,
+        true
+      ],
+      [
+        2,
+        false
+      ],
+      [
+        1,
+        false
+      ],
+      [
+        64,
+        true
+      ]
+    ]
+  },
+  "candidateLimits": {
+    "sources": 32,
+    "controlKeys": 64,
+    "ports": [
+      5900,
+      5901,
+      5902
+    ],
+    "feedbackMaximum": 2147483647,
+    "packetWindow": 64
+  },
+  "candidateBindings": [
+    {
+      "audio": 5900,
+      "video": 5901,
+      "accept": true
+    },
+    {
+      "audio": 5902,
+      "video": 5900,
+      "accept": true
+    },
+    {
+      "audio": 5901,
+      "video": 5901,
+      "accept": false
+    },
+    {
+      "audio": 5900,
+      "video": 5903,
+      "accept": false
+    },
+    {
+      "audio": 5899,
+      "video": 5900,
+      "accept": false
+    },
+    {
+      "audio": 0,
+      "video": 5901,
+      "accept": false
+    }
+  ],
+  "offlineRestrictions": [
+    "pointer",
+    "key",
+    "batch",
+    "clipboardWrite",
+    "clipboardRead",
+    "sharedClipboard",
+    "fileTransfer",
+    "curtain",
+    "secondConnect"
+  ],
+  "sessionBinding": {
+    "current": "media",
+    "secondPortBusy": "stop",
+    "cancelAdoption": "stop",
+    "wrongSession": "stop",
+    "changedRecord": "stop",
+    "noEnvelope": "stop",
+    "wrongPeer": "stop",
+    "noPeer": "stop",
+    "wrongPublicKey": "stop",
+    "sessionChoice": "stop",
+    "protectedPicture": "media",
+    "protectedRegions": "media"
+  },
+  "videoDelivery": {
+    "sources": [
+      91
+    ],
+    "timestamp": 305441741,
+    "cases": {
+      "audio": "audioOnly",
+      "audioKeyForVideo": "drop",
+      "videoKeyForAudio": "drop",
+      "videoOnAudioPort": "drop",
+      "wrongPayload": "drop",
+      "unassignedSource": "drop",
+      "otherSession": "drop",
+      "replay": "drop",
+      "current": "decode",
+      "afterRetirement": "drop"
+    },
+    "compoundSources": [
+      1,
+      2,
+      3,
+      4
+    ],
+    "arrival": [
+      4,
+      1,
+      3,
+      2
+    ],
+    "regionLight": [
+      {
+        "top": true,
+        "bottom": false
+      },
+      {
+        "top": false,
+        "bottom": true
+      },
+      {
+        "top": true,
+        "bottom": true
+      },
+      {
+        "top": false,
+        "bottom": false
+      }
+    ]
+  },
+  "disabledDiagnostics": [
+    "ROOTSHELL_VNC_DUMP_CLIENT_RECORDS",
+    "ROOTSHELL_VNC_DUMP_DECODED_RTP",
+    "ROOTSHELL_VNC_DUMP_MEDIA_PLAINTEXT",
+    "ROOTSHELL_VNC_DUMP_MEDIA_TCP",
+    "ROOTSHELL_VNC_DUMP_MEDIA_UDP",
+    "ROOTSHELL_VNC_DUMP_OUTGOING_RTCP",
+    "ROOTSHELL_VNC_DUMP_RTP_TIMED",
+    "ROOTSHELL_VNC_DUMP_SERVER_RECORDS",
+    "ROOTSHELL_VNC_DUMP_SRTP_KEYS",
+    "ROOTSHELL_VNC_TRACE_APPLE_MEDIA_SEND",
+    "ROOTSHELL_VNC_TRACE_DECODE",
+    "ROOTSHELL_VNC_TRACE_PROTOCOL_BYTES"
+  ],
+  "controlSocket": {
+    "changedKey": {
+      "query": 27,
+      "login": 0
+    },
+    "ownerLostAtComparison": {
+      "query": 27,
+      "login": 0
+    },
+    "malformedKey": {
+      "query": 27,
+      "login": 0
+    },
+    "differentPort": {
+      "query": 0,
+      "login": 0
+    },
+    "rejectedLoginIPv4": {
+      "query": 27,
+      "login": 398
+    },
+    "rejectedLoginIPv6": {
+      "query": 27,
+      "login": 398
+    }
+  },
+  "iosTransportQA": {
+    "packages": [
+      "bigint"
+    ],
+    "displayCount": 1,
+    "targetFrameRate": 60,
+    "sessions": {
+      "sameKeyRejected": {
+        "query": 27,
+        "login": 398,
+        "outcome": "denied"
+      },
+      "changedKey": {
+        "query": 27,
+        "login": 0,
+        "outcome": "key"
+      },
+      "invalidLength": {
+        "query": 27,
+        "login": 0,
+        "outcome": "protocol"
+      },
+      "ownerRevoked": {
+        "query": 27,
+        "login": 0,
+        "outcome": "retired"
+      },
+      "differentPort": {
+        "query": 0,
+        "login": 0,
+        "outcome": "peer"
+      }
+    },
+    "packageSHA256": "7fdc7dfe04a949937c09ad15a33eeb3d760f6acb5b040544558a5c71b61b064b",
+    "initialProtection": "120000010001000100000001",
+    "initialViewer": "2100003e0001000000020000000600000002000000000000001a0000000300000001b0000c03b0000000004000000000000000000000000000000000000000000000",
+    "initialUpdate": "0a000001",
+    "afterLogin": {
+      "sessionSelection": {
+        "reply": "00000000000000000a0006402018000100ff00ff00ff10080000000000000018000000000054000000040000000000000000000000005141",
+        "events": [
+          "key"
+        ]
+      },
+      "observeOnly": {
+        "reply": "00000000000000000a0006402018000100ff00ff00ff10080000000000000018000000000051000000040000000000000000000000005141",
+        "events": [
+          "key"
+        ]
+      },
+      "noDisplayCommand": {
+        "reply": "00000000000000000a0006402018000100ff00ff00ff10080000000000000018000000000050000000000000000000000000000000005141",
+        "events": [
+          "key"
+        ]
+      },
+      "noCapabilities": {
+        "reply": "00000000000000000a0006402018000100ff00ff00ff100800000000000000025141",
+        "events": [
+          "key"
+        ]
+      },
+      "noProtectedOffer": {
+        "reply": "00000000000000000a0006402018000100ff00ff00ff10080000000000000018000000000050000000040000000000000000000000005141",
+        "events": [
+          "key",
+          "desktop"
+        ]
+      },
+      "mediaBeforeProtection": {
+        "reply": "00000000000000000a0006402018000100ff00ff00ff10080000000000000018000000000050000000040000000000000000000000005141000000010000000000000000000003f200240001000100000000170c00000001170d0000000100000000000000000000000000000000",
+        "events": [
+          "key",
+          "desktop"
+        ]
+      },
+      "cancelAfterLogin": {
+        "reply": "00000000000000000a0006402018000100ff00ff00ff10080000000000000018000000000050000000040000000000000000000000005141",
+        "events": [
+          "key",
+          "desktop"
+        ]
+      },
+      "sshLostAfterLogin": {
+        "reply": "00000000000000000a0006402018000100ff00ff00ff10080000000000000018000000000050000000040000000000000000000000005141",
+        "events": [
+          "key",
+          "desktop"
+        ]
+      }
+    },
+    "patchSHA256": "df99cc5ef86ecc5ac0fc00129b3927148e720585f27ff0f11eed6415dde8c6af",
+    "picture": {
+      "width": 2560,
+      "height": 1600,
+      "stream": 4,
+      "ports": [
+        5900,
+        5901
+      ],
+      "cases": {
+        "changedRecord": [
+          "key",
+          "desktop"
+        ],
+        "single": [
+          "key",
+          "desktop",
+          "protected",
+          "media"
+        ],
+        "regions": [
+          "key",
+          "desktop",
+          "protected",
+          "media"
+        ]
+      },
+      "drops": [
+        "badTag",
+        "wrongPort",
+        "replay"
+      ],
+      "updates": 1,
+      "allowsInput": false,
+      "testSupportSHA256": "1a8263f538ba1bac0c6e1e7d4f58f6c345a15153133f10f1bfad59fa9b37e92b",
+      "requireDisplayRelease": [
+        "regions"
+      ]
+    },
+    "silentHandoff": {
+      "mediaBudgetMS": 750,
+      "sftpBytes": 4096,
+      "connections": 1,
+      "keyQueries": 1,
+      "cases": {
+        "silent": "standard",
+        "badTag": "stop",
+        "cleanupFailed": "stop",
+        "revoked": "stop",
+        "cancelled": "stop",
+        "lateIntegrity": "stop",
+        "noAnswer": "stop",
+        "partialAnswer": "stop",
+        "partialNext": "stop",
+        "corruptAnswer": "stop",
+        "otherSocket": "stop",
+        "viewerChanged": "stop",
+        "viewerDuringCleanup": "stop",
+        "stopDuringWait": "stop",
+        "revokeDuringWait": "stop",
+        "viewerDuringOpen": "stop",
+        "integrityDuringOpen": "stop",
+        "emptyDatagram": "stop"
+      },
+      "displayRequested": false,
+      "cleanupChecks": {
+        "silent": 1,
+        "badTag": 0,
+        "cleanupFailed": 1,
+        "revoked": 1,
+        "cancelled": 1,
+        "lateIntegrity": 1,
+        "noAnswer": 0,
+        "partialAnswer": 0,
+        "partialNext": 0,
+        "corruptAnswer": 0,
+        "otherSocket": 0,
+        "viewerChanged": 0,
+        "viewerDuringCleanup": 1,
+        "stopDuringWait": 0,
+        "revokeDuringWait": 0,
+        "viewerDuringOpen": 1,
+        "integrityDuringOpen": 1,
+        "emptyDatagram": 0
+      },
+      "bindBeforeMedia": false,
+      "requiresPhysicalLayout": true,
+      "requiredMediaAnswer": 1,
+      "delayedChild": [
+        "viewerDuringOpen",
+        "integrityDuringOpen"
+      ]
+    },
+    "earlyHandoff": {
+      "standardOnly": {
+        "keyQueries": 0,
+        "handshakes": 1
+      },
+      "refused": {
+        "keyQueries": 1,
+        "handshakes": 1
+      },
+      "refusedThenIntegrity": {
+        "keyQueries": 1,
+        "handshakes": 0
+      }
+    },
+    "initialCapture": {
+      "sources": 4,
+      "beforeLast": 3,
+      "settleMS": 500,
+      "requests": {
+        "complete": 1,
+        "retired": 0,
+        "single": 1,
+        "lostAccess": 0,
+        "expired": 1
+      },
+      "allowsInput": false,
+      "allowsPresentation": false,
+      "standard": false,
+      "largeDesktopReply": "000000000000000014000b402018000100ff00ff00ff10080000000000000018000000000050000000040000000000000000000000005141",
+      "presentationMS": 1800
+    },
+    "displayTransition": {
+      "wakeReplies": {
+        "layout": [
+          "00802462f8054b477abcdefcb640acf3df4a67d5b997576716d0232b05acac9f57b9213eb4c3191f71cf1cce0bf7e0f4932b22867f8f157c8e96f7c0c37e453fc1615c52b96c9c41483a221b68868abf64a228544a3b3dd70dbf5b1471ee1f1304abd7c4f0405c341f1b9f1431ed59a601cb1e8170121ff0bb8228ba4390f9e8ae1a"
+        ],
+        "ports": [
+          "005069f7bb43a43e3c77f47096950a0b9390b50c840adfcfa2b2a37de7e76b2af6407e0fe25a10d9637da8f6ba9540bb1671423ba407bd08a5e34f0ff9bca4ab470fe130bd9ff210350442e7770cf437c35e"
+        ],
+        "both": [
+          "00802462f8054b477abcdefcb640acf3df4a67d5b997576716d0232b05acac9f57b9213eb4c3191f71cf1cce0bf7e0f4932b22867f8f157c8e96f7c0c37e453fc1615c52b96c9c41483a221b68868abf64a228544a3b3dd70dbf5b1471ee1f1304abd7c4f0405c341f1b9f1431ed59a601cb1e8170121ff0bb8228ba4390f9e8ae1a",
+          "005085b78eea58acf149e5756067586c343baebe721b9a7e92c9f7b7cb7fce474f9f73dff7c01f594e94bfb3721b800627a12eed3fb60beaa3f039062f54e750ac382845a36285f89db5c4e56c83f2f5fd5c"
+        ],
+        "differentLayout": [
+          "00802462f8054b477abcdefcb640acf3df4ac5fd0797d1ef602175f0d1e4936d5e5f2b6a7b5d3d244af343e4939afae4e3d7cd4d3ed7faec3b55dd5dbf4734801feab7edafea4ccc847ff34ed0de62f511b76018668746e446a1602b2479414b54bc1dbdb571a5e890fe984f660edd0692652611c7e533e28c94cb361ae3a9b175b3"
+        ],
+        "differentPort": [
+          "005069f7bb43a43e3c77f47096950a0b9390b50c840adfcfa2b2a37de7e76b2af6402ac6a40362833b85fa5ce07bff558ed9edbff421fdc79912f1f57a4cad21ae88269de3949ed96f7e95243e8ad6f19b2d"
+        ],
+        "answer": [
+          "00c037386071b9a15da4b0956a725e7e0af1a5702945d9f916ca35f20b5d459b5aa7a13a7990e5c6beb0cfca032ec5769747559097dcdb0fdf2a0be5846eb878179ef16559ab3c4536afd6f798229863ba0d1318bfb1ba38f8e6a7b57b9bf9f981f57be3af4215619b0b62ffa91fd58db5e28d55c29326316988d71170cdb7121b576d97b2fc70abc180300f13f2b467cac4d33c5102d56c45b631caba27cc2532546c48d2a0e36ac8e2c4928cc038dc555745e3bd2723ad72a31c5473fe81ec41af"
+        ]
+      },
+      "before": [
+        {
+          "plain": "00000001000000000000000000000451004c0005050003200a00064000000029000000000001000000000000000000000000000000000000002900000000032005000000000006400a000000000000000000000000000000000000000000",
+          "frame": "008000a82e8796c42a1fa3931aea3c2bc0e428e7900d74db2008ed12bcd9e3d5128378a2eaffaa409fbd56c3aa6ea603fcaaa76e2f0047bb70c229bf4c9afa53ea6b833cff73b5e65677fe3a1265d53f6664f214efbff5be4e13e23ffe7f69eed614ce8741f29fa4a3af374b52674920176b9e879222b8c51a57477650ead26c9ba3"
+        },
+        {
+          "plain": "000000010000000000000000000003f200900001000200000000003e003e000000000000000062706c6973743030d101025973796e74686574696355617564696f080b15000000000000010100000000000000030000000000000000000000000000001b62706c6973743030d101025973796e74686574696355766964656f080b15000000000000010100000000000000030000000000000000000000000000001b",
+          "frame": "00c0be5bcf71b4364ba5950343896b11c78eb3085fb96d3164b6d2ba0d272693821d6c7938d15464ef7cc7eac024f0d03396a67e24149778f362d5b5f6725bc75d5fe55254dd40ea9332837c0b73bf4ad8f8a5c8e8e6ad37e2a324820a5b67583d0a1a1dd3da4455901d0aac6fd912aaff1bc8b88305b27bdaa2bcad74b90c9b0b47dc8ebeea6b6057c3ad7ed2ba1da9d57567e5666693993f20449e3f421d9d854b395e0d96fbce3041758068b2d1bfbf40bad8cfb4e5c9cf8d35f6477a5bf9e05a"
+        }
+      ],
+      "after": [
+        {
+          "plain": "00000001000000000000000000000451004c0005050003200a0006400000002c000000010001000000000000000000000000000000000000002c00000000032005000000000006400a000000000000000000000000000000000000000000",
+          "frame": "008025e328fb51d1cd662de3109805a2859464fa8378f38c60b5776f6e8e612ed7c2390656ab7cdf700fc68dc7724b0b60ca8d8053c703f71752cf524cf097259220ad618e32f272084fda13978fcd907f54f1e4ff5dd195bccabfadfa365eeea6f9bb90c91ea48d17baf5f0e638d56b45fb989c0742a419d9577a06f20162a92e16"
+        },
+        {
+          "plain": "000000010000000000000000000003f200240001000100000000170c00000001170d0000000100000000000000000000000000000000",
+          "frame": "0050cc0508cbd14509a833cd7b7cccf1a90eea3293cdb0806ff6fc56450f77183cfef69b8af27963770d5800b8a155d27a4a2bfc62b12b158339ee6a13e8b219519ac0c54a699abef8133ce44ead8296791a"
+        },
+        {
+          "plain": "000000010000000000000000000003f200900001000200000000003e003e000000000000000062706c6973743030d101025973796e74686574696355617564696f080b15000000000000010100000000000000030000000000000000000000000000001b62706c6973743030d101025973796e74686574696355766964656f080b15000000000000010100000000000000030000000000000000000000000000001b",
+          "frame": "00c0e54b7e45bd4dd483facffd04f5e9144f60ffdcea2cfe6d43785661ed7cfef9d57e3a3f5b0154ced33ff64fd7a5237992cf37957f8e71aa1df4b39b1ae58bb08951af53194d1d1a5867f1702e93e12abeb1d4195e2c8905d02780950c45efcc586e2288a55ae6ae86fdae6a66785b00cfcb6c42edf9c491c3aa1087a41bccda1fd1a72442414098829d0358e447132f2a51da8b1c55b0d23cf8f9775268bab92f9a8e5b5edf0ec53e9237f68e67f3c0a554bddd8137243020ae2049a14e2d4313"
+        }
+      ],
+      "rejected": {
+        "staleID": {
+          "plain": "00000001000000000000000000000451004c0005050003200a00064000000029000000010001000000000000000000000000000000000000002900000000032005000000000006400a000000000000000000000000000000000000000000",
+          "frame": "008025e328fb51d1cd662de3109805a2859464fa8378f38c60b5776f6e8e612ed7c2695dd948d8673a72416837ed1f2452fbd0844b77a641c62b102357430638e60364078128b5f1acf4ff53c652a441354b92715a05bac2a276d89c1815fe70eeae4bebbcdfd0acfdeac0f6c2f1701280b1762aff0d448373cb1306e3f4d7c85a26"
+        },
+        "physical": {
+          "plain": "00000001000000000000000000000451004c0005050003200a0006400000002c000000000001000000000000000000000000000000000000002c00000000032005000000000006400a000000000000000000000000000000000000000000",
+          "frame": "008025e328fb51d1cd662de3109805a2859464fa8378f38c60b5776f6e8e612ed7c2f1fac2c081ea0869e3ac2221034bbaff5c0c89214929f3a801c0cbd0a70fa05fff0a28d5b9b6c5c4cd5484f533a79f1118078b6d1c3e69d9b35b1576484544f777bc546aa89e317f7a84b613ae534adafb328bd4430bd009f2b7162e3ec2f930"
+        },
+        "locked": {
+          "plain": "00000001000000000000000000000451004c0005050003200a0006400000002c000000090001000000000000000000000000000000000000002c00000000032005000000000006400a000000000000000000000000000000000000000000",
+          "frame": "008025e328fb51d1cd662de3109805a2859464fa8378f38c60b5776f6e8e612ed7c2c78f57d6543a1e6809655c79e946f8569dc8a7fa5ff3899034ff03b4057ba03a09394321644f0357271bb3d79a7d372ea7a26534e32aa6de3a6d9404aa09e1cd7b3f27b102d4d8100ed66b91799f4f32d96053b70d5b5f5e4a84145623279676"
+        },
+        "wrongPoints": {
+          "plain": "00000001000000000000000000000451004c000504b003200a0006400000002c000000010001000000000000000000000000000000000000002c00000000032004b00000000006400a000000000000000000000000000000000000000000",
+          "frame": "008025e328fb51d1cd662de3109805a2859450d1f93ac6121ecd68b7dc9ef9265cdc77b031e07297106b3aabefe95ae711b4bc78897162923a011f42335476cc6b7b57a210a8c43470097be694a8936270d9b8cd0cbb0da451f02f22fd9cce241f83d7ed4cf61385aefb56c9ab8ef0f2d448b2ac13632c4b07e7584c326ff97d2fd8"
+        },
+        "wrongBacking": {
+          "plain": "00000001000000000000000000000451004c000505000320096006400000002c000000010001000000000000000000000000000000000000002c000000000320050000000000064009600000000000000000000000000000000000000000",
+          "frame": "008025e328fb51d1cd662de3109805a285942131c0f2570c1f6cb778e512d8d6242a46aa8fcffbd1084821841c1ed10020b132d1225a7c689e704cd6ea35b4942c8916afaf8177e9c14d0c1bab547c9e0c05c09e12254ca1364eaa8fa505efc33d77e64d6a06ed4938533054e013247155de95262aeb63948e4b131a5e0ce5420a9f"
+        },
+        "cropped": {
+          "plain": "00000001000000000000000000000451004c0005050003200a0006400000002c000000010001000000000000000000000000000000000000002c00000000032005000000001406400a000000000000000000000000000000000000000000",
+          "frame": "008025e328fb51d1cd662de3109805a2859464fa8378f38c60b5776f6e8e612ed7c2390656ab7cdf700fc68dc7724b0b60ca8d8053c703f71752cf524cf0972592204de1cf0006b7e88a4495b43eb666e838085c36f555529ac305c3509dde44879181d0db3449e5bef7d05a9afd281c6de53edb318c1a3ac4f85a266d1536578186"
+        },
+        "incomplete": {
+          "plain": "00000001000000000000000000000451004c0005050003200a0006400000002c000000010002000000000000000000000000000000000000002c00000000032005000000000006400a000000000000000000000000000000000000000000",
+          "frame": "008025e328fb51d1cd662de3109805a2859464fa8378f38c60b5776f6e8e612ed7c2cc9befdba48508176902b51cd4099509c658cb13d6388d5563c8d2d4bc6c00e7a3132a0dc0434f3f927014aa953917001a1aa06dabf19d62e00637a0471d2b55cdf2b919113eb6a8c69e5115e2c06a6eec7cb5bae7f9b2fe0fadac057f8041bf"
+        },
+        "revision": {
+          "plain": "00000001000000000000000000000451004c0006050003200a0006400000002c000000010001000000000000000000000000000000000000002c00000000032005000000000006400a000000000000000000000000000000000000000000",
+          "frame": "008025e328fb51d1cd662de3109805a285947df22610ca367ce4689312ef2bd9aa29644157a8ef3d4db80585564f62789f275349be88f20d92c09608a1442e2e4b082dc56f449922209a19c9970bf6f0d5cf083f5ef87c0eed16804f943c865468e3aaa3bb252f1af4765c2a7a7618d50033de32197734ea1029b08836a2b7d19d63"
+        },
+        "earlyOffer": {
+          "plain": "000000010000000000000000000003f200240001000100000000170c00000001170d0000000100000000000000000000000000000000",
+          "frame": "0050237c966f0d840a44a6938e46c967e00467e1dacf59773759091ffb1d82eaf172d8890454abfb69881aedba933c52345c812b9e2d0fb5900b24656cd9fbeb051a031a14a27433ecc75a13b07c8de16895"
+        },
+        "earlyAnswer": {
+          "plain": "000000010000000000000000000003f200900001000200000000003e003e000000000000000062706c6973743030d101025973796e74686574696355617564696f080b15000000000000010100000000000000030000000000000000000000000000001b62706c6973743030d101025973796e74686574696355766964656f080b15000000000000010100000000000000030000000000000000000000000000001b",
+          "frame": "00c081162d559fe94f98e570b7b3f29c657dc7eae75f86b32be37a9c87cd13e50a0782af9e9a387ddb2daba1fba9cab53c89083fb91b08671739557a034aa93cbe70a9d0d54d3452062d0b71b7c364e8fbdc8d9a131d4cf6f0aa17f4c55e9ab5e08158e5411017e2cb13c3b7e38892b36171bb9a955a601fc388b4be816f4bfc3a856601ad73ba24cb24a49d5c66b12f5f6c429779416af2422a5b28704542f68f76064045f0e9261d0fdc7325e227086c5e705ed479ab272ee179e56285f1d6eba4"
+        },
+        "extraRectangle": {
+          "plain": "00000001000000000000000000000451004c0005050003200a0006400000002c000000010001000000000000000000000000000000000000002c00000000032005000000000006400a00000000000000000000000000000000000000000000000001000000000000000000000451004c0005050003200a0006400000002c000000010001000000000000000000000000000000000000002c00000000032005000000000006400a000000000000000000000000000000000000000000",
+          "frame": "00e0b74c473996d629c972c1f34d325a6c058a7a50818191ee935e4329a76790178278455a719bae6ab54fcbe8601a7b12cbd2b823cc3eebd2e14192c90e2695f3f1f036eaf8a33c09b64267aabcfdb973882828b38fb2c205ac10a7eaeed7de3cb6d34146340178533a3e8396400820e0a02a74e1c03a2c1a1088296ae05d09527b534aa76bdb7ab7bea61a5bdb4baf86d22ad315ccfac038a138b1fb842094a3266dd6169f6dd2adb5b47328fd22f82f393fc6407c5c1dafdf63cf139b6fb958917a8021a1791760aeeea454e14654b9d75416d0eca4bc7d8353597b95815e5309"
+        }
+      },
+      "mediaGeneration": 2,
+      "displayID": 44,
+      "source": 91,
+      "initialSource": 32,
+      "presentation": false,
+      "input": false,
+      "updates": 1,
+      "configurations": 2,
+      "sessions": {
+        "confirmed": "wake",
+        "firstPicture": "wake",
+        "firstPictureReplaced": "wake",
+        "conflict": "stop",
+        "viewerReplaced": "wake",
+        "noPresentation": "wake"
+      },
+      "initialVideo": {
+        "maxPackets": 2048,
+        "maxBytes": 2097152,
+        "startupTypes": [16, 17, 18, 19, 20, 21, 22, 23, 32, 33, 34, 48, 49]
+      },
+      "deadlineMS": 3000
+    },
+    "portHandoff": {
+      "mediaBudgetMS": 30000,
+      "configurations": 0,
+      "displayRequests": 0,
+      "cases": {
+        "firstBusy": {
+          "attempted": [
+            5900
+          ],
+          "adopted": [],
+          "checks": 1,
+          "standard": true
+        },
+        "secondBusy": {
+          "attempted": [
+            5900,
+            5901
+          ],
+          "adopted": [
+            5900
+          ],
+          "checks": 1,
+          "standard": true
+        },
+        "unclassified": {
+          "attempted": [
+            5900,
+            5901
+          ],
+          "adopted": [
+            5900
+          ],
+          "checks": 0,
+          "standard": false
+        },
+        "changedOffer": {
+          "attempted": [],
+          "adopted": [],
+          "checks": 0,
+          "standard": false
+        },
+        "revokedAtBind": {
+          "attempted": [
+            5900,
+            5901
+          ],
+          "adopted": [
+            5900
+          ],
+          "checks": 0,
+          "standard": false
+        },
+        "cleanupRefused": {
+          "attempted": [
+            5900,
+            5901
+          ],
+          "adopted": [
+            5900
+          ],
+          "checks": 1,
+          "standard": false
+        },
+        "changedViewer": {
+          "attempted": [
+            5900
+          ],
+          "adopted": [],
+          "checks": 1,
+          "standard": false
+        },
+        "lateFailure": {
+          "attempted": [
+            5900
+          ],
+          "adopted": [],
+          "checks": 1,
+          "standard": false
+        },
+        "noHandoff": {
+          "attempted": [
+            5900,
+            5901
+          ],
+          "adopted": [
+            5900
+          ],
+          "checks": 0,
+          "standard": false
+        },
+        "cancelledProvider": {
+          "attempted": [
+            5900,
+            5901
+          ],
+          "adopted": [
+            5900
+          ],
+          "checks": 0,
+          "standard": false
+        },
+        "queuedPacket": {
+          "attempted": [
+            5900,
+            5901
+          ],
+          "adopted": [
+            5900
+          ],
+          "checks": 0,
+          "standard": false
+        },
+        "partialControl": {
+          "attempted": [
+            5900,
+            5901
+          ],
+          "adopted": [
+            5900
+          ],
+          "checks": 0,
+          "standard": false
+        }
+      }
+    },
+    "adaptiveFeedback": {
+      "receiverFlags": 1,
+      "maximumKbps": 60001,
+      "firstEcho": 13483,
+      "secondEcho": 13495,
+      "cases": {
+        "adaptiveClean": { "missing": 0, "swapFirstTwo": false },
+        "adaptiveLoss": { "missing": 3, "swapFirstTwo": false },
+        "adaptiveReorder": { "missing": 0, "swapFirstTwo": true }
+      }
+    },
+    "decoderRuntime": {
+      "decoderCovered": [-12913],
+      "decoderPresented": [-12903, -12903],
+      "decoderRecoverable": [-12909, -17694],
+      "decoderRetired": [-12903]
+    },
+    "decoderHandoff": {
+      "configurations": 2,
+      "displayRequests": 1,
+      "updates": 0,
+      "presentation": false,
+      "input": false,
+      "cases": {
+        "temporarilyUnavailable": {
+          "status": -12913,
+          "checks": 1,
+          "standard": true
+        },
+        "decoderMissing": {
+          "status": -12906,
+          "checks": 1,
+          "standard": true
+        },
+        "unknownStatus": {
+          "status": -12911,
+          "checks": 0,
+          "standard": false
+        },
+        "wrongDimensions": {
+          "status": -12913,
+          "checks": 0,
+          "standard": false
+        },
+        "partialRecord": {
+          "status": -12913,
+          "checks": 0,
+          "standard": false
+        },
+        "noHandoff": {
+          "status": -12913,
+          "checks": 0,
+          "standard": false
+        },
+        "cleanupRefused": {
+          "status": -12913,
+          "checks": 1,
+          "standard": false
+        },
+        "lateIntegrity": {
+          "status": -12913,
+          "checks": 1,
+          "standard": false
+        },
+        "viewerDuringCleanup": {
+          "status": -12913,
+          "checks": 1,
+          "standard": false
+        },
+        "stalePackets": {
+          "status": -12913,
+          "checks": 0,
+          "standard": false
+        },
+        "partialDuringWake": {
+          "status": -12913,
+          "checks": 0,
+          "standard": false
+        }
+      }
+    },
+    "geometryHandoff": {
+      "width": 2560,
+      "height": 1600,
+      "displayRequests": 1,
+      "deadlineMS": 1800,
+      "records": {
+        "smaller": [
+          {
+            "plain": "00000001000000000000000000000451004c000504000280080005000000002c000000010001000000000000000000000000000000000000002c000000000280040000000000050008000000000000000000000000000000000000000000",
+            "frame": "008025e328fb51d1cd662de3109805a28594e83d3c6fb37b5633573d6b7ebec8e0b8a4fc4efd337e6bcd8078e9e79bccfce855c8d105b110ac0d2a670f2c7e045c1a92c8c88315aa8f801fba4985622d84db9a05caa4ea522177e1d0832824d56a51275540ebe1505973712e31662c280eb2b64a4fd9ed458db2f7858d44ff632fca"
+          },
+          {
+            "plain": "000000010000000000000000000003f200240001000100000000170c00000001170d0000000100000000000000000000000000000000",
+            "frame": "0050763678c800cecd9475a4b80cda1939552861a24e31fcf4a64caf2db434fdeff8f7ccae117d499a6d390df315b3a0a67be0729b85606945262f7f95a4d6ee0adcbf23b666cd0fc2b0643fa14c25fe9fbb"
+          },
+          {
+            "plain": "000000010000000000000000000003f200900001000200000000003e003e000000000000000062706c6973743030d101025973796e74686574696355617564696f080b15000000000000010100000000000000030000000000000000000000000000001b62706c6973743030d101025973796e74686574696355766964656f080b15000000000000010100000000000000030000000000000000000000000000001b",
+            "frame": "00c0db31c86bde5115f28ab10232e830394403b6983d9734e133df9743ac140f5c9b0866316c84fb10ca8aff068a59f40c7451691f22ad6fe225d748c6600c2252eb9e20042033d55bae1fe724129e91c158d85d48bc1408365a2aa92b91ca66e83ebdabb807ff51eadf7c7daf426f0bf63454fa4aa976d9226c9dc0a589436d3fb3be1741d7fec13a5b44411cc057eae372090d67faff07dbf2293f9d1a77eb9fe3b41db9b8da72817f8df0b2b04ae71081939ae69945a45ce0dadd7baedc1582ec"
+          }
+        ],
+        "larger": [
+          {
+            "plain": "00000001000000000000000000000451004c000505a003840b4007080000002c000000010001000000000000000000000000000000000000002c00000000038405a00000000007080b400000000000000000000000000000000000000000",
+            "frame": "008025e328fb51d1cd662de3109805a28594074e88aa3d79614a987588b77321dae5789a61b3ea44a6ca1719c88c4f53de4467e144db70726075af88d94fb7175f9cc28a83d51d72db22dccb4f52f68588640bdf080bf6334829b386857efa373554d99c2da8c74aa844c5bb8374752c3a3db66380202fb7d9b63a378e998d66ce2c"
+          },
+          {
+            "plain": "000000010000000000000000000003f200240001000100000000170c00000001170d0000000100000000000000000000000000000000",
+            "frame": "0050c72a4d00a3b29f9c1865c6b5f433c8acc5c9e8288c6b556a7d406c0c19d1822956566a4d43a5d9496f61de7bfc32053c2552542b48d4feedbe465a2c03ef3cefd65a6386a01e6ad8736e37726a4197c3"
+          },
+          {
+            "plain": "000000010000000000000000000003f200900001000200000000003e003e000000000000000062706c6973743030d101025973796e74686574696355617564696f080b15000000000000010100000000000000030000000000000000000000000000001b62706c6973743030d101025973796e74686574696355766964656f080b15000000000000010100000000000000030000000000000000000000000000001b",
+            "frame": "00c0ae85393690cea6924f8d42a66adae5dc08d7ae200e96f9086529b682dff4a503052eb091f4529731e2c294a744de4609df7dacbeaac802a29de6b575f82c73ee7e8d135f52c8f06aea17380c4d5ddbd7ab33ac39a0ca0ebce18156f46961b277c44ebffb69487c86a7c97120eac485b9e95f8eccaf433a27de3db87a6634980f541c4988818fc74caebcf94584dc300899ff76e5832a840050815f37fad32bb61c089e7e6f0c3d3c15205dcbdac1ed928be55a032eb791367b2d99e51264639f"
+          }
+        ],
+        "repeated": [
+          {
+            "plain": "00000001000000000000000000000451004c000504000280080005000000002c000000010001000000000000000000000000000000000000002c000000000280040000000000050008000000000000000000000000000000000000000000",
+            "frame": "008025e328fb51d1cd662de3109805a28594e83d3c6fb37b5633573d6b7ebec8e0b8a4fc4efd337e6bcd8078e9e79bccfce855c8d105b110ac0d2a670f2c7e045c1a92c8c88315aa8f801fba4985622d84db9a05caa4ea522177e1d0832824d56a51275540ebe1505973712e31662c280eb2b64a4fd9ed458db2f7858d44ff632fca"
+          },
+          {
+            "plain": "00000001000000000000000000000451004c000504000280080005000000002c000000010001000000000000000000000000000000000000002c000000000280040000000000050008000000000000000000000000000000000000000000",
+            "frame": "0080854e11383670a3b3b016234457280c5d0e8335164e0a03f3320dfd4b4c6b82080cbb2e9595da61145128e43998b223e2cbf62554fc4390d1b9284b2900b0f5c6815f1a85299effdf36bf612ebcc47dbd28b251650776b53ac87f39d077c0e20c6026906610ccb07168c50228f8702d218dce8af89cc2a302ac27d5cf66364786"
+          },
+          {
+            "plain": "000000010000000000000000000003f200240001000100000000170c00000001170d0000000100000000000000000000000000000000",
+            "frame": "0050f843ec93f6c85d272a19b0deb2132d6fbd1433332aa800fe90ed0ffd199263313f32290ad14cdb336ec661ef336f2cd2ccd1f540d13b09cf86a9a0fcee1a387909842b2c6463ba18a22c7cb8707247dd"
+          },
+          {
+            "plain": "000000010000000000000000000003f200900001000200000000003e003e000000000000000062706c6973743030d101025973796e74686574696355617564696f080b15000000000000010100000000000000030000000000000000000000000000001b62706c6973743030d101025973796e74686574696355766964656f080b15000000000000010100000000000000030000000000000000000000000000001b",
+            "frame": "00c08891e35b1027a74e847b67905bf2e477ed9d225f7e8539862004a05365d3238e15ba5e8cd7cc6de2ab9e2dc3cf571083f86b67c980eab8bfb51d99d9bdf8f38c14fc4c29b023da37fa93a7901a679447ef13618ba8fcd0ef1ad1cd10e766230af3335c224d8517fa5f53e726283f8b94861d1124f083a2dcf12e0dcfdc0919443e3d6a19731f97bf8ab5426ba3d2292b18d7dab2e8d1cda024c5b5a61bdc262c7253a4433e07a8167347364fb35d03f1f8113b092a951cd41649dba9fb6af5d8"
+          }
+        ],
+        "conflicting": [
+          {
+            "plain": "00000001000000000000000000000451004c000504000280080005000000002c000000010001000000000000000000000000000000000000002c000000000280040000000000050008000000000000000000000000000000000000000000",
+            "frame": "008025e328fb51d1cd662de3109805a28594e83d3c6fb37b5633573d6b7ebec8e0b8a4fc4efd337e6bcd8078e9e79bccfce855c8d105b110ac0d2a670f2c7e045c1a92c8c88315aa8f801fba4985622d84db9a05caa4ea522177e1d0832824d56a51275540ebe1505973712e31662c280eb2b64a4fd9ed458db2f7858d44ff632fca"
+          },
+          {
+            "plain": "00000001000000000000000000000451004c000505a003840b4007080000002c000000010001000000000000000000000000000000000000002c00000000038405a00000000007080b400000000000000000000000000000000000000000",
+            "frame": "0080854e11383670a3b3b016234457280c5d18a5807c76463be778b1033ad37849c13760c3361c2081ae23cd838b9bac86bb3948fd15da47b186b3874f4fb5974e642222277d5cf5a813c60189d69181b302d958469cb73bcacff480310ff04e7c79e10d099e4bee325db6a0e824c4cfb7994c6e1aab91f555df7738cb0c5ad9d39d"
+          }
+        ],
+        "afterExact": [
+          {
+            "plain": "00000001000000000000000000000451004c0005050003200a0006400000002c000000010001000000000000000000000000000000000000002c00000000032005000000000006400a000000000000000000000000000000000000000000",
+            "frame": "008025e328fb51d1cd662de3109805a2859464fa8378f38c60b5776f6e8e612ed7c2390656ab7cdf700fc68dc7724b0b60ca8d8053c703f71752cf524cf097259220ad618e32f272084fda13978fcd907f54f1e4ff5dd195bccabfadfa365eeea6f9bb90c91ea48d17baf5f0e638d56b45fb989c0742a419d9577a06f20162a92e16"
+          },
+          {
+            "plain": "00000001000000000000000000000451004c000504000280080005000000002c000000010001000000000000000000000000000000000000002c000000000280040000000000050008000000000000000000000000000000000000000000",
+            "frame": "0080f557db1fdb4a84f43a52cc808339d0011743e11b947b36f4ba78494c8ed2f904e168faa219d26b928ace12d7cd272a5ae3757a0f2a655aba7a33b347f1daec25ad631b07c3b853ae7a19eb94cd6bb27261f9a70881e997fd1ae4d8097f44006d58270a8a82c50efddc8b6a21000163aba0e6278eca2aa4e5654fd50e81f45456"
+          }
+        ],
+        "reserved": [
+          {
+            "plain": "00000001000000000000000000000451004c000504000280080005000000002c000000010001000000000000000000000000000000000000002c000000000280040000000000050008000000000000000000000000000000000000000001",
+            "frame": "008025e328fb51d1cd662de3109805a28594e83d3c6fb37b5633573d6b7ebec8e0b8a4fc4efd337e6bcd8078e9e79bccfce855c8d105b110ac0d2a670f2c7e045c1a92c8c88315aa8f801fba4985622d84db59d5de8e027af9ca37feebbd71f2297814253410da56c19db3b06d47df5651c55b1896dacb10bb31cf555e49fc109556"
+          }
+        ],
+        "tooSmall": [
+          {
+            "plain": "00000001000000000000000000000451004c000500400028008000500000002c000000010001000000000000000000000000000000000000002c000000000028004000000000005000800000000000000000000000000000000000000000",
+            "frame": "008025e328fb51d1cd662de3109805a2859436f6c3c575fc0236b7d84c6546e9da72c7eb783579c1738dc41b827ca5110f2f707c26eeff4624c7fd7a161b99cf51b145668922e807bf701d4c215dda938cb237400f30f8eb6d4d9d2c84f3d571efc1725a281049b5418ef9db2c6b8bd61d92505bc4f4f27cef04de7c954de76d7dc6"
+          },
+          {
+            "plain": "000000010000000000000000000003f200240001000100000000170c00000001170d0000000100000000000000000000000000000000",
+            "frame": "00505e02d8c458caaf92e4162527247fedd8d87fb42164dc5b66bcf349b032d9ae523d5e8948a9fc90efbfbb54d96c454aa1552abfeb82070db24f010e8199b5d841692557eccbb0a25d973ffcb202d88c66"
+          },
+          {
+            "plain": "000000010000000000000000000003f200900001000200000000003e003e000000000000000062706c6973743030d101025973796e74686574696355617564696f080b15000000000000010100000000000000030000000000000000000000000000001b62706c6973743030d101025973796e74686574696355766964656f080b15000000000000010100000000000000030000000000000000000000000000001b",
+            "frame": "00c0284112257d3f2bb5afcab77ec20e5ac54028c5fea39ccaf1b7a1daa6e26a67e7731877908b9042decfddf5495e2d8f01ce0e189193aca867b5afe9f7c1d5a47a1c2fde72a609040a04289bd31be3a190988bf2e5994c7f713ac8acd76c1750d73d18f976617995cff6b9e03b627b2dc89a607f14618a559d22b806e64574c8ee2de7cc2208855c4de7603e103eab570170543035eb0de74b79c7fc3f6626456e40673bf5b9e29c3d7bb99d3acc60247dc58152dc5c3e03bb8b4741e1e50de98f"
+          }
+        ],
+        "rotated": [
+          {
+            "plain": "00000001000000000000000000000451004c00050320050006400a000000002c000000010001000000000000000000000000000000000000002c0000000005000320000000000a0006400000000000000000000000000000000000000000",
+            "frame": "008025e328fb51d1cd662de3109805a28594c2d6473234c26120367180fc547ab2b89005740753514f504737fc635a85ffad650864d8646c9928047c7da4b3a8e2199ce7ee4b8517a109140137ccd218446a00d5b991354a1a77be751064b26f62a1c9882350bff20e97613bdabf4705ad46a7cb20c7d8fefe9ad7d7015e1429e286"
+          },
+          {
+            "plain": "000000010000000000000000000003f200240001000100000000170c00000001170d0000000100000000000000000000000000000000",
+            "frame": "0050ce932afd15ae87222c7a17a02436907c358248628c625d1dd5f694133045acd62db8ddd586221ff665733351b60c1ad8422dd69d5d190e7ecd4d065ba7160e56f843c106dec119e0afc358ba404ff2fe"
+          },
+          {
+            "plain": "000000010000000000000000000003f200900001000200000000003e003e000000000000000062706c6973743030d101025973796e74686574696355617564696f080b15000000000000010100000000000000030000000000000000000000000000001b62706c6973743030d101025973796e74686574696355766964656f080b15000000000000010100000000000000030000000000000000000000000000001b",
+            "frame": "00c0b249fcfbf739305ec86e49b0f547329368393babaa015493bc21ebc2276201d7e7f8da8e6bedf5f01e9f72a4022d302cb3ef5d01ee9005997cdc5ac4a03c33fa5c595a094f609301200f276829273cfe8474a4895daa8a15880b0b6cfd5dbc1e4415d784763aff8960cbc1c84a09398cc4db7652c5d46bff0107b85307417c30290a66955b4a5ea2149451622a02882261283b49c3ab339b8615d916d77fef461a876c524beebd25e33e7f11334f9215326e802a04e853731164640214c4adc6"
+          }
+        ],
+        "misaligned": [
+          {
+            "plain": "00000001000000000000000000000451004c000504040280080805000000002c000000010001000000000000000000000000000000000000002c000000000280040400000000050008080000000000000000000000000000000000000000",
+            "frame": "008025e328fb51d1cd662de3109805a28594ed9a0e7ce9aef521703974766cd2316609aa0b8ffcca9b7c49a197c6ee6103e6513764a2b5a4d0c7150066401dcb85dfcb13154e8cf4ff65ed8fb68ec492c0ef797ceefb8715cd2098bbef8cb3f2542979c185c1e5b7f77d9122f64eb8f5c04cfc5adb997ecf1488417285a1faa24cee"
+          },
+          {
+            "plain": "000000010000000000000000000003f200240001000100000000170c00000001170d0000000100000000000000000000000000000000",
+            "frame": "0050ad2f88ba42e155ba630fb1ad0980b379c07953cf06f09d8b57611f3c93a08d631aab336a6df94c53b5866613d03055559edb53713870975b49056caaa572e0200910cb785e770e6c00646eb4b0622323"
+          },
+          {
+            "plain": "000000010000000000000000000003f200900001000200000000003e003e000000000000000062706c6973743030d101025973796e74686574696355617564696f080b15000000000000010100000000000000030000000000000000000000000000001b62706c6973743030d101025973796e74686574696355766964656f080b15000000000000010100000000000000030000000000000000000000000000001b",
+            "frame": "00c0f906715df68273baabd79265d20e0fcf5799ede96781169e460ac8ce7fba2c33299f907678671b2225af2de7f7fc73e99411eb43a29d59470cf412e31e8f217e1f6006ac4f34096ae19d5ec2b22b19efbf0366558fb7d2efe9e83b70d63323b93858831c1e94d2ca9203149a48cddd35e0f4fe552c2273dbc5b7cd8fba9525feda27d155964789b17a9acf6c9f922ce1afd7c3e75f597501fb7b511c631ba50f311b606c30577863839d2d319cc24bf388761561be2fa6427b1f60fe48bc53cd"
+          }
+        ]
+      },
+      "cases": {
+        "smaller": {
+          "records": "smaller",
+          "standard": true,
+          "configurations": 2,
+          "wake": true,
+          "checks": 1
+        },
+        "larger": {
+          "records": "larger",
+          "standard": true,
+          "configurations": 2,
+          "wake": true,
+          "checks": 1
+        },
+        "repeated": {
+          "records": "repeated",
+          "standard": true,
+          "configurations": 2,
+          "wake": true,
+          "checks": 1
+        },
+        "conflicting": {
+          "records": "conflicting",
+          "standard": false,
+          "configurations": 1,
+          "wake": false,
+          "checks": 0
+        },
+        "afterExact": {
+          "records": "afterExact",
+          "standard": false,
+          "configurations": 1,
+          "wake": false,
+          "checks": 0
+        },
+        "reserved": {
+          "records": "reserved",
+          "standard": false,
+          "configurations": 1,
+          "wake": false,
+          "checks": 0
+        },
+        "tooSmall": {
+          "records": "tooSmall",
+          "standard": false,
+          "configurations": 2,
+          "wake": true,
+          "checks": 0
+        },
+        "rotated": {
+          "records": "rotated",
+          "standard": false,
+          "configurations": 2,
+          "wake": true,
+          "checks": 0
+        },
+        "misaligned": {
+          "records": "misaligned",
+          "standard": false,
+          "configurations": 2,
+          "wake": true,
+          "checks": 0
+        },
+        "noAnswer": {
+          "records": "smaller",
+          "standard": false,
+          "configurations": 2,
+          "wake": true,
+          "checks": 0
+        },
+        "badAnswer": {
+          "records": "smaller",
+          "standard": false,
+          "configurations": 2,
+          "wake": false,
+          "checks": 0
+        },
+        "partialDuringWake": {
+          "records": "smaller",
+          "standard": false,
+          "configurations": 2,
+          "wake": true,
+          "checks": 0
+        },
+        "viewerDuringCleanup": {
+          "records": "smaller",
+          "standard": false,
+          "configurations": 2,
+          "wake": true,
+          "checks": 1
+        },
+        "lateIntegrity": {
+          "records": "smaller",
+          "standard": false,
+          "configurations": 2,
+          "wake": true,
+          "checks": 1
+        },
+        "cleanupRefused": {
+          "records": "smaller",
+          "standard": false,
+          "configurations": 2,
+          "wake": true,
+          "checks": 1
+        },
+        "noHandoff": {
+          "records": "smaller",
+          "standard": false,
+          "configurations": 2,
+          "wake": true,
+          "checks": 0
+        },
+        "lostAccess": {
+          "records": "smaller",
+          "standard": false,
+          "configurations": 2,
+          "wake": true,
+          "checks": 1
+        }
+      }
+    },
+    "audioHandoff": {
+      "source": 513,
+      "payloadType": 101,
+      "payload": "04030201",
+      "packets": 8,
+      "cases": {
+        "audioSingle": {
+          "standard": true,
+          "checks": 1
+        },
+        "audioBatch": {
+          "standard": true,
+          "checks": 1
+        },
+        "wrongContext": {
+          "standard": false,
+          "checks": 0
+        },
+        "wrongPort": {
+          "standard": false,
+          "checks": 0
+        },
+        "wrongType": {
+          "standard": false,
+          "checks": 0
+        },
+        "replayAudio": {
+          "standard": false,
+          "checks": 0
+        },
+        "damagedTag": {
+          "standard": false,
+          "checks": 0
+        },
+        "secondAudioSource": {
+          "standard": false,
+          "checks": 0
+        },
+        "audioThenEmpty": {
+          "standard": false,
+          "checks": 0
+        },
+        "audioThenVideoNoise": {
+          "standard": false,
+          "checks": 0
+        },
+        "missingAnswer": {
+          "standard": false,
+          "checks": 0
+        },
+        "cleanupRefused": {
+          "standard": false,
+          "checks": 1
+        }
+      }
+    },
+    "viewerInput": {
+      "position": [
+        2559,
+        1599
+      ],
+      "option": 65513,
+      "command": 65515,
+      "function": 65482,
+      "cases": [
+        "inputPresented",
+        "inputOldPackets",
+        "inputOwnerLost",
+        "inputIntegrity"
+      ],
+      "records": [
+        "050009ff063f",
+        "050209ff063f050009ff063f",
+        "050409ff063f050009ff063f",
+        "040100000000ffe9040100000000ffeb040100000000ffca040000000000ffca040000000000ffeb040000000000ffe9",
+        "040100000000ffca040000000000ffca",
+        "040100000000ffe9",
+        "050109ff063f",
+        "050009ff063f040000000000ffe9",
+        "040100000000ffca040000000000ffca",
+        "050809ff063f",
+        "050009ff063f",
+        "051009ff063f",
+        "050009ff063f"
+      ],
+      "capacity": 512
+    },
+    "viewerGestures": {
+      "anchor": [
+        1000,
+        600
+      ],
+      "pointer": {
+        "press": "050103e80258",
+        "release": "050003e80258",
+        "move": "050003eb025a",
+        "wheelDown": "051003e80258"
+      },
+      "cases": {
+        "gesturePointer": [
+          "press",
+          "release",
+          "move"
+        ],
+        "gestureShortcut": [
+          "functionPair",
+          "begin-precise-scroll",
+          "positive-two-axis-change",
+          "end-precise-scroll",
+          "functionPair"
+        ],
+        "gestureViewer": [
+          "begin-precise-scroll",
+          "positive-two-axis-change",
+          "negative-two-axis-change",
+          "bounded-fast-swipe",
+          "end-precise-scroll"
+        ],
+        "gestureCancellation": [
+          "begin-precise-scroll",
+          "fractional-scroll",
+          "end-precise-scroll",
+          "begin-precise-scroll",
+          "end-precise-scroll",
+          "functionPair"
+        ],
+        "gesturePressure": [
+          "begin-precise-scroll",
+          "end-precise-scroll",
+          "begin-precise-scroll",
+          "positive-two-axis-change",
+          "end-precise-scroll"
+        ],
+        "gestureInactive": [
+          "begin-precise-scroll",
+          "end-precise-scroll",
+          "functionPair"
+        ],
+        "gestureWheel": [
+          "wheelDown",
+          "release"
+        ],
+        "gestureCommand16": [
+          "encryptedMove",
+          "encryptedChord",
+          "begin-precise-scroll",
+          "positive-two-axis-change",
+          "end-precise-scroll"
+        ]
+      },
+      "scrollServer": "00000000000000000a0006402018000100ff00ff00ff10080000000000000018000000000050000001040000000000000000000000005141",
+      "encryptedServer": "00000000000000000a0006402018000100ff00ff00ff10080000000000000018000000000050000081040000000000000000000000005141",
+      "command16": {
+        "encryptedMove": "10004fe94974b6b00c00bf554a465e4e5017",
+        "encryptedChord": "10003c235b118cc458342b137dc2a0a545331000830613c945622b4a86fee1294d0eb451100041237f570ad627307bc225ec3c7a1a5c1000626536265b9004c4422c1274b1b6a9c31000885e71f4020e354647e93dd7b520dab41000445d031a0f03447f06012e52439f3c51"
+      }
+    },
+    "viewerCursor": {
+      "cases": {
+        "cursorLive": [
+          "00504d64f6cf03d39d1c3d0e659fa2dc9f77ae3a06fbc918bd699f9e2dc5472ba1169aa6171fa4524f29637fd676ba54f35182881ef33c93f3c9d0cdd8397ba0482a89279c4853020115f170bc031d8a0335",
+          "0040a38d4d9311ab7251a6d12c37edfa8113d5cf1d2a7aa511bf49389a586e58b8ed2099996553e5fac4b0bda307997665e0d193d68206d1adebd6e325e534f0f3fc",
+          "0040ffe1cdeec98a1df3a6aba39b3971d8a10d4ec6d68e7e30dd3325c9e88dba96d7e6bd0ecbc08b7f50f29cfff66810079f1d3a77641d542341472d9fe278ae5f08",
+          "0030b5bf1cc25d17c30af43b694c21f0ec988e66396f7107462f90b716f96948a953512ad1e07063d9f85d5c62e705c46e3d",
+          "0030c3131c5f512d19d7b370b914c8ca5545f047c867ad793bf9aff2d1ed90a908117d47bdf0db0f26ada16692b2cfaf9d91",
+          "003072c39d450a3a17a2cf0f8fff7388505de59c2a10aa885ba904b29668165b993f6b6a25631e2807d828653a2b1d71b150",
+          "0030d7e5e8fcf51b972a9b236e7c89bf96f34ce947e96859ceb2490da8f60f57cf87b18b2f8aae2ce0a887cb70f7133596d8",
+          "0070ca83bda03c4f28330063d367211a02d875672a709664da43ce45c281c2c45468f032b01bb77332d9e1f4ce69e2ad51af2c2cf912eecdcd582104e1042085c969d1030b7873042f0593a37efeaed3c9b13cd1dbc7fff86aa5faa13196558af9ecdf67f83178fe29b26e50e3ffb321face",
+          "0030761744ae705451f4f3bca21eb7a7ebfe199894b1b20f309cec407eab52e2586ba388d5806f3ce6e48a2701c22cd96beb",
+          "0030c122acba7ac0681961b0fb84a7ee84c6aeff198c6ae3babd4b668bb27f605fb41e8eadcd387e7f1ac1452baa1d076bbd",
+          "00304fcf21dfbfc21e242c3610e4e49b3f43fbe034ecf83fcd73e8e5aa8377103c280cb8e08a35fa8b572b7ac07b396593a2",
+          "00301e22b7732216cbc86cd086b4881810973a450eb6be6a7a0311f166dc93ff5d05f174e67e71f059ff688a52a5ebf9e80e"
+        ],
+        "cursorMixed": [
+          "0040ebcb6b6e572bccd3ac13760fc2a6781d11473588c87257be3494847ead77d60d26aeef150c42a0c13ad1389cf31cb5340d81820a29c8791d3078e50c61455b83"
+        ],
+        "cursorTrailing": [
+          "0040a03778c7533d4eed16661d2db2c4bd6cf475f635a9eceba4189612f7399d367376436dfb3db34c940020d6de4df08a071e20415dc543802827c837fee18d78ab"
+        ],
+        "cursorLength": [
+          "00304eb991c1079e2e6747777a10c3b3aca0a94a6d7b3a78cdf424f4bb49d3fff8bca7a526fb53f45d45b621e28ef8f4a2ef"
+        ],
+        "cursorCompression": [
+          "0040d0b9a64936af0fc4d867d1552f7f63febfa8948f036af696ed5b266942f2eb643838d1a2c0d70d294af157890cb6585bb4742699ae98aa1237c06827837dfed9"
+        ],
+        "cursorCount": [
+          "033030af3b6e5c945bc5437e66ac5751521dab73fa4a03cc442450fc0088dd0df393e4d618917f7abe730bb4feb96179b04d411323995eca0bc389ca57fe091a6a80432d8f138a5b5f82db54471df0fb03e9ba70ef5a5729ad8ad634b9fab5f6e9de6e7ad62e64d2483f6e549586e13e061746ce0e5f3219001027daa276f45cfef551006efa0284b5b8599a7e8b7b37049df32110f27da2868bc50562522c07892f2d9512563cd254239eeab0c839583409d13a3febf73915fa71f62459f7f7e27922a5efc86522d5a8d0d2d77d9cf2b2b2bf53db9b37cc679a85051edde0ab614d254030d88d51a12560dafa544dd7931ed325190f30e409b3e6319fee8698691489765477ce6eeb8aa779bc3add79886869e0af9b768bca72d75eb352f4e8e023517124da3922f2bb86d245ce76492e1ec7670b13f67b7a2b731ee062ca0d7e7e7eff7c1cdd5a5ca9a33ea96a049ea1780cac73692928c2f26b877b8deadb91bad3e05107f8aa20781f590bfbf56a5c0062fdf851eda752a293b751909db1e808d96ff70d37fcd797742da6c91db329dbd378bdd34701216fd4a76ac66fb00f9a1f6b8a1619bb459cd8efa726a2159953cea7827de62a7560467f8a778c8e61f3bae0b9aac4fdd1502509e892e967b45c559b8bb9c2c3ada03387432f83dae2c7cc7ff158bf79d91f1d42d849eb9927ae04fcd0c51db362fb5b3ae1b691562f5d1c68811e086401e1b02348b1d5f1e408ce23c9c4b759f1121b0266c77fffcabc79b007b0218b614d8b0ff6a04f957d427844124f1fe871df6057da9c7379aa038ce9ae6f11a1c22cae0cf675aeaadd163545005cacb67093f511aff1c8cee5c51e3737b949baae7365b80e85a623b06dd69fd939bb491f0cf6622374c2be41af5619b4b679e0b4a3fc377b517ae3ea48bb63c96fffce23d4b078b8f651e0ece2c049f26eee1373ad645320c4a23b32f55ab09e5dae3929465d73fccd6631302dc8668f71a7362a43a7b8c4bb4ebf013cc0698501ac2b86c38868eb0fd950bff31716dea16c83b63669f1249f97d354753f0862179112e39ebfa2ff3c5a8cfb9ee15d5cb74a124510f5bf1e5324fb8c6319c5116139adb8a299f009d4090e6e8f160038d7a2da39a2982b25030ffc66d8"
+        ],
+        "cursorHotspot": [
+          "0080503ae4b55387e7db390a545b795b58307576ce52c9a2f07b4d20db609548a799aca7b61466f28702807b2033a3537e1fd054f8d691a104ebf52880a6e31a6b7959d5039e87b72fffb5b18c25ab0c4b7b43438751a21bf93d7b1f47ed38794857ed3c5027375410a689d689c9725d5cccc6a15ea20c3698659dbe2524ac990b8e"
+        ],
+        "cursorSize": [
+          "003001e209a701614803f44b46722d659da7826bebede19283168883e26dcf85cb44d2b751567c40b6f313f069756f6b415a"
+        ]
+      }
+    },
+    "viewerRecovery": {
+      "deadlineMilliseconds": 9000,
+      "shortBudgetMilliseconds": 300,
+      "cases": {
+        "resumeClassChange": {
+          "queries": 1,
+          "controls": 1,
+          "presented": false,
+          "wakeOnReturn": false
+        },
+        "resumeNewLAN": {
+          "queries": 2,
+          "controls": 2,
+          "presented": false,
+          "wakeOnReturn": false
+        },
+        "resumeFreshVPN": {
+          "queries": 2,
+          "controls": 2,
+          "presented": true,
+          "wakeOnReturn": true
+        },
+        "resumeProtected": {
+          "queries": 2,
+          "controls": 2,
+          "presented": true,
+          "wakeOnReturn": true
+        },
+        "resumeBeforeCleanup": {
+          "queries": 2,
+          "controls": 2,
+          "presented": true,
+          "wakeOnReturn": true
+        },
+        "resumeAccessLost": {
+          "queries": 1,
+          "controls": 1,
+          "presented": false,
+          "wakeOnReturn": false
+        },
+        "resumeCleanupRefused": {
+          "queries": 1,
+          "controls": 1,
+          "presented": false,
+          "wakeOnReturn": false
+        },
+        "resumeTimeout": {
+          "queries": 1,
+          "controls": 1,
+          "presented": false,
+          "wakeOnReturn": false
+        },
+        "resumeReplaced": {
+          "queries": 1,
+          "controls": 1,
+          "presented": false,
+          "wakeOnReturn": false
+        },
+        "resumeChangedKey": {
+          "queries": 2,
+          "controls": 2,
+          "presented": false,
+          "wakeOnReturn": false
+        },
+        "resumeNoPicture": {
+          "queries": 2,
+          "controls": 2,
+          "presented": false,
+          "wakeOnReturn": true
+        },
+        "resumeCancelled": {
+          "queries": 2,
+          "controls": 2,
+          "presented": false,
+          "wakeOnReturn": true
+        },
+        "resumeIneligible": {
+          "queries": 1,
+          "controls": 1,
+          "presented": false,
+          "wakeOnReturn": false
+        }
+      },
+      "releaseInputIndices": [
+        0,
+        5,
+        6,
+        7
+      ],
+      "rotatedServerKey": "resumeBeforeCleanup"
+    },
+    "viewerSwitch": {
+      "currentPreset": 2,
+      "sizes": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "mirrorDelaySeconds": 16,
+      "cases": {
+        "switchMirror": {
+          "preset": 0,
+          "accepted": true,
+          "restart": true
+        },
+        "switchTrackpad": {
+          "preset": -1,
+          "accepted": true,
+          "restart": true
+        },
+        "switchLargerText": {
+          "preset": 1,
+          "accepted": true,
+          "restart": true
+        },
+        "switchMoreSpace": {
+          "preset": 3,
+          "accepted": true,
+          "restart": true
+        },
+        "switchLandscape": {
+          "preset": 4,
+          "accepted": true,
+          "restart": true
+        },
+        "switchCancel": {
+          "preset": 1,
+          "accepted": false,
+          "restart": false
+        },
+        "switchInactive": {
+          "preset": 3,
+          "accepted": false,
+          "restart": false
+        },
+        "switchOwner": {
+          "preset": 0,
+          "accepted": false,
+          "restart": false
+        },
+        "switchTransfer": {
+          "preset": 0,
+          "accepted": false,
+          "restart": false
+        },
+        "switchStaleSize": {
+          "preset": 4,
+          "accepted": false,
+          "restart": false
+        },
+        "switchDenied": {
+          "preset": -1,
+          "accepted": false,
+          "restart": false
+        },
+        "switchCleanup": {
+          "preset": 0,
+          "accepted": true,
+          "restart": false
+        },
+        "switchRevoked": {
+          "preset": 3,
+          "accepted": true,
+          "restart": false
+        },
+        "switchInterrupted": {
+          "preset": 1,
+          "accepted": true,
+          "restart": false
+        },
+        "switchPortrait": {
+          "preset": 5,
+          "accepted": true,
+          "restart": true
+        },
+        "switchTimeout": {
+          "preset": 0,
+          "accepted": true,
+          "restart": false
+        },
+        "switchTransferDuringCleanup": {
+          "preset": 1,
+          "accepted": true,
+          "restart": false
+        }
+      }
+    },
+    "virtualReconnect": {
+      "protectedLargerText": {
+        "preset": 1,
+        "result": "protected",
+        "records": "smaller",
+        "cornerClick": "050107ff04ff050007ff04ff",
+        "children": 2
+      },
+      "protectedMoreSpace": {
+        "preset": 3,
+        "result": "protected",
+        "records": "larger",
+        "cornerClick": "05010b3f070705000b3f0707",
+        "children": 2
+      },
+      "untestedLandscape": {
+        "preset": 4,
+        "result": "standard",
+        "children": 2
+      },
+      "untestedPortrait": {
+        "preset": 5,
+        "result": "standard",
+        "children": 2
+      },
+      "capabilityLargerText": {
+        "preset": 1,
+        "result": "fallback",
+        "children": 3
+      },
+      "differentKey": {
+        "preset": 3,
+        "result": "keyMismatch",
+        "children": 2
+      },
+      "disconnectedBeforeCommit": {
+        "preset": 1,
+        "result": "lostControl",
+        "records": "smaller",
+        "children": 2
+      },
+      "protectedLandscape": {
+        "preset": 4,
+        "result": "protected",
+        "records": "smaller",
+        "cornerClick": "050107ff04ff050007ff04ff",
+        "children": 2,
+        "viewport": [
+          2040,
+          1280
+        ],
+        "videoPixels": [
+          2048,
+          1280
+        ]
+      },
+      "protectedPortrait": {
+        "preset": 5,
+        "result": "protected",
+        "records": "rotated",
+        "cornerClick": "0501063f09ff0500063f09ff",
+        "children": 2,
+        "viewport": [1600, 2560],
+        "videoPixels": [1600, 2560]
+      },
+      "capabilityLandscape": {
+        "preset": 4,
+        "result": "fallback",
+        "children": 3,
+        "viewport": [
+          2040,
+          1280
+        ],
+        "videoPixels": [
+          2048,
+          1280
+        ]
+      }
+    },
+    "coordinator": {
+      "preset": 2,
+      "previous": 1,
+      "mediaMilliseconds": 500,
+      "cleanupMilliseconds": 450,
+      "cases": {
+        "pathMissing": {
+          "logins": 1,
+          "children": 1,
+          "direct": 0,
+          "standard": 1,
+          "ready": 1,
+          "picture": {
+            "preset": 1,
+            "initial": "physical",
+            "resizes": 1
+          }
+        },
+        "pathBeforeQuery": {
+          "logins": 1,
+          "children": 1,
+          "direct": 0,
+          "standard": 1,
+          "ready": 1,
+          "picture": {
+            "preset": 3,
+            "initial": "physical",
+            "resizes": 1
+          }
+        },
+        "pathBeforeLogin": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 0
+        },
+        "pathCleanup": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 0
+        },
+        "pathCovered": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 0
+        },
+        "pathEstablished": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 1
+        },
+        "adaptiveClean": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 1
+        },
+        "adaptiveLoss": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 1
+        },
+        "adaptiveReorder": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 1
+        },
+        "decoderCovered": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 0
+        },
+        "decoderPresented": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 1
+        },
+        "decoderRecoverable": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 1
+        },
+        "decoderRetired": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 1
+        },
+        "fresh": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 1
+        },
+        "mirrorToVirtual": {
+          "logins": 2,
+          "children": 2,
+          "direct": 1,
+          "standard": 1,
+          "ready": 2
+        },
+        "trackpad": {
+          "logins": 1,
+          "children": 1,
+          "direct": 0,
+          "standard": 1,
+          "ready": 1
+        },
+        "ineligible": {
+          "logins": 1,
+          "children": 1,
+          "direct": 0,
+          "standard": 1,
+          "ready": 1,
+          "picture": {
+            "preset": 4,
+            "initial": "physical",
+            "resizes": 1
+          }
+        },
+        "standardOnly": {
+          "logins": 1,
+          "children": 2,
+          "direct": 0,
+          "standard": 1,
+          "ready": 1,
+          "picture": {
+            "preset": 1,
+            "initial": "physical",
+            "resizes": 1
+          }
+        },
+        "refused": {
+          "logins": 1,
+          "children": 2,
+          "direct": 0,
+          "standard": 1,
+          "ready": 1,
+          "picture": {
+            "preset": 3,
+            "initial": "physical",
+            "resizes": 1
+          }
+        },
+        "keyMismatch": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 0
+        },
+        "silent": {
+          "logins": 1,
+          "children": 2,
+          "direct": 1,
+          "standard": 1,
+          "ready": 1,
+          "picture": {
+            "preset": 2,
+            "initial": "physical",
+            "resizes": 1
+          }
+        },
+        "cleanupDenied": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 0
+        },
+        "cleanupExpired": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 0
+        },
+        "cancelCleanup": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 0
+        },
+        "accessLost": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 0
+        },
+        "retryFresh": {
+          "logins": 2,
+          "children": 3,
+          "direct": 1,
+          "standard": 1,
+          "ready": 1
+        },
+        "cancelCovered": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 0
+        },
+        "afterReady": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 1
+        },
+        "backgroundCleanup": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 0
+        },
+        "backgroundCovered": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 0
+        },
+        "revokePresented": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 1
+        },
+        "revokeBeforePresentation": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 0
+        },
+        "ineligiblePortrait": {
+          "logins": 1,
+          "children": 1,
+          "direct": 0,
+          "standard": 1,
+          "ready": 1,
+          "picture": {
+            "preset": 5,
+            "initial": "physical",
+            "resizes": 1
+          }
+        },
+        "existingVirtual": {
+          "logins": 1,
+          "children": 2,
+          "direct": 0,
+          "standard": 1,
+          "ready": 1,
+          "picture": {
+            "preset": 2,
+            "initial": "matching",
+            "resizes": 0
+          }
+        },
+        "differentVirtual": {
+          "logins": 1,
+          "children": 2,
+          "direct": 0,
+          "standard": 1,
+          "ready": 1,
+          "picture": {
+            "preset": 2,
+            "initial": "different",
+            "resizes": 1
+          }
+        },
+        "cancelStandard": {
+          "logins": 1,
+          "children": 2,
+          "direct": 0,
+          "standard": 1,
+          "ready": 0,
+          "picture": {
+            "preset": 2,
+            "initial": "physical",
+            "resizes": 1
+          }
+        },
+        "rendererUnavailable": {
+          "logins": 1,
+          "children": 1,
+          "direct": 0,
+          "standard": 1,
+          "ready": 1,
+          "picture": {
+            "preset": 2,
+            "initial": "physical",
+            "resizes": 1
+          }
+        },
+        "unsupportedPeer": {
+          "logins": 1,
+          "children": 1,
+          "direct": 0,
+          "standard": 1,
+          "ready": 1,
+          "picture": {
+            "preset": 2,
+            "initial": "physical",
+            "resizes": 1
+          }
+        }
+      }
+    },
+    "launchMeasurement": {
+      "protected": [
+        "sshStart",
+        "sshReady",
+        "forwarded",
+        "selection",
+        "referenceClosed",
+        "directConnected",
+        "keyMatched",
+        "desktopAccepted",
+        "controlVerified",
+        "udpReady",
+        "coveredCapture",
+        "layoutConfirmed",
+        "videoAccepted",
+        "decoded",
+        "presented",
+        "finished"
+      ],
+      "standard": [
+        "sshStart",
+        "sshReady",
+        "forwarded",
+        "standardStarted",
+        "finished"
+      ],
+      "fallback": [
+        "fallback",
+        "retired",
+        "standardForwarded",
+        "standardStarted",
+        "finished"
+      ],
+      "firstTrust": [
+        "sshStart",
+        "trustPrompt",
+        "trustDecision",
+        "sshReady",
+        "forwarded",
+        "standardStarted",
+        "finished"
+      ],
+      "capability": "standardOnly",
+      "refused": "connectionRefused",
+      "silent": "silent",
+      "failureAfterMismatch": [
+        "sshStart",
+        "sshReady",
+        "forwarded",
+        "selection",
+        "referenceClosed",
+        "directConnected",
+        "finished"
+      ]
+    },
+    "copyText": {
+      "previewLimit": 80,
+      "replacement": {
+        "top": false,
+        "bottom": true
+      },
+      "cases": {
+        "reviewPendingEnd": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 1
+        },
+        "reviewRemoteEnd": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 1
+        },
+        "reviewBack": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 1
+        },
+        "reviewInactive": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 1
+        },
+        "reviewBackground": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 1
+        },
+        "reviewReplacement": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 1
+        },
+        "reviewClose": {
+          "logins": 1,
+          "children": 1,
+          "direct": 1,
+          "standard": 0,
+          "ready": 1
+        }
+      }
+    },
+    "presentationMeasurement": {
+      "thresholdMS": 250,
+      "interval": {
+        "updates": [
+          3,
+          4,
+          7,
+          8
+        ],
+        "drawableMS": [
+          2000,
+          2125,
+          2375,
+          3000
+        ],
+        "callbackMS": [
+          0,
+          121,
+          380,
+          1020
+        ],
+        "endMS": 1720,
+        "frames": 4,
+        "unpresented": 2,
+        "rate": 3,
+        "longestMS": 625,
+        "gaps": 2,
+        "tailMS": 700
+      },
+      "hosted": {
+        "logins": 1,
+        "children": 1,
+        "direct": 1,
+        "standard": 0,
+        "ready": 1
+      },
+      "secondMS": 1250,
+      "hostedRate": 4,
+      "hostedCases": {
+        "cadence": [
+          "retired"
+        ],
+        "cadenceHidden": [
+          "hidden"
+        ],
+        "cadencePause": [
+          "interruption"
+        ],
+        "cadenceResume": [
+          "interruption",
+          "retired"
+        ]
+      }
+    }
+  },
+  "displayObservation": {
+    "build": 7,
+    "eventLimit": 32,
+    "events": [
+      "offer",
+      "configuration",
+      "answer",
+      "offerShape",
+      "answerShape",
+      "portChange",
+      "physical",
+      "virtual",
+      "displayEnvelope",
+      "displayVersion",
+      "displayCount",
+      "displayID",
+      "displayFlags",
+      "displayPoints",
+      "displayBacking",
+      "displayCrop",
+      "displayOutsideCommand",
+      "displaySameID",
+      "displayWithoutBaseline",
+      "displayRequest",
+      "singlePicture",
+      "fourPictures",
+      "otherPictures",
+      "firstSource",
+      "multipleSources",
+      "beforeAnswer",
+      "unexpectedSocket",
+      "newControlKey",
+      "previousControlKey",
+      "controlCounter",
+      "duplicateOffer",
+      "overflow"
+    ],
+    "expected": [
+      "offer",
+      "configuration",
+      "singlePicture",
+      "physical",
+      "answer",
+      "firstSource",
+      "displayRequest",
+      "virtual",
+      "offer",
+      "configuration",
+      "singlePicture",
+      "answer",
+      "firstSource"
+    ],
+    "rejected": {
+      "staleID": "displaySameID",
+      "physical": "displayOutsideCommand",
+      "locked": "displayFlags",
+      "wrongPoints": "displayPoints",
+      "wrongBacking": "displayBacking",
+      "cropped": "displayCrop",
+      "incomplete": "displayCount",
+      "revision": "displayVersion",
+      "earlyOffer": "offer",
+      "earlyAnswer": "answer",
+      "extraRectangle": "displayEnvelope"
+    },
+    "lifecycle": [
+      "controlCounter",
+      "newControlKey",
+      "previousControlKey",
+      "duplicateOffer",
+      "configuration",
+      "fourPictures",
+      "beforeAnswer",
+      "unexpectedSocket",
+      "firstSource",
+      "multipleSources",
+      "configuration",
+      "otherPictures"
+    ],
+    "profiles": [
+      {
+        "direct": true,
+        "pinned": true,
+        "reference": true,
+        "matched": true,
+        "closed": true,
+        "include": true
+      },
+      {
+        "direct": false,
+        "pinned": true,
+        "reference": true,
+        "matched": true,
+        "closed": true,
+        "include": false
+      },
+      {
+        "direct": true,
+        "pinned": false,
+        "reference": true,
+        "matched": true,
+        "closed": true,
+        "include": false
+      },
+      {
+        "direct": true,
+        "pinned": true,
+        "reference": false,
+        "matched": true,
+        "closed": true,
+        "include": false
+      },
+      {
+        "direct": true,
+        "pinned": true,
+        "reference": true,
+        "matched": false,
+        "closed": true,
+        "include": false
+      },
+      {
+        "direct": true,
+        "pinned": true,
+        "reference": true,
+        "matched": true,
+        "closed": false,
+        "include": false
+      }
+    ],
+    "sha256": {
+      "hooks.patch": "dd93369254406e7d10412880716fda0fb6350eb048a676b9029c5191285d7a19",
+      "ProbeDisplaySequence.swift": "754790a7474a5913bb9ed7de3625be7df68ed0bd7c5a21123e5ff719c8e43e6f",
+      "DisplayObservationTests.swift": "040397055e23a3d32d713001f9a64898d44859d7bee00a2108c123a1f3640dbd",
+      "Package.resolved": "7b1c4344a4c0111a1a9fc5f3c58e6cdf34d5bd856b3e9e00d11d17067da24a86"
+    }
+  }
+}

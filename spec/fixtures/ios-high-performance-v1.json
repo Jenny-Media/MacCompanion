@@ -1,0 +1,1335 @@
+{
+  "profile": "maccompanion.ios-high-performance.v1",
+  "defaultAdmission": [],
+  "deviceTrial": [
+    {
+      "name": "verifiedLocal",
+      "expected": "attempt"
+    },
+    {
+      "name": "changedIPv4",
+      "peer": "10.0.0.81",
+      "expected": "attempt"
+    },
+    {
+      "name": "otherWiFiLAN",
+      "source": "172.20.1.3",
+      "peer": "172.20.1.8",
+      "expected": "attempt"
+    },
+    {
+      "name": "linkLocalIPv4",
+      "peer": "169.254.22.1",
+      "source": "169.254.22.2",
+      "prefix": 16,
+      "expected": "attempt"
+    },
+    {
+      "name": "anotherSubnet",
+      "peer": "10.0.1.81",
+      "expected": "standard"
+    },
+    {
+      "name": "wrongInterface",
+      "source": "10.0.0.20",
+      "interfaceAddress": "10.0.0.21",
+      "expected": "standard"
+    },
+    {
+      "name": "self",
+      "peer": "10.0.0.7",
+      "expected": "standard"
+    },
+    {
+      "name": "emptyMask",
+      "prefix": 0,
+      "expected": "standard"
+    },
+    {
+      "name": "noInterface",
+      "interface": 0,
+      "expected": "standard"
+    },
+    {
+      "name": "scopeOnIPv4",
+      "scope": 5,
+      "expected": "standard"
+    },
+    {
+      "name": "scopedIPv6",
+      "scope": 5,
+      "peer": "fe80::1",
+      "source": "fe80::2",
+      "prefix": 64,
+      "expected": "attempt"
+    },
+    {
+      "name": "missingScope",
+      "peer": "fe80::1",
+      "source": "fe80::2",
+      "prefix": 64,
+      "expected": "standard"
+    },
+    {
+      "name": "wrongScope",
+      "scope": 7,
+      "peer": "fe80::1",
+      "source": "fe80::2",
+      "prefix": 64,
+      "expected": "standard"
+    },
+    {
+      "name": "uniqueLocalIPv6",
+      "peer": "fd12::1",
+      "source": "fd12::2",
+      "prefix": 64,
+      "expected": "attempt"
+    },
+    {
+      "name": "uniqueLocalIPv6Scoped",
+      "scope": 5,
+      "peer": "fd12::1",
+      "source": "fd12::2",
+      "prefix": 64,
+      "expected": "attempt"
+    },
+    {
+      "name": "uniqueLocalIPv6WrongScope",
+      "scope": 3,
+      "peer": "fd12::1",
+      "source": "fd12::2",
+      "prefix": 64,
+      "expected": "standard"
+    },
+    {
+      "name": "otherSubnetV6",
+      "peer": "fd13::2",
+      "source": "fd12::2",
+      "prefix": 64,
+      "expected": "standard"
+    },
+    {
+      "name": "globalIPv6",
+      "peer": "2001:db8::1",
+      "source": "2001:db8::2",
+      "prefix": 64,
+      "expected": "standard"
+    },
+    {
+      "name": "mixedFamily",
+      "peer": "fe80::1",
+      "scope": 5,
+      "expected": "standard"
+    },
+    {
+      "name": "notPhone",
+      "phone": false,
+      "expected": "standard"
+    },
+    {
+      "name": "mirrorOrResume",
+      "preset": 0,
+      "expected": "standard"
+    },
+    {
+      "name": "largerText",
+      "preset": 1,
+      "expected": "attempt"
+    },
+    {
+      "name": "moreSpace",
+      "preset": 3,
+      "expected": "attempt"
+    },
+    {
+      "name": "matchDevice",
+      "preset": 4,
+      "expected": "attempt"
+    },
+    {
+      "name": "portrait",
+      "preset": 5,
+      "expected": "attempt"
+    },
+    {
+      "name": "belowRange",
+      "preset": -1,
+      "expected": "standard"
+    },
+    {
+      "name": "aboveRange",
+      "preset": 6,
+      "expected": "standard"
+    },
+    {
+      "name": "noDecoder",
+      "decoder": false,
+      "expected": "standard"
+    },
+    {
+      "name": "customSSH",
+      "ssh": 2222,
+      "expected": "standard"
+    },
+    {
+      "name": "customDesktop",
+      "screen": 5999,
+      "expected": "standard"
+    },
+    {
+      "name": "noWiFi",
+      "wifi": false,
+      "expected": "standard"
+    },
+    {
+      "name": "pathChanged",
+      "pathChanged": true,
+      "expected": "standard"
+    },
+    {
+      "name": "repeatSamePath",
+      "pathUpdates": [1, 1, 1],
+      "expected": "attempt"
+    },
+    {
+      "name": "changedAndReturned",
+      "pathUpdates": [1, 2, 1],
+      "expected": "standard"
+    },
+    {
+      "name": "noHostProof",
+      "verified": false,
+      "expected": "stop"
+    },
+    {
+      "name": "mismatchedMac",
+      "owner": "other",
+      "expected": "stop"
+    },
+    {
+      "name": "noMac",
+      "owner": "missing",
+      "expected": "stop"
+    },
+    {
+      "name": "retiredParent",
+      "active": false,
+      "expected": "stop"
+    },
+    {
+      "name": "unverifiedOffLink",
+      "verified": false,
+      "peer": "10.0.1.81",
+      "expected": "stop"
+    },
+    {
+      "name": "otherMacOnNewPath",
+      "owner": "other",
+      "pathChanged": true,
+      "expected": "stop"
+    },
+    {
+      "name": "noProofOnIPv6",
+      "verified": false,
+      "scope": 5,
+      "peer": "fe80::1",
+      "source": "fe80::2",
+      "prefix": 64,
+      "expected": "stop"
+    }
+  ],
+  "desktopSizes": [
+    {
+      "preset": 1,
+      "viewport": [
+        0,
+        0
+      ],
+      "pixels": [
+        2048,
+        1280
+      ],
+      "exact": true
+    },
+    {
+      "preset": 2,
+      "viewport": [
+        0,
+        0
+      ],
+      "pixels": [
+        2560,
+        1600
+      ],
+      "exact": true
+    },
+    {
+      "preset": 3,
+      "viewport": [
+        0,
+        0
+      ],
+      "pixels": [
+        2880,
+        1800
+      ],
+      "exact": true
+    },
+    {
+      "preset": 4,
+      "viewport": [
+        2700,
+        750
+      ],
+      "pixels": [
+        3328,
+        1200
+      ],
+      "exact": true
+    },
+    {
+      "preset": 5,
+      "viewport": [
+        750,
+        2700
+      ],
+      "pixels": [
+        1280,
+        3328
+      ],
+      "exact": true,
+      "standardPixels": [
+        1200,
+        3328
+      ]
+    },
+    {
+      "preset": 4,
+      "viewport": [
+        2732,
+        2048
+      ],
+      "pixels": [
+        2736,
+        2048
+      ],
+      "exact": true,
+      "standardPixels": [
+        2728,
+        2048
+      ]
+    },
+    {
+      "preset": 5,
+      "viewport": [
+        2732,
+        2048
+      ],
+      "pixels": [
+        2048,
+        2728
+      ],
+      "exact": true
+    },
+    {
+      "preset": 4,
+      "viewport": [
+        2360,
+        1640
+      ],
+      "pixels": [
+        2368,
+        1640
+      ],
+      "exact": true,
+      "standardPixels": [
+        2360,
+        1640
+      ]
+    },
+    {
+      "preset": 5,
+      "viewport": [
+        2360,
+        1640
+      ],
+      "pixels": [
+        1648,
+        2360
+      ],
+      "exact": true,
+      "standardPixels": [
+        1640,
+        2360
+      ]
+    },
+    {
+      "preset": 4,
+      "viewport": [
+        1600,
+        2416
+      ],
+      "pixels": [
+        2416,
+        1600
+      ],
+      "exact": true
+    },
+    {
+      "preset": 5,
+      "viewport": [
+        1600,
+        2416
+      ],
+      "pixels": [
+        1600,
+        2416
+      ],
+      "exact": true
+    },
+    {
+      "preset": 4,
+      "viewport": [
+        1024,
+        1024
+      ],
+      "pixels": [
+        1600,
+        1600
+      ],
+      "exact": true
+    },
+    {
+      "preset": 5,
+      "viewport": [
+        1024,
+        1024
+      ],
+      "pixels": [
+        1600,
+        1600
+      ],
+      "exact": true
+    },
+    {
+      "preset": 4,
+      "viewport": [
+        0,
+        0
+      ],
+      "pixels": [],
+      "exact": false
+    },
+    {
+      "preset": 5,
+      "viewport": [
+        0,
+        0
+      ],
+      "pixels": [],
+      "exact": false
+    },
+    {
+      "preset": 0,
+      "viewport": [
+        2416,
+        1600
+      ],
+      "pixels": [],
+      "exact": false
+    },
+    {
+      "preset": 4,
+      "viewport": [
+        2552,
+        1600
+      ],
+      "pixels": [
+        2560,
+        1600
+      ],
+      "exact": true,
+      "standardPixels": [
+        2552,
+        1600
+      ]
+    },
+    {
+      "preset": 4,
+      "viewport": [
+        2040,
+        1280
+      ],
+      "pixels": [
+        2048,
+        1280
+      ],
+      "exact": true,
+      "standardPixels": [
+        2040,
+        1280
+      ]
+    },
+    {
+      "preset": 5,
+      "viewport": [
+        1200,
+        2600
+      ],
+      "pixels": [
+        1280,
+        2776
+      ],
+      "exact": true,
+      "standardPixels": [
+        1200,
+        2600
+      ]
+    },
+    {
+      "preset": 5,
+      "viewport": [
+        1608,
+        1608
+      ],
+      "pixels": [
+        1600,
+        1608
+      ],
+      "exact": true,
+      "standardPixels": [
+        1608,
+        1608
+      ]
+    },
+    {
+      "preset": 4,
+      "viewport": [
+        2984,
+        2008
+      ],
+      "pixels": [
+        2976,
+        2008
+      ],
+      "exact": true,
+      "standardPixels": [
+        2984,
+        2008
+      ]
+    },
+    {
+      "preset": 4,
+      "viewport": [
+        1608,
+        1608
+      ],
+      "pixels": [
+        1616,
+        1608
+      ],
+      "exact": true,
+      "standardPixels": [
+        1608,
+        1608
+      ]
+    },
+    {
+      "preset": 5,
+      "viewport": [
+        1272,
+        1904
+      ],
+      "pixels": [
+        1280,
+        1912
+      ],
+      "exact": true,
+      "standardPixels": [
+        1272,
+        1904
+      ]
+    }
+  ],
+  "surfaceCoverage": [
+    {
+      "bands": [
+        [
+          0,
+          0,
+          64,
+          48
+        ]
+      ],
+      "complete": true
+    },
+    {
+      "bands": [
+        [
+          0,
+          0,
+          64,
+          24
+        ],
+        [
+          0,
+          24,
+          64,
+          24
+        ]
+      ],
+      "complete": true
+    },
+    {
+      "bands": [
+        [
+          32,
+          0,
+          32,
+          48
+        ],
+        [
+          0,
+          0,
+          32,
+          48
+        ]
+      ],
+      "complete": true
+    },
+    {
+      "bands": [
+        [
+          0,
+          0,
+          64,
+          23
+        ],
+        [
+          0,
+          24,
+          64,
+          24
+        ]
+      ],
+      "complete": false
+    },
+    {
+      "bands": [
+        [
+          0,
+          0,
+          64,
+          24
+        ],
+        [
+          0,
+          23,
+          64,
+          24
+        ]
+      ],
+      "complete": false
+    },
+    {
+      "bands": [
+        [
+          0,
+          0,
+          64,
+          24
+        ],
+        [
+          0,
+          0,
+          64,
+          24
+        ]
+      ],
+      "complete": false
+    },
+    {
+      "bands": [
+        [
+          1,
+          0,
+          64,
+          48
+        ]
+      ],
+      "complete": false
+    },
+    {
+      "bands": [
+        [
+          0,
+          -1,
+          64,
+          48
+        ]
+      ],
+      "complete": false
+    },
+    {
+      "bands": [],
+      "complete": false
+    }
+  ],
+  "controlStream": {
+    "transferLimit": 16777216,
+    "chunkLimit": 65536,
+    "outcomes": {
+      "orderedIPv4": "complete",
+      "orderedIPv6": "complete",
+      "explicitRefusal": "refused",
+      "expiredBeforeDial": "deadline",
+      "partialExactRead": "deadline",
+      "unpresentedBoundary": "deadline",
+      "presentedPendingBoundary": "complete",
+      "presentedNextBoundary": "complete",
+      "presentedPartialRead": "deadline",
+      "presentedBlockedWriter": "deadline",
+      "presentedRemoteClose": "closed",
+      "presentedLocalClose": "silent",
+      "blockedWriter": "deadline",
+      "localClose": "silent",
+      "cancelRead": "silent",
+      "idleRemoteClose": "notifyOnce",
+      "ownerLoss": "stop",
+      "secondConnect": "reject",
+      "oversize": "reject"
+    }
+  },
+  "selection": {
+    "verifiedExactVirtual": "attempt",
+    "closedGate": "standard",
+    "mirror": "standard",
+    "trackpad": "standard",
+    "unsupportedDecoder": "standard",
+    "unsupportedSize": "standard",
+    "untestedRoute": "standard",
+    "missingPathGeneration": "standard",
+    "untestedDevice": "standard",
+    "loopback": "standard",
+    "unverifiedSSH": "stop",
+    "adaptiveDeviceSize": "attempt"
+  },
+  "singleDisplay": {
+    "physical": [
+      [
+        4,
+        4
+      ],
+      [
+        0,
+        4
+      ],
+      [
+        4294967295,
+        4
+      ],
+      [
+        7,
+        4
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        4294967295,
+        4294967295
+      ]
+    ],
+    "virtual": [
+      [
+        4,
+        4
+      ],
+      [
+        0,
+        4
+      ],
+      [
+        4294967295,
+        4
+      ],
+      [
+        4,
+        7
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        4294967295,
+        4294967295
+      ]
+    ],
+    "invalid": [
+      "twoScreens",
+      "shortRecord",
+      "wrongVersion",
+      "screenLocked",
+      "pointMismatch",
+      "pixelMismatch",
+      "notRequested",
+      "noBaseline",
+      "staleGeneration",
+      "conflictingSize"
+    ]
+  },
+  "mediaExchange": {
+    "answerPrefix": [
+      0,
+      1,
+      2,
+      3,
+      65535
+    ],
+    "reject": [
+      "wrongOfferVersion",
+      "unknownKind",
+      "missingKind",
+      "noProof",
+      "unconfirmed",
+      "invalidDisplay",
+      "notReady",
+      "notPending",
+      "wrongGeneration",
+      "extraVideo",
+      "shortAudio",
+      "shortVideo",
+      "badAudio",
+      "badVideo",
+      "outerTrailing",
+      "cut",
+      "wrongEncoding",
+      "partialRFB",
+      "truncatedSlot",
+      "badOffsetTable",
+      "zeroAudio",
+      "zeroVideo",
+      "counterOverflow",
+      "badRoot",
+      "badWidth",
+      "badVideoTrailer",
+      "noSecondPayload",
+      "untaggedExtension",
+      "earlyMarker",
+      "missingMarker",
+      "truncatedExtension",
+      "compactWrongKind",
+      "compactBadTrailer",
+      "compactMissingVideo",
+      "markerBeforeTag"
+    ],
+    "answerSuffix": [
+      "",
+      "00",
+      "0000000200",
+      "000000010000000000000000000003f2000400010001"
+    ],
+    "offerSizes": [
+      [
+        62,
+        62
+      ],
+      [
+        576,
+        1152
+      ],
+      [
+        10,
+        24
+      ],
+      [
+        62,
+        810
+      ],
+      [
+        500,
+        62
+      ]
+    ],
+    "answerHeaderBytes": [
+      18,
+      20,
+      22
+    ]
+  },
+  "publicKeyReply": {
+    "spki2048Prefix": "30820122300d06092a864886f70d01010105000382010f00",
+    "accept": [
+      "spki",
+      "bare"
+    ],
+    "reject": [
+      "unknownVersion",
+      "spkiWithBareVersion",
+      "bareWithSPKIVersion",
+      "otherAlgorithm",
+      "missingNull",
+      "unusedBits",
+      "wrongSequenceLength",
+      "extraByte",
+      "shortKey",
+      "weakKey",
+      "trailer",
+      "innerLength",
+      "outerLength"
+    ],
+    "mismatch": [
+      "differentKey",
+      "sameKeyDifferentEncoding"
+    ]
+  },
+  "login": {
+    "sameOwnerLiveStreamExactKey": "continue",
+    "staleOwner": "stop",
+    "unapprovedSSH": "stop",
+    "changedSSH": "stop",
+    "deniedForward": "stop",
+    "differentPeer": "stop",
+    "differentFamily": "stop",
+    "differentScope": "stop",
+    "differentPort": "stop",
+    "missingReference": "stop",
+    "changedKey": "stop",
+    "invalidKey": "stop",
+    "truncatedKey": "stop",
+    "oversizeKey": "stop",
+    "weakKey": "stop",
+    "staleReference": "stop",
+    "newStream": "stop",
+    "reusedComparison": "stop",
+    "cancelBeforeLogin": "stop",
+    "loginDenied": "stop",
+    "sessionChoice": "stop",
+    "unprovenControl": "stop",
+    "parentLost": "stop",
+    "wrongVersion": "stop",
+    "wrongTrailer": "stop",
+    "extraBodyBytes": "stop",
+    "wrongInnerLength": "stop",
+    "changedAccount": "stop",
+    "changedMac": "stop",
+    "changedAttempt": "stop"
+  },
+  "localMediaCapacity": {
+    "ports": [5900, 5901, 5902],
+    "available": "attempt",
+    "occupied": "originalStandard",
+    "unknownError": "stop"
+  },
+  "udp": [
+    {
+      "peer": "same",
+      "local": 5900,
+      "remote": 5900,
+      "allow": true
+    },
+    {
+      "peer": "same",
+      "local": 5901,
+      "remote": 5901,
+      "allow": true
+    },
+    {
+      "peer": "same",
+      "local": 5902,
+      "remote": 5902,
+      "allow": true
+    },
+    {
+      "peer": "same",
+      "local": 5901,
+      "remote": 5902,
+      "allow": false
+    },
+    {
+      "peer": "same",
+      "local": 5899,
+      "remote": 5899,
+      "allow": false
+    },
+    {
+      "peer": "same",
+      "local": 5903,
+      "remote": 5903,
+      "allow": false
+    },
+    {
+      "peer": "other",
+      "local": 5900,
+      "remote": 5900,
+      "allow": false
+    },
+    {
+      "peer": "loopback",
+      "local": 5900,
+      "remote": 5900,
+      "allow": false
+    },
+    {
+      "peer": "changedScope",
+      "local": 5901,
+      "remote": 5901,
+      "allow": false
+    }
+  ],
+  "media": {
+    "authenticatedFresh": "accept",
+    "wrongContext": "discard",
+    "oldGeneration": "discard",
+    "duplicate": "discard",
+    "replay": "discard",
+    "plaintext": "discard",
+    "badTag": "discard",
+    "unprotectedFeedback": "stop",
+    "integrityFailure": "stop",
+    "staleControlAfterRotation": "stop",
+    "wrongSource": "discard",
+    "wrongDirection": "discard",
+    "windowEdge": "accept",
+    "beyondWindow": "discard",
+    "indexOverflow": "discard"
+  },
+  "presentation": {
+    "socket": "covered",
+    "keepalive": "covered",
+    "offer": "covered",
+    "band": "covered",
+    "oldLayout": "covered",
+    "detachedLayer": "covered",
+    "staleOwner": "covered",
+    "wrongScale": "covered",
+    "readyLayerOnly": "covered",
+    "darkSampleAlone": "covered",
+    "activeCurrentCompletePresentation": "commitOnce",
+    "wrongOrientation": "covered",
+    "wrongSize": "covered",
+    "staleGeneration": "covered",
+    "staleAttempt": "covered"
+  },
+  "pixelFormats": {
+    "BGRA": true,
+    "420v": true,
+    "420f": true,
+    "444v": true,
+    "444f": true,
+    "x420": true,
+    "xf20": true,
+    "x444": true,
+    "xf44": true,
+    "L008": false
+  },
+  "losslessPixelFormats": [
+    "&8v0", "&8f0", "&xv0", "&xf0",
+    "&8v4", "&8f4", "&xv4", "&xf4"
+  ],
+  "decodedUpdates": [
+    {
+      "case": "single",
+      "timestamps": [
+        1
+      ],
+      "sources": [
+        9
+      ],
+      "expected": [
+        1
+      ]
+    },
+    {
+      "case": "reversed",
+      "timestamps": [
+        2,
+        2
+      ],
+      "sources": [
+        2,
+        1
+      ],
+      "expected": [
+        2
+      ]
+    },
+    {
+      "case": "adjacent",
+      "timestamps": [
+        3,
+        4,
+        3,
+        4
+      ],
+      "sources": [
+        1,
+        2,
+        2,
+        1
+      ],
+      "expected": [
+        3,
+        4
+      ]
+    },
+    {
+      "case": "duplicate",
+      "timestamps": [
+        4,
+        4,
+        4
+      ],
+      "sources": [
+        2,
+        2,
+        1
+      ],
+      "expected": [
+        4
+      ]
+    },
+    {
+      "case": "incomplete",
+      "timestamps": [
+        6,
+        7
+      ],
+      "sources": [
+        1,
+        2
+      ],
+      "expected": []
+    },
+    {
+      "case": "late",
+      "timestamps": [
+        10,
+        11,
+        11,
+        10
+      ],
+      "sources": [
+        2,
+        1,
+        2,
+        1
+      ],
+      "expected": [
+        11
+      ]
+    },
+    {
+      "case": "evicted",
+      "timestamps": [
+        5,
+        6,
+        7,
+        5,
+        7
+      ],
+      "sources": [
+        2,
+        1,
+        1,
+        1,
+        2
+      ],
+      "expected": [
+        7
+      ]
+    },
+    {
+      "case": "rollover",
+      "timestamps": [
+        4294967295,
+        4294967295,
+        0,
+        0,
+        1,
+        1
+      ],
+      "sources": [
+        2,
+        1,
+        2,
+        1,
+        1,
+        2
+      ],
+      "expected": [
+        4294967295,
+        0,
+        1
+      ]
+    },
+    {
+      "case": "ambiguous",
+      "timestamps": [
+        1,
+        1,
+        2147483649,
+        2147483649
+      ],
+      "sources": [
+        1,
+        2,
+        1,
+        2
+      ],
+      "expected": [
+        1
+      ]
+    }
+  ],
+  "viewerBinding": {
+    "currentPresentation": "commitOnce",
+    "missingAuthenticatedVideo": "covered",
+    "unverifiedHostLayout": "covered",
+    "oldAttempt": "covered",
+    "oldGeneration": "covered",
+    "incompleteCoverage": "covered",
+    "zeroPresentationTime": "covered",
+    "skippedThenRedrawn": "commitOnce",
+    "hiddenThenRedrawn": "commitOnce",
+    "windowHidden": "covered",
+    "layerReparented": "covered",
+    "ownerReplaced": "covered",
+    "ownerLostDuringReveal": "stop",
+    "coverRetained": "covered",
+    "pastDeadline": "stop",
+    "sameSizeNewLayout": "freshReceipt",
+    "rotateProtection": "freshReceipt",
+    "retireBeforeHandoff": "join"
+  },
+  "startupOnlyFallback": {
+    "validNoType33": "standardOnce",
+    "directTCPRefused": "standardOnce",
+    "udpUnavailable": "standardOnce",
+    "protectedSetupNoVideo": "standardOnce",
+    "exactGeometryUnavailable": "standardOnce",
+    "decoderCannotStart": "standardOnce",
+    "timeoutUnknownStage": "stop",
+    "darkPixels": "stop",
+    "malformedCapability": "stop",
+    "mediaIntegrity": "stop",
+    "sshTrustFailure": "stop",
+    "peerMismatch": "stop",
+    "keyMismatch": "stop",
+    "loginRejected": "stop",
+    "forwardDenied": "stop",
+    "sessionDecision": "stop",
+    "background": "stop",
+    "removed": "stop",
+    "accessLost": "stop",
+    "cancelled": "stop",
+    "unknown": "stop"
+  },
+  "handoff": {
+    "allResourcesJoinedSameHealthyParent": "standardOnce",
+    "parentLost": "stop",
+    "parentReplaced": "stop",
+    "childWatchdogFired": "stop",
+    "mediaStillOpen": "stop",
+    "displayCleanupUncertain": "stop",
+    "alreadyFellBack": "stop",
+    "lateTimer": "ignore",
+    "afterPresentation": "recoverSameEngine",
+    "afterCancellation": "stop",
+    "integrityDuringRetirement": "stop",
+    "integrityDuringStandardOpening": "stop",
+    "cancelDuringStandardOpening": "stop",
+    "revokedDuringStandardOpening": "stop",
+    "duplicateDuringStandardOpening": "standardOnce",
+    "missingStandardSupport": "stop",
+    "earlyTimer": "ignore",
+    "timerAfterVideo": "ignore",
+    "refusalDuringLogin": "stop",
+    "presentationTimeout": "stop",
+    "afterResizeTimeout": "recoverSameEngine"
+  },
+  "capability": [
+    {
+      "list": [
+        2,
+        30,
+        33
+      ],
+      "decision": "keyAndStandard"
+    },
+    {
+      "list": [
+        1,
+        33
+      ],
+      "decision": "keyOnly"
+    },
+    {
+      "list": [
+        1,
+        30
+      ],
+      "decision": "standardOnly"
+    },
+    {
+      "list": [
+        0
+      ],
+      "decision": "stop"
+    },
+    {
+      "list": [
+        1,
+        36
+      ],
+      "decision": "stop"
+    },
+    {
+      "list": [
+        2,
+        30
+      ],
+      "decision": "stop"
+    },
+    {
+      "list": [
+        1,
+        30,
+        33
+      ],
+      "decision": "stop"
+    },
+    {
+      "list": [
+        2,
+        30,
+        30
+      ],
+      "decision": "stop"
+    },
+    {
+      "list": [
+        2,
+        0,
+        30
+      ],
+      "decision": "stop"
+    }
+  ],
+  "datagramTransfer": {
+    "accepted": "transfer",
+    "rejected": "close",
+    "cancelBeforeTransfer": "close",
+    "staleBeforeTransfer": "close",
+    "secondTransfer": "ignore",
+    "beforeControl": "stop",
+    "busyPort": "standardOnce",
+    "redirect": "stop",
+    "wrongLocalPort": "stop",
+    "duplicatePort": "stop",
+    "unclassifiedError": "stop",
+    "oldGeneration": "ignore"
+  }
+}

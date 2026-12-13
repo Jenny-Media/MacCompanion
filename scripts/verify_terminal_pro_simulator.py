@@ -6,6 +6,7 @@ keys are fresh, temporary and synthetic. The user's ~/.ssh is never modified.
 """
 import argparse
 from build_cache import compiler_workspace
+import hashlib
 import os
 import json
 from pathlib import Path
@@ -19,6 +20,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def run(*args, **kw):
     return subprocess.run([str(x) for x in args], check=True, **kw)
+
+
+def add_video_qa_sources(app):
+    """Only for private QA projects. No engine dependency or route admission."""
+    settings = app['settings']['base']
+    app['sources'].append({'path': str(ROOT / 'Native/HighPerformance')})
+    settings['SWIFT_ACTIVE_COMPILATION_CONDITIONS'] += ' MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT'
+    settings['GCC_PREPROCESSOR_DEFINITIONS'] = '$(inherited) MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT=1'
+    settings['SWIFT_OBJC_BRIDGING_HEADER'] = str(ROOT / 'Native/HighPerformance/HighPerformance-Bridging-Header.h')
 
 
 def verify_external(folder):
@@ -62,6 +72,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--build', type=Path, required=True)
     parser.add_argument('--simulator', required=True)
+    profile = parser.add_mutually_exclusive_group()
+    profile.add_argument('--standard-only', action='store_true', help='Test the Standard rollback with all experimental video sources excluded.')
+    profile.add_argument('--transport', type=Path, help='Use the verified iOS transport QA package for hosted tests.')
     parser.add_argument('--test-diagnostics', choices=['on-failure', 'never'], default='on-failure')
     parser.add_argument('--screenshots', action='store_true', help='Capture synthetic recovery screens in the hosted Simulator tests')
     parser.add_argument('--duo-review', action='store_true', help='Run only the opt-in interactive, synthetic Duo comparison capture')
@@ -91,6 +104,28 @@ def execute(args, parser, compiler):
     app = spec['targets']['MacCompanionIOS']; settings = app['settings']['base']
     for source in app['sources']:
         if not Path(source['path']).is_absolute(): source['path'] = str(base / source['path'])
+    if not args.standard_only:
+        add_video_qa_sources(app)
+    if args.standard_only or args.transport:
+        from high_performance_qa_package import verify_standard_inputs, verify_inputs
+        from verify_direct_client_dependencies import verify_standard_application, verify_standard_project, sha
+        report = json.loads((base / 'build-report.json').read_bytes())
+        if (report['sdk'] != 'iphonesimulator' or Path(report['cacheWorkspace']) != compiler
+                or Path(report['evidenceRun']) != base or not report.get('managedBuildCache')
+                or report.get('screenSharingProfile') != 'standard'):
+            raise SystemExit('Expected current managed Standard simulator evidence.')
+        def checked_inputs():
+            if args.standard_only:
+                verify_standard_inputs(report, compiler / 'DerivedData')
+                return dict(report['inputs'])
+            return verify_inputs(report, compiler / 'DerivedData')[0]
+        inputs = checked_inputs()
+    if args.transport:
+        from high_performance_qa_package import add_transport, verify_transport, picture_test_support, FLAG
+        identity = hashlib.sha256((ROOT / 'spec/fixtures/ios-hp-route-probe-v1.json').read_bytes()).hexdigest()
+        package = evidence / 'TransportInputs' / identity / 'HPTransportQA'
+        package.parent.mkdir(parents=True, exist_ok=True)
+        digest = add_transport(spec, app, args.transport, package)
     bundle = 'dev.maccompanion.proqa.ios'
     settings['PRODUCT_BUNDLE_IDENTIFIER'] = bundle
     entitlements = qa / 'QA.entitlements'
@@ -107,6 +142,10 @@ def execute(args, parser, compiler):
                  ROOT / 'spec/fixtures/ios-dynamic-resolution-prototype-v1.json',
                  ROOT / 'spec/fixtures/terminal-compatibility-v1.json',
                  ROOT / 'spec/storekit/v0/LifetimePro.storekit', qa / 'synthetic-ed25519', qa / 'synthetic-ed25519.pub', qa / 'synthetic-rsa']
+    if not args.standard_only:
+        resources.append(ROOT / 'spec/fixtures/ios-high-performance-v1.json')
+    if args.transport:
+        resources.append(ROOT / 'spec/fixtures/ios-hp-route-probe-v1.json')
     spec['targets']['DirectClientTests'] = {
         'type': 'bundle.unit-test', 'platform': 'iOS',
         'sources': [{'path': str(ROOT / 'Experiments/NormalVNCViewportQA')}, {'path': str(ROOT / 'Native/ClientTests')}] + [{'path': str(p), 'buildPhase': 'resources'} for p in resources],
@@ -117,6 +156,25 @@ def execute(args, parser, compiler):
             'CODE_SIGN_IDENTITY': '-', 'CODE_SIGNING_ALLOWED': 'YES', 'CLANG_ENABLE_OBJC_ARC': 'YES',
             'HEADER_SEARCH_PATHS': [str(ROOT / 'Native/VNC')] + settings['HEADER_SEARCH_PATHS'],
             'TEST_HOST': '$(BUILT_PRODUCTS_DIR)/Mac Companion.app/Mac Companion', 'BUNDLE_LOADER': '$(TEST_HOST)'}}}
+    unit = spec['targets']['DirectClientTests']
+    test_settings = unit['settings']['base']
+    if args.standard_only:
+        unit['sources'][0]['excludes'] = ['DesktopVideoSurfaceTests.m', 'VideoPresentationQA.h',
+            'DesktopControlStreamTests.swift', 'DesktopProtectedPictureTests.swift',
+            'DesktopVideoUpdatesTests.swift', 'HighPerformanceRouteTests.swift']
+    else:
+        test_settings['SWIFT_ACTIVE_COMPILATION_CONDITIONS'] += ' MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT'
+        test_settings['SWIFT_OBJC_BRIDGING_HEADER'] = str(ROOT / 'Experiments/NormalVNCViewportQA/VideoPresentationQA.h')
+        test_settings['HEADER_SEARCH_PATHS'].insert(1, str(ROOT / 'Native/HighPerformance'))
+        test_settings['GCC_PREPROCESSOR_DEFINITIONS'] = '$(inherited) MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT=1'
+    if args.transport:
+        test_settings['SWIFT_ACTIVE_COMPILATION_CONDITIONS'] += ' ' + FLAG
+        from prepare_candidate import verify, profile
+        helper = qa / 'SyntheticPictureSupport.swift'
+        content = picture_test_support(args.transport)
+        verify(content, profile()['iosTransportQA']['picture']['testSupportSHA256'], 'test picture support')
+        helper.write_bytes(content)
+        unit['sources'].append({'path': str(helper)})
     spec['schemes'] = {'DirectClientQA': {'build': {'targets': {'MacCompanionIOS': 'all', 'DirectClientTests': 'all'}},
         'test': {'config': 'Debug', 'macroExpansion': 'MacCompanionIOS', 'targets': [{'name': 'DirectClientTests', 'parallelizable': False}],
                  'storeKitConfiguration': str(ROOT / 'spec/storekit/v0/LifetimePro.storekit')}}}
@@ -312,18 +370,49 @@ def execute(args, parser, compiler):
     run('/opt/homebrew/bin/xcodegen', 'generate', '--spec', spec_path, '--project', qa)
     lock = qa / 'DirectClientQA.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved'
     lock.parent.mkdir(parents=True, exist_ok=True); shutil.copyfile(ROOT / 'Native/Terminal/Package.resolved', lock)
+    project = qa / 'DirectClientQA.xcodeproj/project.pbxproj'
+    if args.standard_only:
+        verify_standard_project(spec_path)
+        verify_standard_project(project)
     if args.generate_only:
         print(qa / 'DirectClientQA.xcodeproj')
         return
     import time
     result = evidence / ('Results-' + str(time.time_ns()) + '.xcresult')
+    # The hosted tests, protected transport and standalone client all use
+    # Mac Companion.app. Xcode can leave a test plug-in or license in the
+    # next incremental build. Isolate products but reuse the compiler cache.
+    profile_dir = 'TransportQA' if args.transport else 'StandardQA' if args.standard_only else 'VideoQA'
+    products = compiler / 'DerivedData/Build' / profile_dir
     with (evidence / 'test.log').open('w') as log:
         run('xcodebuild', '-project', qa / 'DirectClientQA.xcodeproj', '-scheme', 'LocalBackupE2EQA' if args.local_backup_e2e else 'SavedControlsConsentQA' if args.saved_controls_ui else 'TerminalControlsQA' if args.terminal_controls_ui else 'DirectClientQA',
             '-destination', 'platform=iOS Simulator,id=' + args.simulator, '-derivedDataPath', compiler / 'DerivedData',
+            'SYMROOT=' + str(products),
             '-onlyUsePackageVersionsFromResolvedFile', '-skipPackagePluginValidation', '-parallel-testing-enabled', 'NO', '-maximum-concurrent-test-simulator-destinations', '1',
             *(['-only-testing:DirectClientTests/DuoComparisonTests/testInteractiveCapture'] if args.duo_review else []),
             *['-only-testing:' + identifier for identifier in args.only_testing],
             '-collect-test-diagnostics', args.test_diagnostics, '-resultBundlePath', result, 'test', stdout=log, stderr=subprocess.STDOUT)
+    if args.standard_only or args.transport:
+        product = products / 'Debug-iphonesimulator/Mac Companion.app'
+        if args.transport:
+            verify_transport(args.transport, package, digest, product, lock, simulator=True)
+            if helper.read_bytes() != content:
+                raise SystemExit('Picture test support changed while testing.')
+        else:
+            verify_standard_application(product)
+        if json.loads(lock.read_bytes())['pins'] != report['terminalPackagePins'] or inputs != checked_inputs():
+            raise SystemExit('QA inputs changed while testing.')
+        snapshot = evidence / (('Transport-' if args.transport else 'Standard-') + result.stem)
+        snapshot.mkdir()
+        shutil.copyfile(spec_path, snapshot / 'project.json')
+        shutil.copyfile(project, snapshot / 'project.pbxproj')
+        shutil.copyfile(evidence / 'test.log', snapshot / 'test.log')
+        (snapshot / 'report.json').write_text(json.dumps({
+            'inputs': inputs, 'transportPackageSHA256': digest if args.transport else None, 'simulator': args.simulator,
+            'binarySHA256': sha(product / 'Mac Companion'), 'normalApplicationBinarySHA256': report['normalApplicationBinarySHA256'],
+            'screenSharingProfile': 'transport' if args.transport else 'standard',
+            'result': result.name, 'releaseAdmitted': False
+        }, indent=2, sort_keys=True))
     if not args.local_backup_e2e and not args.saved_controls_ui and not args.terminal_controls_ui and not args.duo_review and not args.only_testing:
         container = subprocess.check_output(['xcrun', 'simctl', 'get_app_container', args.simulator, bundle, 'data'], text=True).strip()
         verify_external(Path(container) / 'Documents/synthetic-key-interop')

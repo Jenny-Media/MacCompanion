@@ -1,0 +1,111 @@
+--- a/Sources/RFBTransport/Session/TransportSession.swift
++++ b/Sources/RFBTransport/Session/TransportSession.swift
+@@ -5,6 +5,7 @@
+ /// Per attempt. Only fixed labels are recorded, including on early teardown.
+ public final class ProbeMilestones: @unchecked Sendable {
+     private let lock = NSLock()
++    public let displaySequence = ProbeDisplaySequence()
+     private var stages: [String] = []
+     private var moves = 0
+     public var writtenMoves: Int { lock.withLock { moves } }
+@@ -664,6 +665,7 @@
+     private let probeSecurityPolicy: VNCSecurityPolicy
+     private let milestones: ProbeMilestones?
+     private let requiresProtectedHighPerformance: Bool
++    private var probeDisplayEnvelope = false
+     private var probeVideoRTP: UInt64 = 0
+     private var probeDatagrams: UInt64 = 0
+     public var probeCounts: (Bool, Bool, UInt64, UInt64, UInt64) {
+@@ -4344,6 +4346,10 @@
+     }
+ 
+     private func handleAppleMediaDisplayInfo2(_ payload: Data) async throws {
++        if verifiedMediaControl && !virtualDisplayReleaseRequested {
++            milestones?.displaySequence.display(payload, canonical: probeDisplayEnvelope,
++                                                 width: fbWidth, height: fbHeight)
++        }
+         emitAppleRemoteSessionState(
+             from: payload,
+             source: "High Performance 0x451")
+@@ -5246,6 +5252,7 @@
+             throw error
+         }
+         sentAppleVirtualDisplay = true
++        if verifiedMediaControl { milestones?.displaySequence.command() }
+         emitAppleRemoteDisplayResizeSettled()
+         let aggregateWidth = UInt16(min(
+             Int(UInt16.max),
+@@ -5678,6 +5685,9 @@
+                         let record = try decryptAppleMediaComCryptionRecord(encryptedRecord)
+                         if !verifiedMediaControl { milestones?.add("Control record verified") }
+                         verifiedMediaControl = true
++                        probeDisplayEnvelope = appleDecryptedRFBBuffer.isEmpty &&
++                            ProbeDisplaySequence.displayEnvelope(record.payload)
++                        defer { probeDisplayEnvelope = false }
+                         dumpAppleMediaPlaintextIfRequested(record.payload)
+                         dumpAppleMediaServerRecordIfRequested(record.payload)
+                         if isAppleFileTransferRecord(record.payload) {
+@@ -6218,6 +6228,7 @@
+         }
+         let key = try channel.decryptECBBlock(wrapped.key)
+         let iv = try channel.decryptECBBlock(wrapped.iv)
++        milestones?.displaySequence.controlKey(replacing: appleMediaComCryptionChannel != nil)
+         applePreviousMediaComCryptionChannel = appleMediaComCryptionChannel
+         applePreviousMediaServerPacketID = appleMediaServerPacketID
+         appleMediaComCryptionChannel = try AppleComCryptionChannel(key: key, iv: iv)
+@@ -6251,6 +6262,7 @@
+                 let record = try previous.decryptRecord(
+                     encryptedRecord,
+                     expectedPacketID: applePreviousMediaServerPacketID)
++                milestones?.displaySequence.previousControl()
+                 applePreviousMediaServerPacketID = record.packetID &+ 1
+                 return record
+             } catch {
+@@ -6265,6 +6277,9 @@
+         }
+ 
+         let record = try channel.decryptRecord(encryptedRecord, expectedPacketID: appleMediaServerPacketID)
++        if appleMediaServerPacketID == 0 {
++            milestones?.displaySequence.controlCounter(unexpected: record.packetID != 0)
++        }
+         appleMediaServerPacketID = record.packetID &+ 1
+         return record
+     }
+@@ -6976,6 +6991,7 @@
+         try await sendAppleMediaControlPayload(configuration)
+         sentAppleMediaServerConfiguration = true
+         milestones?.add("Media configuration sent")
++        if verifiedMediaControl { milestones?.displaySequence.configuration(tiles: activeAppleMediaTilesPerFrame) }
+         log.debug("Sent Apple media server configuration message length=\(configuration.count)")
+     }
+ 
+@@ -7208,6 +7224,9 @@
+     /// ports. Returns true if a type-1 message was consumed.
+     private func handleAppleAVCServerMediaMessageIfPresent(_ payload: Data) async throws -> Bool {
+         guard let message = findAppleAVCMediaMessage(in: payload) else { return false }
++        if verifiedMediaControl && !virtualDisplayReleaseRequested {
++            milestones?.displaySequence.media(payload, kind: message.messageType)
++        }
+         guard message.messageType == 1 else { return false }
+         if virtualDisplayReleaseRequested {
+             finishVirtualDisplayRelease(confirmed: true)
+@@ -7223,6 +7242,7 @@
+         }
+ 
+         guard let transition = appleMediaGenerationTracker.beginMessageOne() else {
++            if verifiedMediaControl { milestones?.displaySequence.duplicateOffer() }
+             log.warning("Ignoring duplicate AVC media message 1 while its answer is pending")
+             return true
+         }
+@@ -8313,6 +8333,11 @@
+             probeVideoRTP &+= 1
+         }
+         let isNew = appleMediaVideoSSRCChannels[header.ssrc] == nil
++        if isNew, requiresProtectedHighPerformance, !virtualDisplayReleaseRequested {
++            milestones?.displaySequence.newVideoSource(first: appleMediaVideoSSRCChannels.isEmpty,
++                awaitingAnswer: appleMediaGenerationTracker.isAwaitingAnswer,
++                videoSocket: udpChannels.count == 2 && udpChannels[1] === channel)
++        }
+         appleMediaVideoSSRCChannels[header.ssrc] = channel
+         if isNew {
+             log.info("First video RTP for ssrc=0x\(String(header.ssrc, radix: 16))")

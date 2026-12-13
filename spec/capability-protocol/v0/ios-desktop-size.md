@@ -1,9 +1,20 @@
 # Direct iOS desktop size
 
 The direct iOS client may request a landscape virtual desktop from the built-in
-Mac Screen Sharing service. It retains SSH forwarding, host-key verification,
+Mac Screen Sharing service. Standard retains SSH forwarding, host-key verification,
 ARD authentication, foreground ownership and the existing input/frame epochs.
 No authentication, pairing, cryptographic record layer or host helper is added.
+
+The gated [High Performance route](ios-high-performance.md) must satisfy the
+same five virtual size choices, density, orientation, foreground ownership,
+viewport and input epochs. Select Standard before a key query when the
+exact target cannot be represented. Never clip, round, swap orientation or
+persist a substitution. A staged size can arrive after initial video. Keep
+that video covered until a fresh complete presentation matches the intended
+layout. A deliberate switch to Mirror uses Standard after normal retirement.
+An unsupported in-session resize preserves the last verified size and uses
+the existing recovery UI. The Standard-specific wire messages below remain
+confined to Standard.
 
 The independent bounded message-29 builder and message-13 selection vectors in
 `ios-dynamic-resolution-prototype-v1.json`, indexed by the sole fixture manifest,
@@ -30,7 +41,9 @@ rows below the projected desktop. The docked software keyboard does not contribu
 to the requested size. Measure at connection time or when explicitly choosing a
 preset. Convert the viewing area to pixels using the scene’s screen, then use the
 bounded message-29 builder to convert to density-2 points and round down to the
-four-point alignment. Preserve the aspect ratio within the supported range. For
+four-point alignment. The gated [High Performance path](ios-high-performance.md#virtual-desktop-sizing)
+adapts device-dependent dimensions for the encoder while preserving the
+original viewport for Standard. Preserve the aspect ratio within the supported range. For
 an unusually wide or tall viewport use the closest supported aspect ratio. The requested
 orientation must match the Mac’s layout for these choices. Older presets
 continue to accept host-rotated layouts. A portable backup represents the
@@ -54,10 +67,21 @@ Rotation, keyboard, composer, Fit and Zoom refit the local viewport and preserve
 the session and host window positions. On iPhone, after rotating to a different
 orientation while a verified device-size preset is active, briefly offer **Switch to
 Landscape** or **Switch to Portrait** at the bottom of the viewport. The shortcut
-disappears after five seconds or when rotating back. A tap opens a confirmation
-sheet explaining that screen sharing may pause and open windows may move. Cancel
-keeps the current desktop. Switch Display uses the same explicit resize and
-verification as Display → Desktop Size. Revalidate the connection and orientation
+disappears after three visible seconds, on explicit dismissal, on returning to desktop
+input, or when rotating back. A native keyboard frame may settle after
+the scene rotates. Allow up to three seconds for space above the keyboard
+and toolbar to fit both 44-point targets. Recheck eligibility before showing
+the suggestion. Start the display timer when both controls first fit.
+Further layout changes must not extend it or revive a dismissed suggestion.
+Dismissal never resizes or consumes the next
+desktop gesture. A tap on the switch action opens a confirmation
+sheet explaining that screen sharing may pause or reconnect and open windows may move. Cancel
+keeps the current desktop. On Standard, switch orientations in place. Keep the
+same SSH connection and any active transfers. The first virtual display
+descriptor must accommodate both orientations even if the first mode is
+short on one axis. Only the requested mode determines the active size.
+Preserve the previous verified preference until matching fresh pixels arrive.
+Revalidate the connection, target dimensions and orientation
 before sending the resize. Evaluate the rotation shortcut after layout releases
 any active pointer gesture. The Desktop Size checkmark follows the active
 verified host geometry and identifies one active preset. If the locally
@@ -73,7 +97,10 @@ the entire shared area is visible, including when it is letterboxed, or Cropped
 view when an edge is clipped. Wait for a usable frame after a stream switch.
 The upper-right badge shows a small schematic of the visible portion and can
 appear alongside the rotation shortcut. It fades after two seconds and takes no
-layout space.
+layout space. Only the **Fit** button in a cropped view receives touches.
+It applies the existing local Fit to Window action without resizing the Mac,
+changing displays or restarting the session. Keep the button unavailable
+while pinching, during a transition or in a viewport too small for the target.
 During a pinch the badge reappears and tracks the visible portion. It fades two
 seconds after the gesture ends. User-initiated smart zoom and Fit to Window
 also bring it back. Repeated frames, panning alone, and automatic viewport
@@ -157,6 +184,12 @@ A fresh Virtual Display connection to a verified Apple Screen Sharing protocol
 requests a single pixel at the origin to solicit display metadata. Retain that
 rectangle for routine pulls while waiting for the first layout, including after
 an explicit full refresh retry. Each retry requests the whole canvas once.
+While awaiting the source layout for an initial Apple Virtual Display request,
+the one-pixel probe alone keeps the ordinary eight-second baseline limit.
+If additional new pixels are being decoded, allow up to twenty seconds from
+the start of that baseline, expiring after eight seconds without new coverage.
+Repeated pixels do not count. This does not extend any existing layout
+deadline, permit a partial image, send another login or enable input.
 An already virtual desktop still receives its complete new image. Mirror and
 non-Apple connections use their normal initial update.
 On a fresh authenticated Apple owner, a Virtual Display handoff may issue its

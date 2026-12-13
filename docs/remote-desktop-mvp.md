@@ -68,8 +68,8 @@ are the two mouse modes; hold-and-move provides dragging in either mode.
 This direct development implementation connects to validated local IPv4/IPv6
 and shared-address-space IPv4 endpoints, including Tailscale addresses. Both devices
 need an active private VPN route for remote access. Automatic address fallback stops
-after the first TCP connection, before Mac authentication. It uses the existing pinned LibVNCClient Apple ARD login implementation.
-Transport revision: 2026-10-09. The iOS client dials the saved SSH port with
+after the first TCP connection, before Mac authentication. Standard uses the existing pinned LibVNCClient Apple ARD login implementation.
+For Standard, the iOS client dials the saved SSH port with
 validated numeric addresses, verifies the Mac's SSH host key, and opens one
 `direct-tcpip` channel to 127.0.0.1 on the saved Screen Sharing port. SSH encrypts
 the full desktop and input stream. No plaintext fallback or local TCP listener
@@ -81,6 +81,20 @@ the saved or entered Mac account/password; Terminal keys are not silently reused
 The app does not provide a public relay or direct public endpoint connection.
 Production Simulator, physical-device, licensing and distribution acceptance
 remain separate gates; a passing standalone tunnel probe is not release admission.
+
+### Automatic High Performance on iPhone and iPad, gated decision
+
+Keep one Screen Sharing action and the current login and display choices.
+For a fresh eligible Virtual Display, the [High Performance contract](../spec/capability-protocol/v0/ios-high-performance.md)
+permits one direct protected desktop verified through the same Mac's SSH
+connection. A confirmed compatibility or media availability failure at
+startup may permit one Standard start after full retirement. Trust, login
+and integrity failures stop the attempt. Keep Mirror and Trackpad & Keyboard
+on Standard. Keep Files on the same SSH connection. Adapt video quality
+within an established session and keep the existing recovery experience.
+Only Connection Details identifies the active engine. No engine preferences,
+history, new helper or audio playback. The shipping build remains Standard
+until review, rollback, feature parity and physical acceptance pass.
 
 Observe/Act, custom session confirmations, alternate host engines, vendor relays,
 accounts, helper installation and audio are outside this MVP. File transfer is
@@ -249,9 +263,14 @@ Each remote session has one exit action returning to My Macs.
 Desktop and Terminal entry automatically start one connection attempt when a
 usable saved login is available. An incomplete login shows account fields and one
 Connect action. Active attempts show concise progress and Cancel; setup and
-connection explanations live in Connection Details. Login failures appear inline
-above retained fields; detailed explanations and fixed diagnostics remain available
-under Connection Details. Confirmed SSH-key rejection offers Set Up Key and Use
+connection explanations live in Connection Details. During sign-in the card
+distinguishes the address being tried from configured alternatives and shows
+ports and encryption progress. Login failures appear above retained fields.
+On iOS, desktop failures show the stage on the collapsed card. Expanding it
+reveals configured routes, ports and Copy Summary. The summary includes the
+Mac name, addresses and submitted username. It never includes passwords, keys
+or tokens. Editing credentials or retrying clears the failure.
+Confirmed SSH-key rejection offers Set Up Key and Use
 Password without claiming that a missing public key is the only possible cause.
 The layout scrolls for the keyboard or large text and keeps the same grouped
 credential rows across compact and roomy layouts. SSH identity verification still
@@ -592,7 +611,7 @@ fresh pixels; a virtual layout alone does not identify another viewer. Failed
 changes keep the saved mode, retain their specific error and allow explicit retry.
 Choose Display requests a host-selected stream using validated IDs. It retains the
 monitor catalogue, requires fresh matching layout/pixels, and never saves a failed
-selection. UDP/video transport and codec negotiation are unchanged and deferred.
+selection. Standard retains its existing transport and codec negotiation.
 
 ### iOS unlock and connection presentation
 

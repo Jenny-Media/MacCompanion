@@ -2,6 +2,7 @@
 """Admit only the hash-pinned direct-client development dependency graph."""
 import hashlib
 import json
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -14,6 +15,31 @@ CLOUD_RESOLVED = 'Native/iOSCloud/MacCompanionCloud.xcodeproj/project.xcworkspac
 
 def sha(path): return hashlib.sha256(path.read_bytes()).hexdigest()
 
+def verify_standard_project(path):
+    """Keep experimental inputs out even when a project digest is refreshed."""
+    project = path.read_text()
+    for marker in ('MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT', 'MACCOMPANION_HEVC_DECODER_QA',
+                   'MACCOMPANION_PROTECTED_TRANSPORT_QA', 'MACCOMPANION_DEVICE_TRIAL',
+                   'DesktopDeviceTrial', 'Native/HighPerformance',
+                   'HighPerformanceRouteProbe', 'HPTransportQA', 'HPVideoQA',
+                   'RFBTransport', 'RFBRendering', 'rootshell-vnc'):
+        if marker in project:
+            raise ValueError(f'Unexpected {marker} in Standard project {path.name}')
+
+def verify_standard_application(app):
+    """Inspect the unstripped Debug executable. Reject missing symbol evidence."""
+    symbols = subprocess.check_output(['xcrun', 'nm', '-U', app / 'Mac Companion'])
+    required = (b'_OBJC_CLASS_$_CompanionVNCViewer', b'_OBJC_CLASS_$_CompanionVNCSession',
+                b'DirectDesktopSSHTunnel')
+    excluded = (b'HighPerformanceStartup', b'HighPerformanceVideo', b'_OBJC_CLASS_$_DesktopVideoSurface',
+                b'DesktopControlStream', b'DesktopProtected', b'DesktopReplayWindow',
+                b'DesktopHEVCDecoder', b'DesktopLaunchMetrics', b'DesktopPresentationMetrics',
+                b'RFBTransport', b'RFBRendering', b'VideoStreamManager')
+    if not all(marker in symbols for marker in required):
+        raise ValueError('Missing Standard viewer, session or SSH symbols in development app.')
+    if any(marker in symbols for marker in excluded) or (app / 'RootshelLVNC-LICENSE.txt').exists():
+        raise ValueError('Unexpected High Performance dependency in Standard development app.')
+
 def validate_cloud(policy, root=ROOT):
     assert set(policy) == {'projectFiles', 'resolvedLockfilePath', 'unusedPinsAllowedToBeOmitted'}
     assert set(policy['projectFiles']) == {CLOUD_PROJECT, CLOUD_SPEC}
@@ -21,6 +47,7 @@ def validate_cloud(policy, root=ROOT):
     assert policy['unusedPinsAllowedToBeOmitted'] == ['colorizeswift']
     for relative, digest in policy['projectFiles'].items():
         assert not (root / relative).is_symlink() and sha(root / relative) == digest
+        verify_standard_project(root / relative)
     assert not (root / CLOUD_RESOLVED).is_symlink()
     expected = {p['identity']: p for p in json.loads((root / RESOLVED).read_text())['pins']}
     pins = json.loads((root / CLOUD_RESOLVED).read_text())['pins']

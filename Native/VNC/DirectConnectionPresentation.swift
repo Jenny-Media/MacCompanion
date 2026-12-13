@@ -159,16 +159,188 @@ struct DirectConnectionFooter<Actions: View>: View {
 struct DirectConnectionDisclosure<Content: View>: View {
     @Binding var isExpanded: Bool
     let identifier: String
+    var stage: Int? = nil
     @ViewBuilder var content: () -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
-        DisclosureGroup(isExpanded: $isExpanded.animation(reduceMotion ? nil : .easeInOut(duration: 0.22))) {
-            content().padding(.top, 8)
-        } label: {
-            Text("Connection Details").frame(minHeight: 44)
-                .accessibilityIdentifier(identifier)
-                .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
-        }.font(.subheadline).tint(.blue)
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { isExpanded.toggle() }
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "info.circle").font(.body).foregroundStyle(.blue)
+                    ViewThatFits(in: .horizontal) {
+                        HStack { title.fixedSize(); Spacer(minLength: 4); badge.fixedSize() }
+                        VStack(alignment: .leading, spacing: 5) { title; badge }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    Image(systemName: "chevron.down").font(.caption.bold())
+                        .foregroundStyle(.secondary).rotationEffect(.degrees(isExpanded ? 180 : 0))
+                }
+                .padding(.vertical, 12).frame(minHeight: 50).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(identifier)
+            .accessibilityLabel(stage.map { "Connection Details, Stage \($0)" } ?? "Connection Details")
+            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+            if isExpanded {
+                Divider()
+                VStack(alignment: .leading, spacing: 8) { content() }
+                    .padding(.vertical, 10).transition(.opacity)
+            }
+        }
+        .font(.subheadline).padding(.horizontal, 16)
+        .background(Color(uiColor: DirectConnectionStyle.field), in: RoundedRectangle(cornerRadius: 18))
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    private var title: some View {
+        Text("Connection Details").fontWeight(.medium).multilineTextAlignment(.leading)
+    }
+    @ViewBuilder private var badge: some View {
+        if let stage {
+            Text("Stage \(stage)").font(.caption.weight(.medium)).monospacedDigit()
+                .foregroundStyle(.secondary).padding(.horizontal, 9).padding(.vertical, 4)
+                .background(.quaternary, in: Capsule())
+        }
+    }
+}
+
+/// Fixed labels only. The login summary must never contain system error text.
+struct DirectRouteReport: Equatable {
+    let outcome: CompanionVNCRouteResult
+    let elapsedMS: Int
+
+    var detail: String {
+        let label: String
+        switch outcome {
+        case .connected: label = "TCP connected"
+        case .notFound: label = "Name not found"
+        case .lookupTimeout: label = "Name lookup timed out"
+        case .lookupFailed: label = "Name lookup failed"
+        case .excluded: label = "No supported private address"
+        case .refused: label = "Connection refused"
+        case .unreachable: label = "Network unreachable"
+        case .denied: label = "Network access denied"
+        case .timedOut: label = "TCP connection timed out"
+        case .socketFailed: label = "TCP connection failed"
+        case .cancelled: label = "Canceled"
+        @unknown default: label = "Connection failed"
+        }
+        return label + " · " + (elapsedMS == 0 ? "<1 ms" : "\(elapsedMS) ms")
+    }
+}
+
+/// Only a running attempt has a current route. Configured destinations on the
+/// login form are never represented as connected or verified.
+struct DirectConnectionRouteRows: View {
+    let addresses: [String]
+    let sshPort: Int
+    let screenSharingPort: Int?
+    var progress: DirectConnectionProgressState? = nil
+    var attempted: [String] = []
+    var reports: [String: DirectRouteReport] = [:]
+
+    var body: some View {
+        if let trying = progress?.routeAddress {
+            row("Trying", value: trying, report: progress?.routeReports[trying])
+        }
+        ForEach(Array(addresses.enumerated()), id: \.offset) { index, address in
+            if address != progress?.routeAddress {
+                let label = index == 0 ? "Preferred address" : "Fallback \(index)"
+                let routes = progress?.attemptedAddresses ?? attempted
+                let status = routes.contains(address) ? " · Tried" : (progress == nil && !routes.isEmpty ? " · Not tried" : "")
+                row(label + status, value: address, report: (progress?.routeReports ?? reports)[address])
+            }
+        }
+        if !addresses.isEmpty || progress?.routeAddress != nil { Divider() }
+        row("Remote Login", value: "SSH \(sshPort)")
+        if let screenSharingPort { row("Screen Sharing", value: "Port \(screenSharingPort)") }
+        if let progress {
+            row("Encryption", value: progress.encrypted ? "Encrypted" : "Establishing…")
+        }
+    }
+
+    @ViewBuilder private func row(_ label: String, value: String, report: DirectRouteReport? = nil) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(label).foregroundStyle(.secondary).fixedSize()
+                Spacer(minLength: 0)
+                Text(value).fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(label).foregroundStyle(.secondary)
+                Text(value).fixedSize(horizontal: false, vertical: true)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }.accessibilityElement(children: .combine)
+        if let report {
+            Text(report.detail).font(.footnote).monospacedDigit().foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// The credential editors stay mounted across failures. Give each failure its
+/// own disclosure and copy feedback, even when the next attempt stops at the
+/// same stage.
+@objc(DesktopLoginDetails) @MainActor @Observable final class DesktopLoginDetails: NSObject {
+    @objc private(set) var snapshot: DesktopConnectionSnapshot?
+    @objc var expanded = false
+
+    @objc func reset(_ snapshot: DesktopConnectionSnapshot?) {
+        expanded = false
+        self.snapshot = snapshot
+    }
+
+    @objc(controllerWithCopy:layoutChanged:)
+    func controller(copy: @escaping @MainActor () -> Bool,
+                    layoutChanged: @escaping @MainActor () -> Void) -> UIViewController {
+        let view = DesktopLoginDetailsView(details: self, copy: copy).directAppearance()
+        let host = DesktopLoginDetailsHost(rootView: view)
+        host.layoutChanged = layoutChanged
+        host.sizingOptions = .intrinsicContentSize
+        host.view.backgroundColor = .clear
+        return host
+    }
+}
+
+/// The form scrolls in UIKit. Wait for its actual child bounds, since SwiftUI
+/// can report its requested height before the enclosing stack has resized.
+private final class DesktopLoginDetailsHost<Content: View>: UIHostingController<Content> {
+    var layoutChanged: (@MainActor () -> Void)?
+    private var lastSize = CGSize.zero
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        guard view.bounds.size != lastSize else { return }
+        lastSize = view.bounds.size
+        Task { @MainActor [weak self] in self?.layoutChanged?() }
+    }
+}
+
+private struct DesktopLoginDetailsView: View {
+    @Bindable var details: DesktopLoginDetails
+    let copy: @MainActor () -> Bool
+
+    var body: some View {
+        if let snapshot = details.snapshot, let stage = snapshot.stage {
+            DirectConnectionDisclosure(isExpanded: $details.expanded, identifier: "mac-login-details", stage: stage) {
+                if stage == 7 || stage == 8 {
+                    Text("Check this account’s Screen Sharing access.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Divider()
+                }
+                DirectConnectionRouteRows(addresses: snapshot.addresses, sshPort: snapshot.sshPort,
+                                          screenSharingPort: snapshot.screenPort, attempted: snapshot.attemptedAddresses,
+                                          reports: snapshot.routeReports)
+                Divider()
+                VStack(spacing: 2) {
+                    DesktopSummaryButton {
+                        details.snapshot === snapshot && details.expanded && copy()
+                    }.buttonStyle(.plain).foregroundStyle(.blue)
+                    DesktopSummaryDisclosure()
+                }
+            }
+            .id(ObjectIdentifier(snapshot))
+        }
     }
 }
 
@@ -188,6 +360,8 @@ struct DirectConnectionDisclosure<Content: View>: View {
     private(set) var encrypted = false
     private(set) var restoresDisplays = false
     @objc private(set) var routeAddress: String?
+    @objc private(set) var attemptedAddresses: [String] = []
+    private(set) var routeReports: [String: DirectRouteReport] = [:]
     private(set) var startedAt = ProcessInfo.processInfo.systemUptime
 
     @objc var tryingAddressText: String? {
@@ -197,10 +371,21 @@ struct DirectConnectionDisclosure<Content: View>: View {
     @objc(beginWaitingForDisplays:) func begin(waitingForDisplays: Bool) {
         attempt = UUID(); startedAt = ProcessInfo.processInfo.systemUptime
         routeAddress = nil
+        attemptedAddresses = []
+        routeReports = [:]
         restoresDisplays = waitingForDisplays; encrypted = false
         stage = waitingForDisplays ? .restoringDisplays : .contacting
     }
-    @objc func recordRouteAddress(_ address: String?) { routeAddress = address }
+    @objc func recordRouteAddress(_ address: String?) {
+        routeAddress = address
+        if let address, attemptedAddresses.count < 8, !attemptedAddresses.contains(address) {
+            attemptedAddresses.append(address)
+        }
+    }
+    @objc func recordRoute(_ address: String, outcome: CompanionVNCRouteResult, elapsedMS: Int) {
+        guard routeAddress == address, attemptedAddresses.contains(address), routeReports[address] == nil else { return }
+        routeReports[address] = DirectRouteReport(outcome: outcome, elapsedMS: max(0, elapsedMS))
+    }
     func advance(to next: Stage) {
         guard next.rawValue > stage.rawValue else { return }
         stage = next
@@ -254,7 +439,7 @@ struct DirectConnectionProgress: View {
     var screenSharingPort: Int? = nil
     let cancel: () -> Void
     var contentHeightChanged: (CGFloat) -> Void = { _ in }
-    @State private var detailsExpanded = false
+    @State var detailsExpanded = false
     @State private var headerHeight: CGFloat = 0
     @State private var statusHeight: CGFloat = 0
     @State private var footerHeight: CGFloat = 0
@@ -297,7 +482,10 @@ struct DirectConnectionProgress: View {
                                 .opacity(seconds >= 5 ? 1 : 0).accessibilityHidden(seconds < 5)
                                 .accessibilityIdentifier("connection-progress-elapsed")
                         }
-                        DirectConnectionDisclosure(isExpanded: $detailsExpanded, identifier: "connection-progress-details") { details }
+                        DirectConnectionDisclosure(isExpanded: $detailsExpanded, identifier: "connection-progress-details") {
+                            DirectConnectionRouteRows(addresses: addresses, sshPort: sshPort,
+                                screenSharingPort: screenSharingPort, progress: progress)
+                        }
                     }.frame(maxWidth: .infinity).padding(.vertical, 4)
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("connection-progress-status")
@@ -339,34 +527,6 @@ struct DirectConnectionProgress: View {
             .accessibilityElement(children: .combine)
             .accessibilityValue(step.status == .complete ? "Complete" : step.status == .active ? "In progress" : "Pending")
             .accessibilityIdentifier("connection-progress-step-\(step.id)")
-    }
-    private var details: some View {
-        VStack(spacing: 0) {
-            ForEach(addresses, id: \.self) { address in
-                let label = progress.routeAddress == address ? "Trying" :
-                    (address == addresses.first ? "Preferred address" : "Fallback address")
-                detailRow(label, value: address)
-            }
-            detailRow("Remote Login", value: "SSH · \(sshPort)")
-            if let screenSharingPort { detailRow("Screen Sharing", value: "Port \(screenSharingPort)") }
-            detailRow("Encryption", value: progress.encrypted ? "Encrypted" : "Establishing…", last: true)
-        }.background(Color(uiColor: DirectConnectionStyle.field), in: RoundedRectangle(cornerRadius: 16))
-    }
-    private func detailRow(_ label: String, value: String, last: Bool = false) -> some View {
-        VStack(spacing: 0) {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: 16) {
-                    Text(label).foregroundStyle(.secondary).fixedSize()
-                    Spacer(minLength: 0)
-                    Text(value).multilineTextAlignment(.trailing).fixedSize(horizontal: true, vertical: false)
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(label).foregroundStyle(.secondary)
-                    Text(value).fixedSize(horizontal: false, vertical: true)
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }.font(.subheadline).padding(14)
-            if !last { Divider().padding(.leading, 14) }
-        }.accessibilityElement(children: .combine)
     }
 }
 

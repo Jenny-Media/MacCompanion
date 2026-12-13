@@ -1,0 +1,126 @@
+diff --git a/Sources/RFBProtocol/Logging/VNCDiagnostics.swift b/Sources/RFBProtocol/Logging/VNCDiagnostics.swift
+--- a/Sources/RFBProtocol/Logging/VNCDiagnostics.swift
++++ b/Sources/RFBProtocol/Logging/VNCDiagnostics.swift
+@@ -3,15 +3,8 @@
+ /// Central policy for diagnostics that may expose remote-screen contents,
+ /// credentials, input, endpoints, or raw protocol/media bytes.
+ package enum VNCDiagnostics {
+-    /// Sensitive diagnostics exist only in developer builds and remain off
+-    /// until their individual environment switch is explicitly configured.
+-    package static var allowsSensitiveDiagnostics: Bool {
+-        #if DEBUG
+-        true
+-        #else
+-        false
+-        #endif
+-    }
++    /// No sensitive diagnostics in the isolated package, including Debug.
++    package static var allowsSensitiveDiagnostics: Bool { false }
+
+     package static func value(
+         for key: String,
+diff --git a/Sources/RFBProtocol/Logging/VNCLogger.swift b/Sources/RFBProtocol/Logging/VNCLogger.swift
+--- a/Sources/RFBProtocol/Logging/VNCLogger.swift
++++ b/Sources/RFBProtocol/Logging/VNCLogger.swift
+@@ -39,59 +39,16 @@
+     }
+ }
+
+-/// Process-wide fan-out for every ``VNCLogger`` record.
+-///
+-/// os.log is the primary sink and is unaffected by this. The relay exists so a
+-/// host application can additionally persist the VNC log stream somewhere a
+-/// user can retrieve it from a device, which os.log's `.private` records do not
+-/// allow. Nothing is relayed until a host installs a sink.
++/// Keep source compatibility with the pinned library. This isolated
++/// package has no host log channel and never retains an installed sink.
+ public enum VNCLogRelay {
+-    /// `(level, category, message)`. Invoked on whatever thread logged, so the
+-    /// sink must be cheap and thread-safe; buffer or hop internally if not.
+     public typealias Sink = @Sendable (VNCLogLevel, String, String) -> Void
+-
+-    private struct State {
+-        var sink: Sink?
+-        var minimumLevel: VNCLogLevel = .info
+-    }
+-
+-    private static let state = OSAllocatedUnfairLock(initialState: State())
+-
+-    /// Install (or, with `nil`, remove) the host sink. Records below
+-    /// `minimumLevel` are dropped before the sink is called, so leaving the
+-    /// default at `.info` keeps the per-frame debug traffic out of the relay.
+-    public static func install(minimumLevel: VNCLogLevel = .info, sink: Sink?) {
+-        state.withLock { current in
+-            current.sink = sink
+-            current.minimumLevel = minimumLevel
+-        }
+-    }
+-
+-    /// Whether a sink is currently installed. Callers can use this to skip
+-    /// building an expensive diagnostic string that only the relay would read.
+-    public static var isInstalled: Bool {
+-        state.withLock { $0.sink != nil }
+-    }
+-
+-    static func emit(_ level: VNCLogLevel, category: String, message: @autoclosure () -> String) {
+-        let sink = state.withLock { current -> Sink? in
+-            guard let sink = current.sink, level >= current.minimumLevel else {
+-                return nil
+-            }
+-            return sink
+-        }
+-        guard let sink else { return }
+-        sink(level, category, message())
+-    }
++    public static func install(minimumLevel: VNCLogLevel = .info, sink: Sink?) {}
++    public static var isInstalled: Bool { false }
++    static func emit(_ level: VNCLogLevel, category: String, message: @autoclosure () -> String) {}
+ }
+
+-// MARK: - Logger
+-
+-/// A lightweight logging facade for VNC protocol components.
+-///
+-/// Wraps `os.Logger` with category-based routing and optional hex-dump
+-/// output in DEBUG builds. Every record is additionally offered to
+-/// ``VNCLogRelay`` so a host can persist the stream to a file.
++/// The system logger is also disabled in this package.
+ public struct VNCLogger: Sendable {
+
+     // MARK: - Subsystem
+diff --git a/Tests/RFBProtocolTests/VNCDiagnosticsTests.swift b/Tests/RFBProtocolTests/VNCDiagnosticsTests.swift
+--- a/Tests/RFBProtocolTests/VNCDiagnosticsTests.swift
++++ b/Tests/RFBProtocolTests/VNCDiagnosticsTests.swift
+@@ -2,23 +2,12 @@
+ @testable import RFBProtocol
+
+ final class VNCDiagnosticsTests: XCTestCase {
+-    func testSensitiveDiagnosticsFollowBuildConfiguration() {
++    func testSensitiveDiagnosticsStayDisabledInEveryBuild() {
+         let environment = [
+             "ROOTSHELL_VNC_TRACE_PROTOCOL_BYTES": "1",
+             "ROOTSHELL_VNC_DUMP_MEDIA_TCP": "/tmp/media.dump",
+         ]
+
+-        #if DEBUG
+-        XCTAssertTrue(VNCDiagnostics.allowsSensitiveDiagnostics)
+-        XCTAssertTrue(VNCDiagnostics.isEnabled(
+-            "ROOTSHELL_VNC_TRACE_PROTOCOL_BYTES",
+-            environment: environment))
+-        XCTAssertEqual(
+-            VNCDiagnostics.value(
+-                for: "ROOTSHELL_VNC_DUMP_MEDIA_TCP",
+-                environment: environment),
+-            "/tmp/media.dump")
+-        #else
+         XCTAssertFalse(VNCDiagnostics.allowsSensitiveDiagnostics)
+         XCTAssertFalse(VNCDiagnostics.isEnabled(
+             "ROOTSHELL_VNC_TRACE_PROTOCOL_BYTES",
+@@ -26,7 +15,6 @@
+         XCTAssertNil(VNCDiagnostics.value(
+             for: "ROOTSHELL_VNC_DUMP_MEDIA_TCP",
+             environment: environment))
+-        #endif
+     }
+
+     func testMissingAndEmptySettingsStayDisabled() {

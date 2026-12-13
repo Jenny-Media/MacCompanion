@@ -1,5 +1,6 @@
 #import <XCTest/XCTest.h>
 #import "CompanionVNCViewer.h"
+#import "PresentedDesktop.h"
 #import "CompanionVNCDisplayPicker.h"
 #import <rfb/rfbclient.h>
 
@@ -99,10 +100,30 @@
     [viewer applyViewportRatio:2 center:CGPointMake(.65, .5)];
     XCTAssertFalse(badge.hidden);
     XCTAssertEqualObjects(label.text, @"Cropped view");
+    UIButton *fit = [badge valueForKey:@"fit"];
+    XCTAssertTrue(fit.hidden);
+    [fit sendActionsForControlEvents:UIControlEventTouchUpInside];
+    XCTAssertEqualObjects(label.text, @"Cropped view");
     [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:2.25]];
     XCTAssertFalse(badge.hidden);
     pinch.sampleState = UIGestureRecognizerStateEnded;
     [viewer desktopZoomGestureChanged:pinch];
+    [viewer.view layoutIfNeeded];
+    XCTAssertFalse(fit.hidden);
+    XCTAssertGreaterThanOrEqual(fit.bounds.size.width, 44);
+    XCTAssertGreaterThanOrEqual(fit.bounds.size.height, 44);
+    CGPoint center = [fit convertPoint:CGPointMake(CGRectGetMidX(fit.bounds), CGRectGetMidY(fit.bounds)) toView:viewer.view];
+    XCTAssertEqual([viewer.view hitTest:center withEvent:nil], fit);
+    CGPoint text = [label convertPoint:CGPointMake(CGRectGetMidX(label.bounds), CGRectGetMidY(label.bounds)) toView:viewer.view];
+    UIScrollView *canvas = [viewer valueForKey:@"canvas"];
+    XCTAssertTrue([[viewer.view hitTest:text withEvent:nil] isDescendantOfView:canvas]);
+    [fit sendActionsForControlEvents:UIControlEventTouchUpInside];
+    XCTAssertTrue(fit.hidden);
+    XCTAssertFalse(badge.userInteractionEnabled);
+    XCTAssertEqualObjects(label.text, @"Full desktop visible");
+    XCTAssertEqualWithAccuracy(canvas.zoomScale, canvas.minimumZoomScale, .001);
+    XCTAssertEqual(session.sent.count, 0);
+    XCTAssertEqual(viewer.session, session);
     NSPredicate *hidden = [NSPredicate predicateWithFormat:@"hidden == YES"];
     XCTestExpectation *dismissed = [self expectationForPredicate:hidden evaluatedWithObject:badge handler:nil];
     [self waitForExpectations:@[dismissed] timeout:4];
@@ -346,6 +367,8 @@
     CompanionVNCViewer *viewer = [CompanionVNCViewer new]; viewer.pointerSpeed = 1; [viewer loadViewIfNeeded];
     viewer.view.frame = CGRectMake(0, 0, 440, 956); [viewer.view layoutIfNeeded];
     ViewportSession *session = [ViewportSession new]; session.sent = [NSMutableArray new]; viewer.session = session;
+    PreparePresentedDesktop(session);
+    XCTAssertTrue(session.ordinaryControlInputAvailable);
     [viewer frame:[self syntheticFrame:CGSizeMake(800, 600)]];
     [(UIView *)[viewer valueForKey:@"login"] setHidden:YES];[viewer updateConnectionChrome];
     [viewer receivedCursor:nil hotspot:CGPointZero position:CGPointMake(200, 100) known:YES];
@@ -438,6 +461,8 @@
     [viewer loadViewIfNeeded]; viewer.view.frame = CGRectMake(0, 0, 440, 956);
     [viewer.view setNeedsLayout]; [viewer.view layoutIfNeeded];
     ViewportSession *session = [ViewportSession new]; session.sent = [NSMutableArray new]; viewer.session = session;
+    PreparePresentedDesktop(session);
+    XCTAssertTrue(session.ordinaryControlInputAvailable);
     viewer.displayLayout = @{@"aspectRatio": main[@"aspect"], @"views": @[]};
     UIImage *frame = [self syntheticFrame:CGSizeMake([f[0] doubleValue], [f[1] doubleValue])];
     [viewer frame:frame];
@@ -490,6 +515,8 @@
     CompanionVNCViewer *viewer = [CompanionVNCViewer new]; [viewer loadViewIfNeeded];
     viewer.view.frame = CGRectMake(0, 0, 440, 956); [viewer.view setNeedsLayout]; [viewer.view layoutIfNeeded];
     ViewportSession *session = [ViewportSession new]; session.sent = [NSMutableArray new]; viewer.session = session;
+    PreparePresentedDesktop(session);
+    XCTAssertTrue(session.ordinaryControlInputAvailable);
     viewer.displayLayout = @{@"aspectRatio": main[@"aspect"], @"views": @[]};
     [viewer frame:[self syntheticFrame:CGSizeMake([f[0] doubleValue], [f[1] doubleValue])]];
     [viewer selectDisplay:@{@"title": @"Synthetic Display", @"x": n[0], @"y": n[1], @"width": n[2], @"height": n[3]}];

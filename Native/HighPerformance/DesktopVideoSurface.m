@@ -1,0 +1,279 @@
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+#import "DesktopVideoSurface.h"
+#import "Mac_Companion-Swift.h"
+#import "../VNC/CompanionVNCFramebufferBounds.h"
+#import <CoreImage/CoreImage.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
+
+@interface DesktopVideoBand ()
+@property(nonatomic) CIImage *image;
+@property(nonatomic) CGRect rect;
+@property(nonatomic) NSUUID *generation;
+@property(nonatomic) uint64_t update;
+@end
+
+@implementation DesktopVideoBand
+- (instancetype)initWithBuffer:(CVPixelBufferRef)buffer origin:(CGPoint)origin
+                    generation:(NSUUID *)generation update:(uint64_t)update {
+    if ((self = [super init])) {
+        _generation = generation;
+        _update = update;
+        _rect = (CGRect){origin, {CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer)}};
+        if ([DesktopVideoPixelFormat acceptsBuffer:buffer]) {
+            _image = [CIImage imageWithCVPixelBuffer:buffer];
+            if (!CGRectEqualToRect(_image.extent, (CGRect){CGPointZero, _rect.size})) _image = nil;
+        }
+    }
+    return self;
+}
+@end
+
+static BOOL ValidPixels(CGSize size) {
+    size_t bytes;
+    return size.width > 0 && size.height > 0 && size.width <= 16384 && size.height <= 16384
+        && floor(size.width) == size.width && floor(size.height) == size.height
+        && CompanionVNCFramebufferByteCount((int)size.width, (int)size.height, &bytes);
+}
+
+static BOOL ValidCrop(CGRect rect, CGSize size) {
+    return ValidPixels(rect.size) && isfinite(rect.origin.x) && isfinite(rect.origin.y)
+        && rect.origin.x == floor(rect.origin.x) && rect.origin.y == floor(rect.origin.y)
+        && CGRectContainsRect((CGRect){CGPointZero, size}, rect);
+}
+
+@implementation DesktopVideoSurface {
+    CAMetalLayer *_display;
+    CIContext *_context;
+    id<MTLCommandQueue> _commands;
+    dispatch_queue_t _render;
+    dispatch_group_t _work;
+    NSUUID *_generation;
+    NSMutableDictionary<NSNumber *, CIImage *> *_pending;
+    CIImage *_coveredImage;
+    uint64_t _drawEpoch;
+    CIImage *_shown;
+    uint64_t _lastSubmitted, _lastPresented;
+    BOOL _submitted;
+    CFTimeInterval _lastTime;
+}
+@synthesize pixelSize = _pixelSize, retired = _retired;
+
+- (instancetype)initWithPixelSize:(CGSize)size generation:(NSUUID *)generation {
+    if (!ValidPixels(size) || !generation) return nil;
+    if ((self = [super init])) {
+        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+        _commands = [device newCommandQueueWithMaxCommandBufferCount:2];
+        if (!_commands) return nil;
+        _pixelSize = size;
+        _generation = generation;
+        _pending = [NSMutableDictionary new];
+        _render = dispatch_queue_create("MacCompanion.desktop.render", DISPATCH_QUEUE_SERIAL);
+        _work = dispatch_group_create();
+        _context = [CIContext contextWithMTLCommandQueue:_commands options:@{kCIContextCacheIntermediates: @NO}];
+        if (!_context) return nil;
+        _display = [CAMetalLayer layer];
+        _display.device = device;
+        _display.framebufferOnly = NO;
+        _display.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        _display.opaque = YES;
+        _display.drawableSize = size;
+        CGColorSpaceRef color = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        _display.colorspace = color;
+        CGColorSpaceRelease(color);
+    }
+    return self;
+}
+
+- (CALayer *)layer { return _display; }
+- (BOOL)isPresented { return !_retired && _shown != nil; }
+- (NSUInteger)pendingCount { return _pending.count; }
+
+// Require an exact, non-overlapping tiling of this generation. Core Image
+// has a bottom-left origin. Decoder offsets start at the top of the Mac.
+- (CIImage *)compose:(NSArray<DesktopVideoBand *> *)bands {
+    if (!bands.count || bands.count > 32) return nil;
+    NSUInteger covered = 0;
+    CIImage *result = nil;
+    for (NSUInteger i = 0; i < bands.count; i++) {
+        DesktopVideoBand *band = bands[i];
+        CGRect rect = band.rect;
+        if (!band.image || !ValidCrop(rect, _pixelSize) || ![band.generation isEqual:_generation]
+            || band.update != bands.firstObject.update
+            || !CGRectEqualToRect(band.image.extent, (CGRect){CGPointZero, rect.size})) return nil;
+        for (NSUInteger j = 0; j < i; j++) if (CGRectIntersectsRect(rect, bands[j].rect)) return nil;
+        covered += (NSUInteger)(rect.size.width * rect.size.height);
+        CGAffineTransform move = CGAffineTransformMakeTranslation(rect.origin.x, _pixelSize.height - CGRectGetMaxY(rect));
+        CIImage *part = [band.image imageByApplyingTransform:move];
+        result = result ? [part imageByCompositingOverImage:result] : part;
+    }
+    return covered == (NSUInteger)(_pixelSize.width * _pixelSize.height) ? result : nil;
+}
+
+- (BOOL)submitCompleteUpdate:(NSArray<DesktopVideoBand *> *)bands {
+    NSAssert(NSThread.isMainThread, @"Submit on the main thread");
+    // Simulator Metal has no drawable presentation receipt. Never turn a
+    // render completion into permission to send input.
+#if TARGET_OS_SIMULATOR
+    return NO;
+#else
+    if (!_display.superlayer || ![self enqueue:bands]) return NO;
+    [self scheduleLatest];
+    return YES;
+#endif
+}
+
+- (void)scheduleLatest {
+#if !TARGET_OS_SIMULATOR
+    uint64_t update = _lastSubmitted, epoch = _drawEpoch;
+    CIImage *image = _pending[@(update)];
+    dispatch_group_enter(_work);
+    dispatch_async(_render, ^{
+        @autoreleasepool {
+            [self render:image update:update epoch:epoch];
+        }
+    });
+#endif
+}
+
+- (BOOL)enqueue:(NSArray<DesktopVideoBand *> *)bands {
+    uint64_t update = bands.firstObject.update;
+    if (_retired || _pending.count >= 2 || (_submitted && update <= _lastSubmitted)) return NO;
+    CIImage *image = [self compose:bands];
+    if (!image) return NO;
+    _submitted = YES;
+    _lastSubmitted = update;
+    _pending[@(update)] = image;
+    if (!_shown) _coveredImage = image;
+    return YES;
+}
+
+- (void)withholdFirstPresentation {
+    NSAssert(NSThread.isMainThread, @"Defer on the main thread");
+    if (_coveredImage) _shown = nil;
+}
+
+- (BOOL)retryCoveredUpdate {
+    NSAssert(NSThread.isMainThread, @"Retry on the main thread");
+    if (_retired || _shown || !_coveredImage || !_display.superlayer
+        || dispatch_group_wait(_work, DISPATCH_TIME_NOW) != 0) return NO;
+    // Work is drained, but a skipped drawable can leave a slot waiting
+    // indefinitely. Ignore receipts from before this redraw, including
+    // ones for the same decoder update. Never queue a third picture.
+    _drawEpoch++;
+    [_pending removeAllObjects];
+    _pending[@(_lastSubmitted)] = _coveredImage;
+    [self scheduleLatest];
+    return YES;
+}
+
+- (BOOL)encodeImage:(CIImage *)image texture:(id<MTLTexture>)texture commandBuffer:(id<MTLCommandBuffer>)buffer {
+    if (!image || !buffer || texture.width != _pixelSize.width || texture.height != _pixelSize.height
+        || texture.pixelFormat != _display.pixelFormat) return NO;
+    CIRenderDestination *destination = [[CIRenderDestination alloc] initWithMTLTexture:texture commandBuffer:buffer];
+    destination.flipped = YES;
+    destination.colorSpace = _display.colorspace;
+    return [_context startTaskToRender:image fromRect:image.extent toDestination:destination atPoint:CGPointZero error:NULL] != nil;
+}
+
+#if !TARGET_OS_SIMULATOR
+- (void)render:(CIImage *)image update:(uint64_t)update epoch:(uint64_t)epoch {
+    id<CAMetalDrawable> drawable = [_display nextDrawable];
+    if (!drawable) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self->_retired || epoch != self->_drawEpoch || !self->_pending[@(update)]) return;
+            if (self->_coveredImage) [self presented:update time:0];
+            else [self failed:update];
+        });
+        dispatch_group_leave(_work);
+        return;
+    }
+    id<MTLCommandBuffer> buffer = [_commands commandBuffer];
+    if (![self encodeImage:image texture:drawable.texture commandBuffer:buffer]) {
+        [self failed:update];
+        dispatch_group_leave(_work);
+        return;
+    }
+    __weak DesktopVideoSurface *weak = self;
+    [drawable addPresentedHandler:^(id<MTLDrawable> target) {
+        CFTimeInterval time = target.presentedTime;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            DesktopVideoSurface *surface = weak;
+            if (surface && epoch == surface->_drawEpoch) [surface presented:update time:time];
+        });
+    }];
+    [buffer addCompletedHandler:^(id<MTLCommandBuffer> result) {
+        if (result.status != MTLCommandBufferStatusCompleted) [self failed:update];
+        dispatch_group_leave(self->_work);
+    }];
+    [buffer presentDrawable:drawable];
+    [buffer commit];
+}
+
+- (void)failed:(uint64_t)update {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self->_retired || !self->_pending[@(update)]) return;
+        void (^failure)(DesktopVideoSurface *) = self.didFail;
+        [self retire];
+        if (failure) failure(self);
+    });
+}
+#endif
+
+- (void)presented:(uint64_t)update time:(CFTimeInterval)time {
+    CIImage *image = _pending[@(update)];
+    [_pending removeObjectForKey:@(update)];
+    if (_retired || !_display.superlayer || !image || !isfinite(time) || time <= _lastTime
+        || (_shown && update <= _lastPresented)) return;
+    // A skipped drawable can report late. It must not occupy a slot after
+    // the next complete update has already reached the display.
+    for (NSNumber *key in _pending.allKeys) {
+        if (key.unsignedLongLongValue < update) [_pending removeObjectForKey:key];
+    }
+    _lastPresented = update;
+    _lastTime = time;
+    _shown = image;
+    _presentedCount++;
+    if (self.didPresent) self.didPresent(self, update, time);
+    if (_shown) _coveredImage = nil;
+}
+
+- (UIImage *)snapshotForCrop:(CGRect)crop maximumDimension:(NSUInteger)limit {
+    NSAssert(NSThread.isMainThread, @"Snapshot on the main thread");
+    if (!self.presented || !_display.superlayer || !ValidCrop(crop, _pixelSize)) return nil;
+    CGFloat width = crop.size.width, height = crop.size.height;
+    crop.origin.y = _pixelSize.height - CGRectGetMaxY(crop);
+    CIImage *region = [[_shown imageByCroppingToRect:crop]
+        imageByApplyingTransform:CGAffineTransformMakeTranslation(-crop.origin.x, -crop.origin.y)];
+    if (limit && MAX(width, height) > limit) {
+        CGFloat scale = (CGFloat)limit / MAX(width, height);
+        region = [region imageByApplyingTransform:CGAffineTransformMakeScale(scale, scale)];
+        width = MAX(1, round(width * scale));
+        height = MAX(1, round(height * scale));
+    }
+    CGImageRef copied = [_context createCGImage:region fromRect:CGRectMake(0, 0, width, height)
+        format:kCIFormatRGBA8 colorSpace:_display.colorspace deferred:NO];
+    if (!copied) return nil;
+    UIImage *snapshot = [UIImage imageWithCGImage:copied];
+    CGImageRelease(copied);
+    return snapshot;
+}
+
+- (void)retire {
+    NSAssert(NSThread.isMainThread, @"Retire on the main thread");
+    if (_retired) return;
+    _retired = YES;
+    self.didPresent = nil;
+    self.didFail = nil;
+    _coveredImage = nil;
+    _shown = nil;
+    [_pending removeAllObjects];
+    [_display removeFromSuperlayer];
+}
+
+- (void)retireWithCompletion:(void (^)(void))completion {
+    [self retire];
+    dispatch_group_notify(_work, dispatch_get_main_queue(), completion);
+}
+@end
+#endif

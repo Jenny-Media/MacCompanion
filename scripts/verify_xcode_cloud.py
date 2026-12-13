@@ -12,7 +12,7 @@ from unittest.mock import patch
 import urllib.error
 
 from build_cloud_ios_dependencies import download_source, openssl
-from verify_direct_client_dependencies import validate_cloud
+from verify_direct_client_dependencies import validate_cloud, verify_standard_application
 from prepare_cloud_ios_packages import approve_swiftterm, configure
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -91,6 +91,22 @@ class CloudProjectTests(unittest.TestCase):
                 validate_cloud(policy, root)
 
             project.write_bytes(original)
+            # A refreshed hash alone must not allow an experimental build flag,
+            # local package or source directory in either project representation.
+            for relative in policy['projectFiles']:
+                path = root / relative
+                saved = path.read_bytes()
+                for marker in ['MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT', 'MACCOMPANION_HEVC_DECODER_QA',
+                               'MACCOMPANION_PROTECTED_TRANSPORT_QA', 'Native/HighPerformance', 'HPTransportQA',
+                               'HPVideoQA', 'RFBRendering', 'RFBTransport', 'HighPerformanceRouteProbe']:
+                    with self.subTest(file=relative, marker=marker):
+                        path.write_bytes(saved + marker.encode())
+                        policy['projectFiles'][relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+                        with self.assertRaisesRegex(ValueError, marker):
+                            validate_cloud(policy, root)
+                path.write_bytes(saved)
+                policy['projectFiles'][relative] = hashlib.sha256(saved).hexdigest()
+            validate_cloud(policy, root)
             lock = root / policy['resolvedLockfilePath']
             original = lock.read_bytes()
             value = json.loads(original)
@@ -103,6 +119,23 @@ class CloudProjectTests(unittest.TestCase):
             lock.write_text(json.dumps(value))
             with self.assertRaises(AssertionError):
                 validate_cloud(policy, root)
+
+    def test_standard_app_requires_positive_symbols_and_excludes_video_qa(self):
+        standard = b'_OBJC_CLASS_$_CompanionVNCViewer\n_OBJC_CLASS_$_CompanionVNCSession\nDirectDesktopSSHTunnel'
+        with tempfile.TemporaryDirectory() as folder, patch('subprocess.check_output') as nm:
+            app = Path(folder)
+            nm.return_value = standard
+            verify_standard_application(app)
+            for symbols in [b'', b'DirectDesktopSSHTunnel', standard + b'\n_OBJC_CLASS_$_DesktopVideoSurface',
+                            standard + b'\nHighPerformanceStartup', standard + b'\nDesktopProtectedTransport',
+                            standard + b'\nRFBRendering']:
+                with self.subTest(symbols=symbols), self.assertRaises(ValueError):
+                    nm.return_value = symbols
+                    verify_standard_application(app)
+            nm.return_value = standard
+            (app / 'RootshelLVNC-LICENSE.txt').touch()
+            with self.assertRaises(ValueError):
+                verify_standard_application(app)
 
     def test_incomplete_download_resumes_without_promoting_partial_content(self):
         payload = b'complete source archive'

@@ -90,10 +90,13 @@ private final class FilesDirectoryTestHandler: ChannelInboundHandler, @unchecked
     let probe: FilesDirectoryTestProbe
     let responseDelay: TimeAmount
     let downloadBytes: Data?
+    let releaseRead: EventLoopFuture<Void>?
     private var index = 0 // Confined to this channel's event loop.
-    init(plan: FilesDirectoryTestPlan, probe: FilesDirectoryTestProbe, responseDelay: TimeAmount, downloadBytes: Data?) {
+    init(plan: FilesDirectoryTestPlan, probe: FilesDirectoryTestProbe, responseDelay: TimeAmount, downloadBytes: Data?,
+         releaseRead: EventLoopFuture<Void>? = nil) {
         self.plan = plan; self.probe = probe; self.responseDelay = responseDelay
         self.downloadBytes = downloadBytes
+        self.releaseRead = releaseRead
     }
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
         if let request = event as? SSHChannelRequestEvent.SubsystemRequest {
@@ -103,6 +106,7 @@ private final class FilesDirectoryTestHandler: ChannelInboundHandler, @unchecked
     }
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         let response: SFTPMessage
+        var waitForRead: EventLoopFuture<Void>?
         switch unwrapInboundIn(data) {
         case .initialize:
             response = .version(.init(version: .v3, extensionData: []))
@@ -136,6 +140,10 @@ private final class FilesDirectoryTestHandler: ChannelInboundHandler, @unchecked
         case .openFile(let request) where downloadBytes != nil:
             response = .handle(.init(requestId: request.requestId, handle: ByteBuffer(string: "download")))
         case .read(let request) where downloadBytes != nil:
+            if let releaseRead {
+                probe.read()
+                waitForRead = releaseRead
+            }
             let bytes = downloadBytes!.dropFirst(Int(request.offset)).prefix(Int(request.length))
             response = bytes.isEmpty ? .status(.init(requestId: request.requestId, errorCode: .eof, message: "", languageTag: ""))
                 : .data(.init(requestId: request.requestId, data: ByteBuffer(bytes: bytes)))
@@ -143,7 +151,12 @@ private final class FilesDirectoryTestHandler: ChannelInboundHandler, @unchecked
         }
         do {
             let bytes = try packet(response)
-            if responseDelay.nanoseconds == 0 { context.writeAndFlush(wrapOutboundOut(bytes), promise: nil) }
+            if let waitForRead {
+                let channel = context.channel
+                waitForRead.whenSuccess {
+                    if channel.isActive { channel.writeAndFlush(bytes, promise: nil) }
+                }
+            } else if responseDelay.nanoseconds == 0 { context.writeAndFlush(wrapOutboundOut(bytes), promise: nil) }
             else {
                 let channel = context.channel
                 channel.eventLoop.scheduleTask(in: responseDelay) {
@@ -179,6 +192,16 @@ private final class FilesDirectoryTestHandler: ChannelInboundHandler, @unchecked
     func errorCaught(context: ChannelHandlerContext, error: Error) { context.close(promise: nil) }
 }
 
+/// Share the same synthetic SFTP handler with the Desktop SSH lifecycle tests.
+func installFilesTestChild(_ child: Channel, probe: FilesDirectoryTestProbe,
+                           plan: FilesDirectoryTestPlan = .empty, responseDelay: TimeAmount = .nanoseconds(0),
+                           downloadBytes: Data?, releaseRead: EventLoopFuture<Void>? = nil) -> EventLoopFuture<Void> {
+    child.pipeline.addHandlers(SSHChannelDataUnwrapper(), SSHOutboundChannelDataWrapper(), FilesDirectoryTestChunks(),
+        ByteToMessageHandler(SFTPMessageParser()),
+        FilesDirectoryTestHandler(plan: plan, probe: probe, responseDelay: responseDelay,
+                                  downloadBytes: downloadBytes, releaseRead: releaseRead))
+}
+
 func filesDirectoryTestServer(plan: FilesDirectoryTestPlan = .empty, probe: FilesDirectoryTestProbe,
                               responseDelay: TimeAmount = .nanoseconds(0), downloadBytes: Data? = nil,
                               hostKey: NIOSSHPrivateKey = NIOSSHPrivateKey(ed25519Key: .init()),
@@ -190,9 +213,8 @@ func filesDirectoryTestServer(plan: FilesDirectoryTestPlan = .empty, probe: File
             allocator: channel.allocator, inboundChildChannelInitializer: { child, _ in
                 probe.openedChild(child)
                 if let initializeChild { return initializeChild(child) }
-                return child.pipeline.addHandlers(SSHChannelDataUnwrapper(), SSHOutboundChannelDataWrapper(), FilesDirectoryTestChunks(),
-                    ByteToMessageHandler(SFTPMessageParser()),
-                    FilesDirectoryTestHandler(plan: plan, probe: probe, responseDelay: responseDelay, downloadBytes: downloadBytes))
+                return installFilesTestChild(child, probe: probe, plan: plan, responseDelay: responseDelay,
+                                             downloadBytes: downloadBytes)
             }))
     }.bind(host: "127.0.0.1", port: 0).get()
 }

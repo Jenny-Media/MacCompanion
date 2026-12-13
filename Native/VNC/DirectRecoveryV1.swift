@@ -844,6 +844,7 @@ struct DirectRecoveryCard: View {
     var primary: DirectRecoveryAction? = nil
     var secondary: DirectRecoveryAction? = nil
     var connectionSymbol: String? = nil
+    var copyDesktopSummary: (@MainActor () -> Bool)? = nil
     private var color: Color {
         switch notice.severity { case .information: .blue; case .warning: .orange; case .critical: .red; case .success: .green }
     }
@@ -880,6 +881,12 @@ struct DirectRecoveryCard: View {
                                 Text(detail.value).font(.footnote).textSelection(.enabled)
                             }.frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        #if os(iOS)
+                        if let copyDesktopSummary {
+                            DesktopSummaryButton(copy: copyDesktopSummary)
+                            DesktopSummaryDisclosure()
+                        }
+                        #endif
                     }.padding(.top, 8)
                 }.font(.footnote).frame(minHeight: 44).tint(.secondary)
             }
@@ -994,6 +1001,245 @@ struct TerminalServerTrustView: View {
     }
 }
 #if os(iOS)
+@objc enum DesktopStartupWait: Int {
+    case unknown, layout, size, firstPixels, remainingPixels, presentation
+
+    var explanation: String? {
+        switch self {
+        case .unknown: nil
+        case .layout: "Waiting for the display layout timed out."
+        case .size: "The display size didn’t match the image size in time."
+        case .firstPixels: "No desktop pixels arrived in time."
+        case .remainingPixels: "The desktop image didn’t finish loading in time."
+        case .presentation: "The complete desktop image wasn’t displayed in time."
+        }
+    }
+}
+
+/// Build the clipboard text from explicit fields, never the rendered rows,
+/// a credential object, or transport error text.
+@objc(DesktopConnectionSnapshot) @MainActor final class DesktopConnectionSnapshot: NSObject {
+    let attemptedAddresses: [String]
+    let routeReports: [String: DirectRouteReport]
+    let engine: String?
+    let display: String?
+    let resolution: String?
+    let displayCount: Int
+    let addresses: [String]
+    let activeAddress: String?
+    let sshPort: Int
+    let screenPort: Int
+    let stage: Int?
+    private let macName: String?
+    private let username: String?
+    private let peerIP: String?
+    private let failureReason: String?
+    var status: String { stage != nil ? "Connection stopped" : engine != nil ? "Connected" : "Not connected" }
+
+    @objc init(ready: Bool, video: Bool, inputOnly: Bool, virtualDisplay: Bool, size: CGSize,
+               displayCount: Int, addresses: [String], activeAddress: String?,
+               sshPort: Int, screenPort: Int, stage: NSNumber?, macName: String?, username: String?,
+               peerIP: String?, hadFrame: Bool, progress: DirectConnectionProgressState? = nil, startupWait: DesktopStartupWait = .unknown) {
+        let connected = ready && stage == nil
+        let attempts = progress?.attemptedAddresses ?? []
+        self.attemptedAddresses = stage == nil ? [] : addresses.filter(attempts.contains)
+        self.routeReports = connected || stage != nil
+            ? (progress?.routeReports ?? [:]).filter { addresses.contains($0.key) } : [:]
+        self.stage = stage?.intValue
+        self.macName = macName
+        self.username = username
+        self.peerIP = peerIP
+        self.failureReason = stage.map {
+            DirectRecoveryBridgeV1.desktopSummaryReason(stage: $0.intValue, hadFrame: hadFrame, startupWait: startupWait)
+        }
+        self.engine = connected ? (video ? "High Performance" : "Standard") : nil
+        self.display = connected ? (inputOnly ? "Trackpad & Keyboard" :
+            (virtualDisplay ? "Virtual Display" : "Mirror Mac Screen")) : nil
+        if connected, !inputOnly, let width = Int(exactly: size.width), let height = Int(exactly: size.height),
+           width > 0, height > 0 {
+            resolution = "\(width) × \(height) px"
+        } else { resolution = nil }
+        self.displayCount = connected && !inputOnly ? displayCount : 0
+        self.addresses = addresses
+        self.activeAddress = connected ? activeAddress : nil
+        self.sshPort = sshPort
+        self.screenPort = screenPort
+    }
+
+    private static func lineValue(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let line = value.components(separatedBy: CharacterSet.newlines.union(.controlCharacters))
+            .joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        return line.isEmpty ? nil : line
+    }
+
+    @objc var summary: String {
+        let info = Bundle.main.infoDictionary
+        var lines = ["Mac Companion"]
+        if let version = info?["CFBundleShortVersionString"] as? String, let build = info?["CFBundleVersion"] as? String {
+            lines[0] += " \(version) (\(build))"
+        }
+        lines.append("Status: " + status)
+        if let name = Self.lineValue(macName) { lines.append("Mac: " + name) }
+        if let activeAddress, let active = Self.lineValue(activeAddress) {
+            lines.append("In use: " + active)
+            if let report = routeReports[activeAddress] { lines.append("  " + report.detail) }
+        }
+        for (index, address) in addresses.enumerated() where address != activeAddress {
+            guard let value = Self.lineValue(address) else { continue }
+            let label = index == 0 ? "Preferred address" : "Fallback \(index)"
+            let result = attemptedAddresses.isEmpty ? "" : (attemptedAddresses.contains(address) ? " (tried)" : " (not tried)")
+            lines.append("\(label): \(value)\(result)")
+            if let report = routeReports[address] { lines.append("  " + report.detail) }
+        }
+        if let ip = Self.lineValue(peerIP), ip != activeAddress { lines.append("IP: " + ip) }
+        if let account = Self.lineValue(username) { lines.append("Username: " + account) }
+        if let engine {
+            lines.append("Screen Sharing · " + engine)
+            lines.append("SSH identity verified")
+            lines.append("Encryption: Enabled")
+        }
+        if let display { lines.append("Display: " + display) }
+        if let resolution { lines.append("Resolution: " + resolution) }
+        if displayCount > 1 { lines.append("Displays · \(displayCount)") }
+        lines.append("SSH \(sshPort) · Screen Sharing \(screenPort)")
+        if let stage { lines.append("Stage \(stage)") }
+        if let failureReason { lines.append("Reason: " + failureReason) }
+        return lines.joined(separator: "\n")
+    }
+
+    @objc func copySummary() {
+        UIPasteboard.general.string = summary
+        UIAccessibility.post(notification: .announcement, argument: "Summary copied")
+    }
+
+    @objc func controller(copy: @escaping @MainActor () -> Bool) -> UIViewController {
+        let view = DesktopConnectionSheet(snapshot: self, copy: copy).directAppearance()
+        let controller = UIHostingController(rootView: view)
+        controller.modalPresentationStyle = .pageSheet
+        controller.sheetPresentationController?.detents = [
+            .custom { context in context.maximumDetentValue > 660 ? 620 : nil },
+            .large()
+        ]
+        controller.sheetPresentationController?.prefersGrabberVisible = true
+        return controller
+    }
+}
+
+struct DesktopSummaryDisclosure: View {
+    var body: some View {
+        Text("Includes Mac name, addresses and username. Passwords are never copied.")
+            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct DesktopSummaryButton: View {
+    let copy: @MainActor () -> Bool
+    @State private var copied = false
+    var body: some View {
+        Button {
+            copied = copy()
+        } label: {
+            Label(copied ? "Copied" : "Copy Summary", systemImage: copied ? "checkmark" : "doc.on.doc")
+                .font(.body.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .tint(.accentColor)
+        .accessibilityIdentifier("desktop-copy-summary")
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { copied = false }
+        }
+    }
+}
+
+private struct DesktopConnectionSheet: View {
+    let snapshot: DesktopConnectionSnapshot
+    let copy: @MainActor () -> Bool
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSize
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var scrollsWithDetails: Bool { verticalSize == .compact || typeSize.isAccessibilitySize }
+    private var summaryAction: some View {
+        VStack(spacing: 4) {
+            DesktopSummaryButton(copy: copy)
+                .buttonStyle(.bordered).buttonBorderShape(.capsule)
+            DesktopSummaryDisclosure()
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    HStack(spacing: 12) {
+                        Image(systemName: "desktopcomputer").font(.title2).foregroundStyle(.tint)
+                            .padding(10).background(.tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(snapshot.engine ?? "Screen Sharing").font(.title3.weight(.semibold))
+                            HStack {
+                                Circle().fill(snapshot.engine == nil ? Color.secondary : Color.green)
+                                    .frame(width: 8, height: 8).accessibilityHidden(true)
+                                Text(snapshot.status).foregroundStyle(.secondary).font(.subheadline)
+                            }
+                        }
+                    }.accessibilityElement(children: .combine)
+                }
+                if let display = snapshot.display {
+                    Section {
+                        LabeledContent("Mode", value: display)
+                        if let resolution = snapshot.resolution { LabeledContent("Resolution", value: resolution) }
+                        if snapshot.displayCount > 1 { LabeledContent("Displays", value: String(snapshot.displayCount)) }
+                    }
+                }
+                Section {
+                    if let active = snapshot.activeAddress {
+                        LabeledContent("In use", value: active).textSelection(.enabled)
+                        if let report = snapshot.routeReports[active] {
+                            Text(report.detail).font(.footnote).monospacedDigit().foregroundStyle(.secondary)
+                        }
+                    }
+                    if snapshot.engine != nil {
+                        LabeledContent("SSH identity") {
+                            Text("\(Image(systemName: "checkmark.shield")) Verified").foregroundStyle(.green)
+                        }
+                    }
+                    LabeledContent("Ports", value: "SSH \(snapshot.sshPort) · Screen Sharing \(snapshot.screenPort)")
+                    if let stage = snapshot.stage { LabeledContent("Stage", value: String(stage)) }
+                    let other = snapshot.addresses.enumerated().filter { $0.element != snapshot.activeAddress }
+                    if !other.isEmpty {
+                        DisclosureGroup("Configured addresses") {
+                            ForEach(other, id: \.offset) { index, address in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    LabeledContent(index == 0 ? "Preferred" : "Fallback \(index)", value: address)
+                                        .textSelection(.enabled)
+                                    if let report = snapshot.routeReports[address] {
+                                        Text(report.detail).font(.footnote).monospacedDigit().foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if scrollsWithDetails {
+                    Section { summaryAction }
+                }
+            }
+            .listSectionSpacing(16)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if !scrollsWithDetails {
+                    summaryAction.padding(.horizontal, 20).padding(.vertical, 8).background(.bar)
+                }
+            }
+            .navigationTitle("Connection Details").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+    }
+}
+
 /// UIKit Desktop uses the same copy and actions as the SwiftUI recovery screens.
 @objc(DirectRecoveryBridgeV1) @MainActor final class DirectRecoveryBridgeV1: NSObject {
     static func desktopReason(stage: Int, hadFrame: Bool) -> DirectRecoveryNotice.Reason {
@@ -1004,16 +1250,52 @@ struct TerminalServerTrustView: View {
         case 7, 8, 111: return .loginRejected
         case 112: return .serverChanged
         case 113: return .connectionCancelled
-        case 114, 116...121: return .desktopUnavailable
+        case 114, 116...122: return .desktopUnavailable
         case 115: return .savedDataUnavailable
         case 101: return .inputPaused
+        case 142: return .desktopDisconnected
         default: return hadFrame ? .desktopDisconnected : .desktopUnavailable
         }
     }
-    private static func desktopNotice(stage: Int, hadFrame: Bool, port: Int) -> DirectRecoveryNotice {
+    private static func desktopNotice(stage: Int, hadFrame: Bool, port: Int, startupWait: DesktopStartupWait) -> DirectRecoveryNotice {
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+        let videoMessage: String?
+        switch stage {
+        case 123: videoMessage = "The display change stopped before a new connection started. Your previous size is still saved."
+        case 124: videoMessage = "The Mac started video setup before protected control was ready."
+        case 125: videoMessage = "Screen Sharing accepted the login, but protected control didn’t finish connecting."
+        case 126: videoMessage = "Protected control connected, but the video channels didn’t open."
+        case 127: videoMessage = "The video channels opened, but the new virtual display wasn’t confirmed."
+        case 128: videoMessage = "The virtual display was ready, but no verified video arrived."
+        case 129: videoMessage = "Video arrived, but the decoder didn’t assemble a complete picture."
+        case 130: videoMessage = "A complete picture was decoded, but the viewer didn’t display it."
+        case 131: videoMessage = "The previous virtual display was no longer active when the change started."
+        case 132: videoMessage = "The app couldn’t verify all media from the previous virtual display."
+        case 133: videoMessage = "The previous display’s control stream was interrupted."
+        case 134: videoMessage = "The app couldn’t send the command to wake the Mac’s screen."
+        case 135: videoMessage = "The previous display connection didn’t finish closing cleanly."
+        case 136: videoMessage = "The Mac reported an unexpected display layout while closing the previous desktop."
+        case 137: videoMessage = "The Mac sent an unexpected video setup message while closing the previous desktop."
+        case 138: videoMessage = "The app couldn’t verify the Mac’s final control message."
+        case 139: videoMessage = "The Mac’s final control message was incomplete."
+        case 140: videoMessage = "The connection to the Mac ended during display cleanup."
+        case 141: videoMessage = "The protected session changed during display cleanup."
+        case 142: videoMessage = "The High Performance connection ended after the desktop opened. Reconnect to start a new session."
+        case 143: videoMessage = "Another connection is using a video port. Close the other connection and try again."
+        case 144: videoMessage = "No video arrived. Wait for the Mac’s display to return before reconnecting."
+        default: videoMessage = nil
+        }
+        if let videoMessage {
+            let changing = stage == 123 || (131...141).contains(stage)
+            let title = changing ? "Display change stopped (\(stage))" : stage == 142 ? "Screen Sharing disconnected" : "High Performance stopped"
+            return .init(reason: stage == 142 ? .desktopDisconnected : .desktopUnavailable, title: title,
+                         message: videoMessage, details: [.init(name: "Stage", value: String(stage))])
+        }
+#endif
         let reason = desktopReason(stage: stage, hadFrame: hadFrame)
         let message: String?
         switch stage {
+        case 102 where !hadFrame: message = startupWait.explanation
         case 110: message = "A verified SSH connection couldn’t be established. Enable Remote Login in System Settings → General → Sharing, and check the saved SSH port and network route."
         case 111: message = "The Mac didn’t accept this account and password for Remote Login. Check the login and allow this account in Remote Login settings."
         case 114: message = "SSH connected, but Screen Sharing wasn’t available through it. Enable Screen Sharing, check its saved port, and allow SSH forwarding on the Mac."
@@ -1024,6 +1306,7 @@ struct TerminalServerTrustView: View {
         case 119: message = "The connection ended before the request to switch displays reached your Mac."
         case 120: message = "Your Mac switched displays, but the first image didn’t finish loading."
         case 121: message = "Try again to finish switching displays."
+        case 122: message = "SSH connected, but the Screen Sharing key check didn’t finish. The connection stopped before sending your Screen Sharing login."
         case 103: message = "The desktop image couldn’t be decoded. Reconnect to request a fresh image. Your login and view settings are kept."
         case 9: message = "This desktop exceeds the supported size limit. Reduce the Mac’s shared desktop size before retrying."
         default: message = nil
@@ -1038,20 +1321,28 @@ struct TerminalServerTrustView: View {
         case 119: title = "Connection lost before switching displays"
         case 120: title = "Virtual display image didn’t load"
         case 121: title = "Display switch interrupted"
+        case 122: title = "Couldn’t verify Screen Sharing"
         default: return notice
         }
         return .init(reason: reason, title: title, message: notice.message, details: notice.details)
     }
-    @objc static func desktopDetails(stage: Int, hadFrame: Bool, port: Int) -> String {
-        let notice = desktopNotice(stage: stage, hadFrame: hadFrame, port: port)
+    static func desktopSummaryReason(stage: Int, hadFrame: Bool, startupWait: DesktopStartupWait = .unknown) -> String {
+        let notice = desktopNotice(stage: stage, hadFrame: hadFrame, port: 0, startupWait: startupWait)
+        // Use only locally authored explanations for failures sharing a title.
+        let specificTimeout = stage == 102 && !hadFrame && startupWait != .unknown
+        return specificTimeout || (123...144).contains(stage) ? notice.message : notice.title
+    }
+    @objc static func desktopDetails(stage: Int, hadFrame: Bool, port: Int, startupWait: DesktopStartupWait = .unknown) -> String {
+        let notice = desktopNotice(stage: stage, hadFrame: hadFrame, port: port, startupWait: startupWait)
         return ([notice.title, notice.message] + notice.details.map { "\($0.name): \($0.value)" }).joined(separator: "\n")
     }
-    @objc static func desktop(stage: Int, hadFrame: Bool, port: Int, textInterrupted: Bool,
+    @objc static func desktop(stage: Int, hadFrame: Bool, port: Int, startupWait: DesktopStartupWait = .unknown, textInterrupted: Bool,
+                              copySummary: @escaping @MainActor () -> Bool,
                               retry: @escaping @MainActor @Sendable () -> Void,
                               edit: @escaping @MainActor @Sendable () -> Void,
                               verify: @escaping @MainActor @Sendable () -> Void) -> UIViewController {
         let modeFailure = (116...121).contains(stage)
-        let original = desktopNotice(stage: stage, hadFrame: hadFrame, port: port)
+        let original = desktopNotice(stage: stage, hadFrame: hadFrame, port: port, startupWait: startupWait)
         let notice = textInterrupted ? DirectRecoveryNotice(reason: original.reason, title: original.title,
             message: original.message + " Text may have been partially sent. Check your Mac before sending it again; input won’t be replayed.",
             severity: original.severity, details: original.details) : original
@@ -1081,7 +1372,7 @@ struct TerminalServerTrustView: View {
             symbol = modeFailure ? "display" : "network.slash"
         }
         let controller = UIHostingController(rootView: DirectRecoveryCard(notice: notice,
-            primary: action, connectionSymbol: symbol).directAppearance())
+            primary: action, connectionSymbol: symbol, copyDesktopSummary: copySummary).directAppearance())
         controller.sizingOptions = .intrinsicContentSize
         controller.view.backgroundColor = .clear
         return controller

@@ -108,6 +108,12 @@ reused, failed or changed toolchain cannot authorize QA/archive; rebuild first.
 This prevents an old report from being paired with another run's compiler state.
 No signing, installation, upload or release action is added by this workflow.
 
+The iOS Simulator launcher uses separate product folders under the managed
+`DerivedData/Build` directory for Standard tests, video tests and protected
+transport tests. The standalone client keeps its usual Products directory.
+This keeps stale test plug-ins and transport resources out of the next app
+build while reusing the same package checkouts and compiler caches.
+
 A visionOS `--prepare-only` run retains preparation evidence and prints the
 managed project path; it does not publish a successful app report. Use the
 builder for subsequent compilation so it acquires the workspace lock.

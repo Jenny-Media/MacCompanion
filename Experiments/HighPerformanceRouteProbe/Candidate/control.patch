@@ -1,0 +1,16 @@
+diff --git a/Package.swift b/Package.swift
+--- a/Package.swift
++++ b/Package.swift
+@@ -101,7 +101,11 @@
+         ),
+         .testTarget(
+             name: "RFBTransportTests",
+-            dependencies: ["RFBRendering", "RFBTransport", "RFBProtocol", .product(name: "BigInt", package: "BigInt")],
++            dependencies: [
++                "RFBRendering", "RFBTransport", "RFBProtocol",
++                .product(name: "BigInt", package: "BigInt"),
++                .product(name: "NIO", package: "swift-nio"),
++            ],
+             swiftSettings: [.swiftLanguageMode(.v6)]
+         ),
+         .testTarget(

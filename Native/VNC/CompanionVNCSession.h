@@ -7,7 +7,13 @@ typedef NSImage CompanionVNCImage;
 typedef UIImage CompanionVNCImage;
 #endif
 
+#if TARGET_OS_IOS
+/// Viewer contract for one desktop attempt. Only the Standard adapter takes
+/// ownership of the SSH-forwarded socket. Other adapters own their startup.
+@protocol CompanionDesktopSession <NSObject>
+#else
 @interface CompanionVNCSession : NSObject
+#endif
 @property(nonatomic, copy) void (^frameHandler)(CompanionVNCImage *image);
 /// A newly received host observation, never an acknowledgement of local input.
 @property(nonatomic, copy) void (^cursorHandler)(CompanionVNCImage *image, CGPoint hotspot, CGPoint position, BOOL positionKnown);
@@ -71,9 +77,6 @@ typedef UIImage CompanionVNCImage;
 /// Brief inactivity releases held input without resetting an established baseline.
 - (void)suspendInputForInterruption;
 - (void)resumeInputAfterInterruption;
-- (void)connectSocket:(int)socket username:(NSString *)username password:(NSString *)password;
-- (void)connectHost:(NSString *)host username:(NSString *)username password:(NSString *)password;
-- (void)connectAddresses:(NSArray<NSString *> *)addresses port:(NSInteger)port username:(NSString *)username password:(NSString *)password;
 - (void)stop;
 - (void)pointerX:(NSInteger)x y:(NSInteger)y mask:(NSInteger)mask;
 - (void)key:(uint32_t)key down:(BOOL)down;
@@ -101,4 +104,12 @@ typedef UIImage CompanionVNCImage;
 #endif
 - (void)viewChanged;
 
+#if TARGET_OS_IOS
+@end
+
+@interface CompanionVNCSession : NSObject <CompanionDesktopSession>
+#endif
+- (void)connectSocket:(int)socket username:(NSString *)username password:(NSString *)password;
+- (void)connectHost:(NSString *)host username:(NSString *)username password:(NSString *)password;
+- (void)connectAddresses:(NSArray<NSString *> *)addresses port:(NSInteger)port username:(NSString *)username password:(NSString *)password;
 @end

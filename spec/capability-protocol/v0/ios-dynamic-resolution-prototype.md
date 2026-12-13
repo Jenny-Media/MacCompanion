@@ -37,7 +37,10 @@ type 29, reserved zero and a 16-bit body length. The body starts with 16-bit ver
 header and one 28-byte mode. The descriptor length is 184. Its bytes 2 through 121
 are zero; offset 122 contains flags 1, offset 126 contains 4, offsets 130/134 are
 IEEE-754 float physical width/height in millimetres (points / 132 * 25.4), and
-offsets 138/142 contain the maximum pixel width/height. Offsets 146/148 are zero,
+offsets 138/142 carry independent maximum pixel dimensions of 3328 on
+each axis. Keep these capabilities stable across orientation changes. The
+single active mode still obeys the six-million-pixel limit. Never request
+or allocate the product of the two independent maxima. Offsets 146/148 are zero,
 150 contains 7 and 154 contains mode count 1. The mode contains four 32-bit
 dimensions (pixel width/height then point width/height), a 64-bit IEEE-754 refresh
 rate and 32-bit flags zero. Refresh is 30 Hz in this experiment. Density is 2.

@@ -825,8 +825,14 @@
     [viewer receivedCursor:nil hotspot:CGPointZero position:CGPointMake(20,30) known:YES];
     XCTAssertTrue(CGPointEqualToPoint([[viewer valueForKey:@"cursorPosition"] CGPointValue],CGPointMake(20,30)));
     [viewer sendPointer:CGPointMake(21,31) mask:0];
+    // The initial image uses the device scale. On a 2x iPad a fixed 200 px
+    // replacement would keep the exact same framebuffer geometry.
+    CGSize original=[[viewer valueForKey:@"framebufferSize"] CGSizeValue];
+    XCTAssertGreaterThan(original.width,0);
+    CGSize resized=CGSizeMake(original.width*2,original.height*2);
     UIGraphicsImageRendererFormat *format=[UIGraphicsImageRendererFormat defaultFormat];format.scale=1;
-    [viewer frame:[[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(200,200) format:format] imageWithActions:^(UIGraphicsImageRendererContext *ctx){}]];
+    [viewer frame:[[[UIGraphicsImageRenderer alloc] initWithSize:resized format:format] imageWithActions:^(UIGraphicsImageRendererContext *ctx){}]];
+    XCTAssertTrue(CGSizeEqualToSize([[viewer valueForKey:@"framebufferSize"] CGSizeValue],resized));
     XCTAssertEqual([(NSOrderedSet *)[viewer valueForKey:@"localPointerTargets"] count],0);
     [viewer sendPointer:CGPointMake(30,30) mask:0];
     [viewer selectDisplay:@{@"title":@"Right display",@"x":@.5,@"y":@0,@"width":@.5,@"height":@1}];
@@ -870,6 +876,9 @@
     rfbClientSetUpdateRect(client,NULL);[self prepareLayout:session client:client peer:peer];
     [session updatedX:0 y:0 width:100 height:100];
     [session setValue:@YES forKey:@"inputReady"];[session setValue:@YES forKey:@"baselinePresented"];
+    // The synthetic baseline replaces the presentation callback after allocate:.
+    [session setValue:@NO forKey:@"awaitingResumeFrame"];
+    XCTAssertTrue(session.ordinaryControlInputAvailable);
     [session setValue:@NO forKey:@"desktopRefreshPending"];XCTAssertTrue([session registerSocket:client->sock]);
     CompanionVNCViewer *viewer=click?[self ownershipViewer:session]:nil;
     XCTestExpectation *stopped=[self expectationWithDescription:@"Actual socket worker stopped"];
@@ -926,6 +935,8 @@
     [self primeCursorCache:s client:c peer:peer];[self drainCursorQueue];
     [s updatedX:0 y:0 width:100 height:100];[s setValue:@YES forKey:@"inputReady"];
     [s setValue:@YES forKey:@"baselinePresented"];[s setValue:@NO forKey:@"desktopRefreshPending"];
+    [s setValue:@NO forKey:@"awaitingResumeFrame"];
+    XCTAssertTrue(s.ordinaryControlInputAvailable);
     XCTAssertTrue([s registerSocket:c->sock]);CompanionVNCViewer *viewer=[self ownershipViewer:s];
     CGPoint local=[self ownershipPoint:@"localInputPoint"],host=[self ownershipPoint:@"nextHostPoint"];
     [viewer sendPointer:local mask:0];

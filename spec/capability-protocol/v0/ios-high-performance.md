@@ -1,0 +1,948 @@
+# iOS and iPadOS High Performance development profile v1
+
+This conditional revision to [direct Screen Sharing](direct-screen-sharing.md)
+applies only to eligible fresh Virtual Display starts. Standard is the default
+build and the rollback path. The eligibility set starts empty. A separate
+development build may test an explicitly admitted combination. Production
+admission requires independent protocol and dependency review, synthetic
+vectors, physical coverage, feature parity, tested rollback and approval.
+A successful experiment does not grant admission. Neither the experiment
+target nor its private login store is a product dependency.
+
+Rollback uses the Standard project, package pins and viewer without any
+High Performance development flags, renderer, adapter or engine. Verify the
+generated and cloud projects, inspect both unstripped Standard development
+executables and run the hosted viewer and SSH tests in that configuration.
+A hosted test build that includes the experimental renderer alone is useful
+for presentation tests but cannot establish rollback. No data migration or
+remembered engine choice is required.
+
+## One action and one owner
+
+- The same coordinator handles saved Macs, Quick Connect, shortcuts and
+  explicit reconnects. Preserve the existing progress, cancel, trust, login,
+  save, unsaved credential, permission and error UI. No extra sign-in action,
+  automatic enrollment or settings. Connection Details may name the active
+  engine. Never persist or sync the choice, route history, measured timings,
+  address outcomes or negotiated capabilities.
+- Scope authority to the selected Mac UUID, account and current SSH lifetime.
+  Use separate desktop attempt, media generation, layout and input epochs.
+  Revalidate foreground, access, active owner and attempt at every delayed
+  completion and just before any credential, output, input or save action.
+  Late callbacks from a retired generation have no effect.
+- Preserve the ordered address, trust, approval and login rules and deadlines
+  of the direct profile. Record the actual connected numeric peer while the
+  socket is owned. Preserve address bytes, family and scope. Associate that
+  peer with the owner only after verifying the SSH key and authenticating
+  the Desktop account. Retain the user-selected address separately for UI.
+  No re-resolution, alternate host, relay, new listener or remote command.
+- Mirror Mac Screen, Trackpad & Keyboard, a closed gate, unvalidated route or
+  device class, unsupported decoder or unresolved target start Standard without
+  probing. Loopback is ineligible for direct media. Shared address space alone
+  cannot qualify a route as a validated VPN. Preserve the existing
+  [sizing policy](ios-desktop-size.md) for Standard. Resolve device-dependent
+  High Performance sizes as specified below.
+- A validated path has an in-memory generation supplied by the connection
+  owner. Change it whenever the selected path is replaced, including a
+  change between two LANs or a return to the same class. Withhold it if
+  continuity is unknown. Never derive it from a host name, record network
+  identifiers or persist it. A class label alone cannot authorize video.
+- Bind an attempt to the route class and generation. If eligibility has
+  changed before the key query and access is still authorized, use the
+  untouched Standard channel. Once the query starts, stop on path change
+  through first presentation, including during cleanup and fallback.
+  Access revocation always stops. Do not redial, move the media sockets
+  or start another login on a stale path.
+- A path observation alone cannot switch the engine of a presented
+  desktop. Keep the verified peer and protected streams while they are
+  healthy. An actual connection failure uses recovery. On foreground
+  return take a fresh eligibility snapshot before waiting for restoration
+  and hold it through the replacement's first presentation. A changed
+  path during this wait or exchange cancels the replacement.
+- The parent owns SSH, not the viewer's forwarded child. Only one desktop
+  child can be opening, live or retiring. Preserve bridge flow control and
+  resource bounds, EOF propagation, cancellation and the two-second close
+  watchdog. Closing one child must leave the parent usable for [Files](direct-files.md).
+  A forced or uncertain close never authorizes a replacement child. Losing
+  the parent revokes all children and direct media. Retire owned resources
+  once, with no implicit replacement or saving of a failed connection.
+
+### Development startup measurements
+
+Only a developer observer installed before the connection action can
+receive one in-memory sample per attempt. The sample contains fixed
+stage codes, monotonic millisecond offsets from coordinator entry, a
+route class, an optional fallback reason and a terminal result. Derive
+counts from these stages. Never collect an endpoint, identifier, key,
+credential, peer error, packet, input, desktop content or wall time.
+Never put samples in the existing display diagnostic file, preferences,
+logs or the next attempt. Observations have no authority over policy.
+
+Measure first trust separately within SSH. Mark forwarding after the
+first child opens. Mark selection before the key query, successful direct
+key comparison before login, and desktop acceptance only after Mac
+Authentication and the desktop handshake. Distinguish protected control,
+UDP readiness, covered capture, confirmed layout, authenticated target
+video, complete decoded update and foreground presentation. Do not count
+an earlier capture as the usable picture.
+
+Fallback starts when the owner selects retirement. Record completed
+retirement before the second forwarded child opens. Include Standard
+startup and its first usable picture in the original sample. Cancellation
+or an unsuccessful launch never emits a ready result. A retry starts a
+new sample with no history. Report only the active engine in the existing
+Connection Details after readiness. A timing sample is neither a
+device eligibility signal nor an independent input-to-display measurement.
+
+### Development presentation measurements
+
+The transport QA driver can request a separate in-memory summary for
+each uninterrupted foreground interval of one protected display. The
+startup sample remains one per launch. Keep only aggregate counts and
+relative times. Apply the same privacy and storage restrictions as for
+startup. Never use either sample to select an engine or admit input.
+
+Count a distinct complete update only after its positive Metal presentation
+receipt and successful foreground reveal for the current owner and layout.
+Recheck after synchronous viewer callbacks. Never count a submitted
+buffer, decoded region, hidden receipt, repeated callback or superseded
+generation. Between the first and last counted receipts report the number
+of intervening complete decoder updates without a counted receipt. This
+does not measure missing network packets or motion that the Mac never sent.
+
+Compute the rate as the number of intervals divided by the difference
+between last and first drawable presentation times. Report the longest
+gap and count gaps of at least 250 ms as a diagnostic for the moving
+target. With only one receipt the rate and longest gap are unknown.
+Independently measure elapsed time from first callback to observation
+end and silence since the last callback on a continuous clock. Do not
+subtract times from different clocks or hide a frozen tail in an average.
+These values do not establish physical visibility or interaction latency.
+
+Close the interval at review, interruption, loss of visibility, display
+change or retirement. A fresh visible receipt can start another interval.
+Do not bridge a pause, emit empty samples or carry counters into a
+replacement. A failed startup or Standard connection emits no such sample.
+
+## Verified direct session
+
+1. Open one temporary SSH direct-tcpip child to 127.0.0.1 on the saved
+   Screen Sharing port. Request only the type 33 public key. Send no
+   Screen Sharing login through this child. Bound response bodies to 8192
+   bytes before allocation. Require exact, consistent framing and a complete
+   valid DER RSA public key of at least 2048 bits. Reject unsupported and
+   malformed encodings. Keep the reference only in memory for this attempt.
+   Join child retirement before direct login. Keep the SSH parent alive.
+2. Connect TCP directly to the verified numeric SSH peer on the saved
+   Screen Sharing port. Verify the actual peer, family, scope and port.
+   Compare the full type 33 key bytes from this live connection to the fresh
+   reference before forming the credential response. The SSH host key
+   authenticates a different service. Never compare those two kinds of keys.
+   Bind the check to this stream and consume it once. Every replacement
+   requires a fresh reference and comparison. Discard all reference material
+   at consumption or retirement. Never cache a successful comparison.
+3. Admit only Mac Authentication (33) on that direct stream, with the current
+   Desktop login, original UTF-8 bounds and no truncation. No transport
+   reconnect, alternate authentication, password typing, clipboard action,
+   automatic file sharing or internal engine fallback. Standard alone uses
+   Apple ARD (30) over SSH. Require an unambiguous authorized existing session
+   for the intended user. Do not switch users, choose another session,
+   unlock the Mac, approve a prompt or start a new login session implicitly.
+4. Key equality alone is insufficient. Require cryptographic confirmation
+   of possession and binding of fresh protected control and media to that
+   same successful login. Validate authenticated control before trusting
+   offers, configuring media or accepting remote actions. Require protected
+   output including input and feedback. Fail closed if the implementation
+   cannot demonstrate these properties. No new protocol, improvised key
+   derivation, application pairing or legacy grant semantics.
+5. Use connected UDP only on the same verified numeric peer, retaining the
+   same scoped interface. Require equal negotiated local and remote ports in
+   5900–5902. A custom TCP port never broadens this set. No redirects, reuse
+   of another connection's descriptor or unprotected video. Transfer each
+   socket exactly once and close on every failed transfer. Authenticate SRTP
+   and SRTCP per direction, generation and source. Reject duplicates, retired
+   contexts and invalid packets before changing playback or replay state.
+   Keep readiness, codec and pending frame queues bounded. Discard isolated
+   invalid packets. A confirmed integrity failure cannot become a timeout.
+6. Request one exact virtual display, adaptive quality, up to 60 fps, no audio
+   playback and no audio session activation. Discard required audio traffic.
+   Do not change the Mac's speaker settings. Disable content-bearing logs,
+   diagnostic dumps, trace payloads and engine credential retention. Preserve
+   privacy covers and the app's existing interruption and recovery rules.
+
+   Keep adaptive rate control on the active protected video stream.
+   Send feedback only after identifying its authenticated video source
+   and only on that stream's socket, using its current outgoing SRTCP
+   context. A replacement display must establish its own source and
+   counters. Confirmed packet gaps may affect quality feedback. They
+   cannot authorize an engine change, a new login or a resize. Stop
+   feedback when the stream retires.
+
+## Development wire subset
+
+The simulator profile accepts the Apple greeting `RFB 003.889\n` only.
+Read one unsigned byte, then exactly that many distinct, nonzero security
+types. A zero count is failure. Only a well-formed list containing type 30
+can establish Standard support. The type 33 request is the indexed
+`sshTransportPolicy.ownership.keyOnlyRequest` in the direct profile.
+The bounded key query has one monotonic deadline across all reads and writes.
+A partial reply, cancellation or unconfirmed channel close yields no key.
+
+### Development control connection
+
+Only after the forwarded query has retired may the attempt create its
+single direct control stream. Dial the saved numeric socket address with
+only its port replaced. Check the connected address, family, scope and
+port before the first write. Never resolve a host name or retry a dial.
+Loss of SSH ownership or cancellation closes the stream. A confirmed
+connection refusal before any handshake may enter the existing retirement
+policy. A deadline, an uncertain endpoint or any later I/O error cannot
+stand in for a refusal.
+
+Use one absolute monotonic setup deadline through protected confirmation,
+including partial reads and writes. Bound each transfer and permit
+only one outstanding read and one write. After the current viewer presents
+the confirmed virtual display, waiting for the first byte of the next
+protected control record is idle time. Video travels independently over UDP.
+Only the protected parser at an empty record and message boundary can
+identify this wait. Apply the rule also to a boundary read already pending
+at first presentation. Never extend setup, media, presentation, write,
+partial record or partial cursor deadlines. A local stop, loss of the SSH
+parent or remote close still interrupts the idle read. A replacement
+connection starts with its own deadlines. A short read must never reorder
+bytes left over from a longer receive. Limit exact transfers to 16 MiB,
+individual receive chunks and unsolicited read-ahead to 64 KiB each.
+Backpressure must not block the opposite direction. The first local close
+or cancellation fences further writes, interrupts outstanding work and
+joins socket retirement. Local close must not emit an unsolicited loss.
+Report an idle remote disconnect once. All subsequent opens on the same
+stream fail. Loopback tests of the transport do not qualify loopback for
+selection or grant direct login.
+
+### Key framing and media progress
+
+Require a four-byte big-endian body length (8 through 8192), two version
+bytes, a four-byte big-endian DER length, exactly that many key bytes
+and one final zero byte. The request remains unchanged. Accept only
+these reply pairs on both paths.
+
+- `00 01` with canonical DER SubjectPublicKeyInfo as observed on the
+  physical Mac. Require rsaEncryption with explicit NULL parameters
+  and one byte-aligned BIT STRING containing the canonical PKCS#1 key.
+- `01 00` with canonical bare PKCS#1 as exercised in the offline profile.
+
+Require an RSA public key of at least 2048 bits. Reconstruct the expected
+encoding from the exported public key and compare every byte. Reject
+crossed pairs, unknown versions, noncanonical encodings, extra data and
+length mismatches. Compare the original complete DER bytes across both
+connections, including the wrapper. A different encoding of the same
+key cannot authorize login. A failure ends the attempt without fallback.
+
+Use a 64-packet replay window per verified context, source and direction
+with authenticated extended 48-bit SRTP or 31-bit SRTCP indices. A bad
+tag or stale context cannot advance the window. A new key generation
+invalidates prior protected-control confirmation, media and presentation
+authority. Require new protected confirmation before configuration.
+No-media expiry requires a current verified configuration, ready UDP,
+elapsed budget and no accepted video. A stale timer has no authority.
+A terminal failure during retirement overrides a pending handoff.
+A Standard handoff also requires advertised type 30 support.
+Bind each query to the SSH parent, configured port, Mac, exact account
+bytes and attempt. Reject a stale owner before taking the child socket.
+Only an active owner may use a completed response. Standard selected
+up front takes the original unconsumed child.
+
+After the first authenticated video packet, replace the no-media deadline
+with one bounded presentation deadline. Progress must not reset this
+deadline. If it expires without a specific eligible failure, stop. Cover
+again on requested layout changes and require fresh video for the new
+layout. A display timeout after commitment uses same-engine recovery.
+A confirmed protection or authority failure always wins over retirement.
+
+## Datagram transfer in the development adapter
+
+Before the forwarded key query, an eligible fresh launch checks local
+capacity for the whole permitted port range in the verified peer's address
+family. The negotiated pair is unknown at this point. Bind and immediately
+close one temporary datagram socket at a time without reuse, connection,
+reads, writes, or transfer. An occupied candidate keeps the original
+verified Standard stream, even if a later offer might have omitted that port.
+Check again on every launch. Other socket errors remain terminal.
+This check grants no media authority and cannot eliminate a later bind race.
+
+Require the verified configuration epoch before creating a connected UDP
+descriptor. Construct the remote endpoint from the frozen numeric peer and
+the negotiated port. Require an exact match to the offer before opening a
+socket. Use the corresponding address family and no port reuse. Check the
+actual peer and local port again after connecting and before transfer. Permit
+only one transfer per negotiated port per generation. Keep ownership local
+through cancellation and failed adoption. The engine owns a descriptor only
+after synchronous acceptance and must join closure at retirement. A port in
+use is a specific availability signal. Treat endpoint uncertainty and
+unclassified socket errors as terminal. An event from a retired media
+generation cannot configure, open a socket or request fallback.
+
+### Occupied UDP port during protected startup
+
+Only a local bind reporting `EADDRINUSE` for one of the exact ports
+in the first verified offer can signal an occupied port. Carry this
+result separately from an end of stream, a network error or a media
+quality event. Finish adopting or abandoning the descriptor before
+reporting the conflict. Require the original authenticated control
+context, no pending record, no earlier media configuration or display
+request and no input or presentation. No media timer may turn another
+failure into a port conflict.
+
+Stop reading that offer and join the direct stream and any earlier UDP
+socket. Recheck the control context and both the actor and socket receive
+counters during retirement. Include zero-length datagrams and any unread
+datagram still queued when the socket reader stops. A final receive check
+that cannot establish an empty queue must veto handoff. A datagram on
+the first socket or a terminal failure vetoes this handoff. Only after
+successful cleanup and fresh
+owner, viewer and parent checks may the same single replacement procedure
+as silent startup begin. Never reuse either desktop stream or reopen a
+UDP port on the failed attempt.
+
+## Selection and commitment
+
+Start one High Performance attempt after SSH login only if all admission
+conditions hold. Before consuming the verified Standard child, reserve the
+local renderer for the selected size. If local allocation fails, keep that
+child on Standard. Do not attach the renderer before layout confirmation.
+An early valid capability response without type 33 or a
+confirmed direct TCP refusal may permit Standard. After protected setup,
+a local media port conflict, unavailable UDP, no arriving video, unsupported
+exact geometry or local decoder unavailability may permit Standard. Require
+positive evidence for each category. A generic timeout, dark pixels, unknown
+failure, partial handshake or ambiguous session decision is insufficient.
+Bound the no-media interval from protected configuration and UDP readiness.
+Give authenticated decode and display progress their own bounded interval.
+Set production budgets from paired physical measurements.
+
+Reject changed, missing or malformed keys, substituted peers, rejected or
+ambiguous logins, malformed negotiation, denied forwarding, failed protection,
+revoked access, cancellation, backgrounding during startup and unsafe cleanup
+without fallback. Close a failed generation to input and callbacks, cancel
+timers, retire all of its surfaces, display work, sockets and channels and
+await cleanup. Only a known-safe pre-presentation failure on a live verified
+parent can open one fresh Standard child and perform one new RFB handshake.
+Reserve the single opening before waiting on the SSH parent. Exclude
+duplicate requests during that wait. Check the attempt, account, parent,
+access and cancellation again after opening, before synchronous delivery.
+An integrity failure from the retiring generation may veto an outstanding
+opening through this boundary. If a late child cannot be delivered, close
+only that child and join its retirement. Do not close an active Files
+transfer or open another replacement after an unsuccessful handoff.
+Never reuse a consumed stream or retry a rejected login. Verify an existing
+virtual layout before requesting a resize. Do not apply the Mirror delay to
+a Virtual-to-Virtual handoff.
+
+Commit only after the foreground viewer has presented a complete protected
+frame matching the current attempt, generation, orientation, scale and
+layout. Packet counts, a decoded band, a compositor commit or a ready layer
+alone are insufficient. Keep content covered and input blocked until then.
+Publish ready and fulfill requested saving once. Preserve the shared canvas,
+viewport, visibility badge, Copy Text, keyboard, pointer, shortcuts, pending
+input cancellation, Files and one Live Activity. No automatic engine switch
+after presentation. Adapt quality in place. On interruption release input,
+cover and pause. Require fresh geometry and presentation on return. Preserve
+the existing one replacement and nine-second resume limits with the same
+engine. A deliberate new launch reevaluates eligibility from scratch.
+
+## Virtual desktop sizing
+
+Resolve the requested preset with the existing iOS Device Viewport size
+function using the current scene's usable pixel dimensions. This includes
+Standard's four-point alignment and bounds. Keep the original viewport for
+a possible Standard startup. An unresolved viewport
+for a device-specific preset cannot qualify. Fixed presets do not require
+a viewport. Keep the chosen orientation even for a square viewport.
+
+The pinned fixed-size codec profile requires at least 640 by 480 points,
+whole 16-pixel columns and 8-pixel rows, at most 5120 pixels per axis and
+at most 3840 × 2160 pixels in total at 60 fps. Apply those constraints to
+the three fixed presets unchanged. For Device Landscape and Device Portrait,
+keep a compatible result exactly. Otherwise use the nearest width divisible
+by eight points while keeping the height. On a tie prefer the higher width
+unless it exceeds the pixel budget or violates orientation, then use the
+lower width. For a portrait width below 640 points, grow to 640 and scale
+the height proportionally, rounding to the nearest four points and clamping
+at the existing 1664-point limit. Retain 2× density, orientation, the
+six-million-pixel budget and the user's preset. Never adjust a received
+layout to make it pass. Require the exact chosen pixels for the protected
+viewer, input and verified-size persistence. A future engine version
+must be checked again. These checks establish representability only.
+
+Reject an incompatible target before the SSH key query and give the
+untouched child to Standard. During a session reject an incompatible
+resize before changing layout, input permissions or saved preferences.
+Use the existing recovery UI. An admitted change still requires a fresh
+layout identifier, a verified host layout and a matching presentation.
+
+## Shared desktop presentation
+
+The iOS viewer binds handlers to one session object before startup. Only
+Standard accepts a forwarded consumer socket. A replacement must never
+receive its predecessor's socket, UI events or pending input. Keep the
+Standard image path. A video surface in the development build belongs to
+one owner, generation and layout. A replacement or background pause retires
+the surface. A retired surface cannot be reused. Its late callbacks cannot
+restore visibility, publish connection status or supply a snapshot.
+
+Attach the video layer inside the existing zoomable canvas, behind a cover
+until a full current frame has been presented. Use the exact target pixels.
+A complete source update covers the entire layout once with no holes or
+overlap. Accept a single buffer or aligned bands of the same update,
+with origins measured from the top left. Keep source buffers immutable
+while rendering. Bound work in flight. Reject stale completions and zero
+presentation times. A command buffer completion by itself is insufficient.
+
+Until reveal, the viewer may resubmit its newest complete immutable picture
+after a skipped or missing drawable or a transiently hidden window. Drain
+prior rendering first, invalidate prior draw callbacks and check the current
+visible attachment. Require a fresh positive presentation before reveal.
+Bound retries by count and the original presentation deadline. Never infer
+permission for Standard from a missing presentation.
+
+Bind the decoder output to the attempt, protected generation and verified
+host layout before submitting buffers. Use a new surface identity for each
+binding even when the dimensions repeat. A delivered callback cannot
+assign an old buffer to the current identity. Require authenticated media
+before submitting an update. At presentation, check the exact surface,
+session, layer, active scene and viewer window. Verify that the viewer
+actually removed its cover for that frame before publishing readiness or
+permitting input. Recheck ownership after synchronous viewer callbacks.
+Retire an old binding immediately on replacement, key rotation, resize or
+failure. Await all outstanding GPU work before handing off to Standard.
+
+For decoded bands, use the agreed source-to-region mapping and require
+the same stream, media generation and RTP timestamp for an update. Never
+infer source order from arrival order. Reject duplicate sources, unknown
+regions, incorrect buffer dimensions, unsupported formats and updates at
+or behind the last completed timestamp in 32-bit serial arithmetic. Treat
+a half-range difference as ambiguous. Retain at most two pending source
+updates. If the UI falls behind, replace a queued complete update with the
+newest complete one. Do not enqueue one main-thread task per band.
+
+Use the visible crop and the same cursor and viewport math on either path.
+Copy Text takes one immutable snapshot on demand from the last presented
+image in the active crop. The visibility badge may request a small preview
+at most four times per second, only while visible. Drop the preview when
+hidden or retired. No snapshots or previews enter persistent storage or
+diagnostics. Never convert each video update to a full-resolution UIImage.
+
+### Protected viewer input in the iOS development host
+
+Keep the generic input entry points closed. Only the attached viewer for
+the confirmed replacement display can submit typed key and pointer events.
+Require the complete, revealed presentation and the active attempt, layout,
+generation, stream and source at admission and at the serialized
+write turn. Require a live SSH owner and an active protected decoder binding.
+Never derive coordinates from points or scale them again. Reject coordinates
+outside the confirmed backing pixels. Translate standard RFB secondary and
+middle button bits exactly once for Apple. Use the negotiated command 16
+format for supported events when advertised. Its failure must stop the write.
+For this restricted profile use only the input key of the current
+confirmed protected control offer. Never substitute the login key.
+Command 16 uses a two-byte header (16, 0) followed by one AES-128 ECB
+block with no padding. The keysym payload is 0xff, down flag, big-endian
+uint32 keysym and ten zero bytes. Mouse blocks use six zeros, elapsed
+microseconds as a big-endian uint32 (zero for the first move), 0xff,
+the Apple button mask and big-endian uint16 pixel coordinates. The
+negotiated inner format never replaces protected framing.
+Enclose every batch, including release events, in the current confirmed
+ComCryption stream. Never send an unprotected input record.
+
+Keep one ordered writer per viewer with the Standard limit of 512 queued
+user events. Coalesce only adjacent pointer motion with the same held
+button state. Preserve wheel pulses. A click is one press and release in
+one batch. Preserve each composed pair and the original modifier order.
+Never move a button transition to the coordinates of a later motion.
+Reserve exclusive shortcut input locally. Honor cancellations even if the
+reserved work has not yet reached the writer. Completion means the local
+write finished for the same owner. It cannot prove delivery to a Mac app.
+On suspension invalidate pending input, then release only controls already
+written on that same live display. During brief inactivity only those
+releases may use an attached, previously presented surface without foreground
+visibility. Never release or replay onto another display or stream. A packet
+discarded for the previous media keys grants no authority and does not
+invalidate a later authenticated, confirmed presentation. A confirmed
+integrity error revokes pending input. Retire on an ambiguous write.
+No synthetic presentation can enable the physical client. Keep the
+adapter out of release builds.
+
+### Desktop gestures in the protected development session
+
+Keep the existing Desktop distinction between local pinch zoom and
+two-finger remote scroll in Trackpad pointer mode. Remote magnification
+is exclusive to the input-only Standard connection. For the confirmed
+virtual desktop use the [precise scroll message](direct-screen-sharing.md#optional-precise-two-finger-scrolling)
+with its existing ranges, signed fixed-point rounding, point fields and
+phases. The protected profile requires the verified Apple 3.889 connection,
+type 33, the confirmed single virtual layout and a visible presentation.
+Additionally require command 23 in the structured server command bitmap
+for precise scroll. Without it retain the viewer's existing balanced
+wheel path without changing the connection, saving a decision or
+emitting a partial precise gesture.
+It never changes the Standard authentication gate. Send one 58-byte inner
+message per sample. Never duplicate it as a second gesture, simulated
+momentum or a wheel pulse. Honor the existing viewer's speed, fractional
+accumulation and bounds exactly once. Keep the initial anchor in backing
+pixels through end, including a host cursor move during the gesture.
+
+Use the same bounded writer as pointer and keyboard input. Canceling a
+local recognizer retires only that active scroll. A completed gesture or
+a prefix accepted before a shortcut must retain its order. Shortcut
+cancellation removes only its unwritten groups. It cannot replay or
+discard unrelated controls. A full queue, invalid change, cancellation
+or suspension must still end a written begin exactly once on its own
+display. No end is owed for an unsent begin. On interruption, discard
+unwritten user input before releasing sent state. A release may include
+only a zero-delta end at the original anchor, button-up and key-up.
+Confirmed integrity or owner loss invalidates the entire input epoch.
+
+## Review boundary
+
+[SSH host verification](https://www.rfc-editor.org/rfc/rfc4253.html#section-8),
+[forwarded channels](https://www.rfc-editor.org/rfc/rfc4254.html#section-7.2)
+and [SRTP replay handling](https://www.rfc-editor.org/rfc/rfc3711.html#section-3.3.2)
+motivate separate checks. These standards do not establish Apple's type 33
+session binding. Independent evidence of that binding, the authenticated
+record and media formats, and golden cryptographic vectors are release gates.
+The indexed decision cases are policy examples only. They cannot substitute
+for cryptographic or physical evidence.
+
+### Protected QA adapter events
+
+The QA transport uses one attempt, layout and control generation. Only a
+successful comparison on the claimed stream permits a login event. Require
+the current SSH owner at each callback. After the existing desktop handshake,
+require the first accepted current-key control record before authorizing
+socket transfer. Check the record context again after any actor suspension.
+Require both negotiated channels, the current authenticated configuration
+and no pending adoptions before reporting media readiness. The second
+binding is the video port. This event is distinct from authenticated video,
+layout confirmation, rendering and input readiness. Unexpected termination
+invalidates the generation. Join the engine, its control stream and media
+before reserving a Standard child. No production entry point is enabled.
+
+For the protected iOS trial, send the initial pixel format, encodings,
+viewer configuration, protected stream request and first framebuffer
+request in order in one application write. Do not yield between the
+configuration and the request for protection. TCP may still split or
+combine messages. A type 1 video setup rectangle before the accepted
+protected offer and verified control record remains terminal. Distinguish
+that ordering failure from an end of stream without logging payloads.
+
+### Binding a verified picture in transport QA
+
+Require a confirmed layout identifier, exact size and complete source
+map for the current attempt and generation. The iOS transport may bind
+one receiver only after both protected routes are ready. Never infer
+source placement from arrival order. Drop video before source binding.
+After that binding, only the protected replacement described below may
+hold its first ordered packets until the decoder attaches. A verified, ordered video delivery
+ends the no-media wait even if decode has yet to complete. It cannot
+authorize input. Submit only complete current-generation updates to the
+original viewer binding. A retired receiver must synchronously discard
+pending output before any asynchronous decoder shutdown or handover.
+A new layout or key must never inherit the old delivery authority.
+
+Use a single pixel format check for decoded updates and viewer bands.
+Allow BGRA and the indexed native 8- and 10-bit bi-planar 4:2:0 and
+4:4:4 formats in video or full range, including their indexed lossless
+surface formats. The approved bi-planar buffers must have two planes.
+Preserve the original buffer for Core Image and the existing SDR surface.
+Do not reinterpret compressed data as planar bytes or ask the decoder
+to convert frames to BGRA. Reject other formats before they can count as
+a complete update. Neither a supported format nor a decoder callback
+replaces exact source, generation, size, timestamp or presentation checks.
+
+### Initial capture before a virtual layout
+
+The Mac may send video of the initial capture before accepting a virtual
+display request. Keep this content covered. The QA engine may observe
+only distinct RTP source identifiers from the current authenticated video
+context, expected payload type and exact video socket. Do not store a
+picture, forward a payload to the decoder, feed the reorder queue, infer
+band placement or grant input from this observation. Audio, an altered
+tag, the wrong socket and repeated identifiers cannot complete the set.
+
+For the initial single-display negotiation, allow one or four expected
+sources according to the negotiated media profile. Recheck the same
+protected configuration, pending target, source count, attempt and
+connection before sending the single staged request. Cancel and join
+pending work on retirement. Initial traffic ends the silence test and
+starts a bounded wait for the requested layout. It does not satisfy the
+presentation requirement. No receiver can subsequently bind to that
+initial capture. Require separate evidence of the requested host layout,
+source mapping and current media generation before decoding it.
+
+### Confirming a replacement display in transport QA
+
+For the first virtual display only, permit a transition on the original
+protected control stream. Require the first media exchange to finish, a
+single physical display in protected version 5 DisplayInfo2, and one
+staged display request. An outbound size or a local resize event cannot
+confirm the host. Require the virtual flag in a subsequent protected
+DisplayInfo2. The single-display High Performance path ignores both
+macOS display ID fields throughout startup, video, input and retirement.
+They may be unset, disagree, change or be reused. Never use them to
+distinguish a new layout or to establish continuity. A change to IDs
+alone cannot advance or invalidate the local layout generation.
+Require exactly one complete record, zero origin, matching point dimensions,
+matching 2× pixel dimensions and both full rectangles. Reject a lock or
+login screen, a partial record, ambiguity or a later change. A repeated
+identical report does not create an additional display or restart a timer.
+
+The restricted profile accepts one pending media negotiation at a time
+on the same verified control key and connected UDP port pair. Require
+one complete control rectangle for each negotiation message, a fresh
+second media configuration, and an answer with the audio and single
+video slots present before accepting the replacement source. Preserve
+the original presentation deadline. Reset the previous receiver,
+reorder state and receive contexts. Never transfer buffered initial
+capture content to the replacement decoder.
+
+In the gated iOS transport, dispatch a complete authenticated encoding
+1010 rectangle by its 16-bit message kind at body offset 2. Only a kind 1
+offer has the fixed 36-byte port layout with the initial word 1. Keep its
+version and port checks. For a kind 2 answer, require the outstanding configuration
+on this control epoch, both connected media sockets, the expected
+generation, and at least 18 bytes of answer header followed by two binary
+plist envelopes. Use the reference engine's answer recognition on this
+same authenticated rectangle. The first binary plist marker must have a
+kind-2 tag 18 bytes before it, in addition to the kind at body offset 2.
+The tag must lie inside the body. With an 18-byte header this requires
+the first word to be 2. With a 20-byte header the kind itself serves as
+the tag. Longer headers require a tag at the corresponding position.
+Reject a missing or misplaced marker. Never skip a failed first marker
+to search for an acceptable one. The offer counters at offsets 8, 10 and 12 must
+indicate audio, one video and no second video. They do not establish
+byte offsets into the reply. Check each envelope's signature and use
+its bounded offset table and trailer to find its end, without decoding
+the objects. The outer rectangle length must match the entire record
+exactly. Discard remaining bytes inside the answer as opaque metadata.
+Never interpret them as another command or use them for keys, destinations
+or input. Reject every
+other kind and malformed, premature or repeated answers. A rejection stops
+the attempt without an automatic switch to Standard.
+
+Only when one display, one video route and one full-frame picture per
+update are negotiated does the protected route have a unique region.
+The new context must authenticate an RTP source on that route. Bind
+its ID once to the whole verified backing rectangle. The identifying
+packet may itself carry the only HEVC parameter sets. After the verified
+second answer and this source binding, pass the start of the replacement
+stream through the existing authentication, replay and ordering checks.
+While the decoder attaches, allow a parameter set, random access picture,
+aggregation or fragmentation packet to begin a short in-memory queue.
+Ignore leading predictive pictures until the decoder attaches or the
+queue starts. Never enqueue covered video, audio, an alternate size or
+packets preceding the replacement answer. Limit the queue to 2,048
+packets and 2 MiB per attempt. Overflow invalidates the attempt. Clear
+on source conflict, capture retirement or shutdown. Only the decoder for
+this exact approved source and current generation may consume the queue
+once, in order, before live delivery. Holding a packet grants no readiness,
+input access, fallback or additional time.
+
+No source order or position can be inferred for
+a multi-band layout. A conflicting source invalidates this single-source
+profile. Require fresh layout identity and exact dimensions of every
+decoded frame. Recheck the active attempt, protection and owner before
+installing the receiver and before delivering output. The initial capture
+cannot authorize the new layout. A missing confirmation expires covered.
+No transport event grants visibility, input or a credential save.
+
+### Confirmed alternative virtual size in transport QA
+
+A different size can never become the user's target or a decoder
+binding. Distinguish a valid alternative from inconsistent geometry.
+After the covered initial capture and the single display request, the
+host may report one new virtual display with two complete zero-origin
+rectangles at precisely 2×, but a different point size. Require the
+same orientation and an independently representable size under the
+fixed profile. Require only the virtual flag and the supported single
+display record shape. Reject reserved or ambiguous fields, conflicting
+reports, invalid dimensions and inconsistent scaling. Repeating an
+identical record cannot restart a timer or create another request.
+
+Keep that display covered. Require a second complete protected exchange
+on the original key and sockets before treating the alternate size as
+confirmed. Neither the layout alone nor a missing answer authorizes
+fallback. Discard the alternate capture before mapping any source,
+creating a receiver, or delivering any picture. Retain the original
+target, including its identity, scale and orientation. Confirm no prior
+receiver or presentation, the original deadline, viewer and authority.
+Recheck the control boundary and protection through the display wake.
+Join local retirement and require independent cleanup confirmation
+before one fresh Standard child. Do not send another High Performance
+resize, expose the alternate dimensions, save or admit input.
+
+### Silent media handoff in transport QA
+
+Arm the first video deadline during the initial authenticated media
+configuration, once both sockets are ready. The initial capture is
+covered. It has no source map or decoder. The first authenticated video
+observation cancels this deadline and starts the bounded presentation
+wait. A later display transition never restarts the first deadline.
+
+Permit a silent handoff only for a complete protected first exchange
+with the current physical display confirmed, the answer accepted and
+no outstanding partial record or display change. Require the original
+viewer and running session through delivery. No display request, video
+binding or presentation may have started. Any datagram on either socket,
+including a malformed or unverified one, prevents the inference of total
+silence. A missing answer, decoder timeout or renderer failure cannot
+establish network unavailability. Stop on ambiguous evidence.
+
+Treat verified audio without video separately from total silence. Keep
+the same deadline, original owner and completed first exchange. Every
+observed datagram must be fresh authenticated RTP for one nonzero audio
+source on the negotiated audio socket and context, with payload type
+101. Count qualifying packets and wire bytes only after the first answer
+and physical layout, before any video or display request. Never play or
+store the audio. Require the processed count to match this audio count
+at the deadline and through retirement. After joining both readers,
+require the audio socket to have read exactly that count and the video
+socket zero. Require empty final receive queues and successful closure.
+Any uncounted, damaged, replayed, zero-length or wrongly routed packet,
+source change, ambiguous read, counter overflow or late traffic vetoes
+the handoff. A bind conflict still requires complete silence.
+
+Reserve retirement once. Fence callbacks and revoke input before yielding.
+Keep the current protected control stream open through the engine's
+bounded display release. A failed send, interrupted release, unexpected
+disconnect or late media invalidates the handoff. Join the stream, UDP
+channels, decoder and renderer before asking the owner to confirm display,
+input and timer cleanup. A completed wake write does not establish that
+the physical display recovered. Require positive cleanup confirmation and
+recheck the current authorization, parent, attempt and cancellation before
+opening and delivering one new Standard child. Never pass the initial
+key query or direct connection to Standard. Files retains the same parent.
+
+### Unavailable local decoder after display confirmation
+
+In the restricted transport, accept only an explicit unavailable or
+missing decoder status from the first VideoToolbox decompression session
+creation for a freshly parsed HEVC format. Require the complete parameter
+sets and the exact dimensions of the protected, single-source replacement
+display. A format error, partial picture, property failure, later decoder
+failure, asynchronous frame error or slow presentation cannot grant this
+permission. Never attempt a different decoder or retry the login.
+
+A terminal failure latched by the current decoder blocks further
+presentations and ordinary input, including queued events, immediately.
+Check the latch even before the failure callback reaches the viewer.
+Discard output from the failed binding. Retire its own protected display
+and join the transport before notifying the existing recovery UI. A
+terminal failure during covered startup must not commit, save or fall
+back. After commitment it must not switch engines or start another login.
+Duplicate and retired callbacks cannot close another session. Continue
+the same stream for a damaged frame or a missing reference that the
+decoder classifies as recoverable. An idle picture alone is no evidence
+of a decoder failure.
+
+Require a current authenticated receiver, attached viewer, live protected
+control, complete replacement answer, unexpired presentation deadline and
+no committed frame. Seal the old generation before shutdown. Recheck
+control integrity, record boundaries, media ownership and successful
+protected display release during retirement. Join the receiver, decoder,
+surface and both sockets. Require the owner's separate confirmation that
+the display, input and timers are retired before opening Standard once
+on the same SSH parent. The wake write alone is insufficient. A failed
+cleanup, late integrity error or viewer replacement cancels the handoff.
+
+### Protected viewer cursor
+
+For the protected iOS video profile, request that the Mac draw the
+pointer into both streams, preserving the Mac's chosen cursor size.
+Keep the single-display 60 fps flag and clear the viewer-composites-cursor
+bit. Omit cursor shape and position encodings from initial and later
+encoding lists. Do not draw a local arrow, fallback or click pulse above
+these frames. Preserve pointer targeting, trackpad scrolling, viewport
+following and input release independently of the arrow. Standard keeps
+its existing cursor presentation.
+
+Apply the direct desktop cursor rules to verified control data only. A
+cursor update carries no desktop coverage, media progress, proof of input
+delivery, request credit or permission to switch engines. A cursor must
+never open the viewer, extend a startup deadline or trigger reconfiguration.
+Associate updates with one connection and confirmed virtual display. Drop
+initial-capture observations. Hold at most the latest shape and one fresh
+position under cover and publish only to the attached, presented owner.
+Retire cached images and pending positions with that owner.
+
+Accept cursor-only framebuffer updates at a record boundary, before
+looking for embedded media or file markers. Require a complete first
+rectangle header in the first record. Subsequent verified records can
+continue the body or remaining rectangles. Limit an update to 64
+rectangles, 1 MiB of wire data and 4 MiB of expanded RGBA. Require an
+exact end at a record boundary. A partial update prohibits clean fallback.
+Reject mixed, malformed, oversized or trailing data without downgrade.
+Do not add a classic update request or store cursor data in diagnostics.
+
+Use Apple position 1100 or PointerPos -232 with zero size in backing
+pixels. For Apple 1104, use the shared alpha decoder and a per-owner
+least recently used cache limited to 64 images and 4 MiB. A zero length
+selects an existing identifier or clears the shape on a miss. Accept
+RichCursor -239 and XCursor -240 with row-padded MSB-first masks.
+Bound images to 256 by 256 with an interior hotspot. A zero-size classic
+shape clears the image. An out-of-bounds position is unknown.
+
+Sample the local pointer revision when receiving the first bytes of an
+update. Reject stale positions after local motion, contact, suspension,
+review or replacement, even when an image finished decoding later.
+Never replay a delivered position with a shape change. Leave viewport,
+settling time and local aim decisions with the common viewer. Unsolicited
+cursor records still require validation and cannot enable an overlay.
+
+### Background return on the protected development path
+
+Keep brief inactivity separate from background entry. On entry, admit
+no new user events. Capture cleanup authority only from the attached,
+presented owner before detaching the surface. Invalidate queued work and
+release only already-written controls on that exact stream. Retire the
+picture, cursor, decoder and media readers. Signal the background input
+completion independently of display cleanup. Never retain decoded frames
+to show on return. Entry before presentation cancels startup.
+
+The protected profile uses the viewer's single replacement allowance
+on return. There is no retained media stream to probe. The nine-second
+deadline includes waiting for the old owner to finish. Require clean
+protected display release, drained operations, closed media sockets,
+confirmation of host restoration by the connection owner, current app
+access, fresh eligibility and an unchanged SSH parent, Mac and account.
+Reject a stale viewer, missing confirmation or unsuccessful shutdown.
+
+Use a new attempt, forwarded key query, direct comparison and protected
+login. Require a fresh matching virtual display and a complete presented
+picture before restoring input. Preserve the viewport and existing Files
+owner. Do not replay input, request a second save, start another activity,
+retry on failure or enter Standard. A new background entry during recovery
+invalidates that attempt. A future explicit connection makes a new choice.
+
+### Deliberate changes from a protected virtual display
+
+Expose the confirmed virtual display in the shared viewer only after a
+complete current presentation. Use its backing pixels, scale and normalized
+full-display bounds. The fixed profile has no live resize or physical
+display selection commands. Keep the existing size choices, including
+Device Portrait on iPhone. A matching choice needs no transport change.
+For a different size, leave the viewer and saved size unchanged and
+offer a deliberate reconnect using the existing confirmation UI. Recheck
+the advertised size at confirmation. Never reconnect for an automatic
+restore, an invalid or stale selection, or a rotation alone.
+
+Switching to Mirror, Trackpad & Keyboard or another virtual size requires
+explicit confirmation. Warn about a transfer that will stop. Reject
+confirmation after owner replacement, inactivity, access loss, a change
+in the target geometry or a newly active transfer without a warning.
+Before releasing the SSH parent, fence input, retire the picture, finish
+protected display release and join the old stream. Require separate host
+cleanup confirmation except for the explicit virtual size change described
+below. Never authorize a replacement merely because a
+timer elapsed. Recheck intent, identity, geometry, foreground and access
+after waiting. On uncertainty terminate the change without automatic
+retry or a preference write.
+
+In the iPhone trial, a confirmed switch between virtual sizes continues
+the user's request for a virtual desktop. It does not require the physical
+display to be visible between sizes. Require the active, verified owner,
+successful protected release of its presented display, drained video and
+input, closed media sockets, and an unchanged eligible path. Only the
+confirmed size menu or rotation shortcut may make this request. A release
+is not proof of host restoration. Do not use it for Mirror, input-only,
+background return, automatic fallback or a failed startup. No approval
+or connection result carries over to a subsequent action.
+
+For this explicit virtual size change only, distinguish dropped packets
+before the first authenticated replacement video source from drops on
+the displayed stream. Snapshot the cumulative reject count once at that
+source binding. A discarded packet under cover cannot authorize anything
+and need not veto a later change after verified presentation. Require
+the same count before release and through protected wake. Do not reset
+counters, accept old packets, ignore partial control records or continue
+after an integrity failure. Keep the zero-reject rule for other retirements.
+
+While closing a presented virtual desktop for this confirmed size change,
+keep authenticating complete control records through the bounded wake.
+The Mac can repeat the current single virtual layout or the current fixed
+media port announcement in response to SetEncodings. Validate the layout
+with the same geometry and flag rules as a live repeat, ignoring display
+IDs. Accept only an exact repeat of the last verified 36-byte media offer
+on the same control epoch and port pair. Consume either repeat without
+publishing a display, changing generation, issuing another request,
+opening a socket or extending the deadline. Neither proves host recovery.
+Reject a changed layout or offer, unexpected answer, invalid record or
+incomplete boundary. Keep all other disconnect checks.
+
+An approved change is a new connection, distinct from background return.
+Use the existing connection owner, the Mirror cleanup interval and the
+existing staged-size verification rules. Mirror and input-only are
+Standard. Reevaluate a virtual target against its exact pixels and the
+current route. A new selection persists only after matching presentation.
+
+### Development coordinator
+
+The development transport build may supply an attempt policy to the
+existing connection coordinator. No shipping build, saved Mac or UI action
+supplies a policy. Missing policy and ineligible requests keep the original
+Standard child. Only a fresh, foreground virtual request can participate.
+Freeze the viewer's chosen preset and viewport before the SSH open. A
+working-size retry, automatic resume, Mirror or Trackpad must never start
+a fresh engine selection. Replacing a provisional owner must preserve the
+frozen dimensions and must not count as another user connection.
+
+Use the current SSH parent and the existing query, direct transport and
+startup retirement rules. A valid capability refusal or direct connection
+refusal can retire the unused attempt before media. For later permitted
+failures, require separate affirmative, time-limited evidence of cleanup.
+Recheck the exact viewer, generation, access and staged request after each
+wait. Fail closed on an expired, replaced or interrupted attempt, changed
+key or ambiguous failure. An engine choice cannot survive a disconnect.
+Only the first presentation of the confirmed target can complete a pending
+display change and publish readiness. A later failure uses recovery.
+Release pending login material on success, failure, cancellation or handoff.
+
+### iPhone development trial
+
+Require the signed Debug transport QA target and its separate build flag.
+Never include a test address, hostname or address digest in its configuration.
+Every attempt belongs to the Mac the user selected. Require the app's
+normal SSH host validation for that Mac UUID, including first-use approval.
+A rejection, changed key or unavailable trust store ends the connection.
+Never import the probe's login or approval. Require a live authenticated
+SSH parent for that same Mac before examining the route.
+
+Limit the trial to fresh Virtual Display with hardware HEVC, normal
+ports and the current local Wi-Fi subnet. Consider all five existing
+presets. Require the resolved virtual geometry to fit the
+protected profile before consuming the SSH child. Keep unknown presets,
+missing required viewport geometry and unrepresentable sizes on Standard.
+Apply the same rule to saved addresses, local hostnames, aliases and
+numeric literals. The address actually reached by SSH is authoritative
+for this attempt, including after DHCP changes or selection of a later
+address in the saved list. Use its private IPv4, scoped link-local IPv6
+or unique-local IPv6 peer on that Wi-Fi link. Never look up the name
+again or force an address family. Require the local SSH socket address on the Wi-Fi
+interface, the on-link prefix and a matching zone for link-local IPv6.
+Carry the original socket address including scope through control and
+media. Keep unsupported routes and ineligible requests on
+Standard. Recheck path continuity before consuming the forwarded child.
+Treat repeated equal path observations as a single observation. An actual
+change before the key query leaves the original verified Standard channel
+available. Revoke a selected startup when its path changes. Once presented,
+a route observation alone cannot close a healthy authenticated session or
+move it to another path. Require unchanged eligibility for a new size change
+through release. An access revocation still stops the session. The comparison of the
+live Screen Sharing key with a fresh SSH reference remains mandatory.
+Never infer display restoration from socket closure. Decline handoff or
+recovery that needs affirmative remote restoration until it can be
+confirmed. Report failed Screen Sharing key setup separately from SSH
+login failure. Use only fixed eligibility reasons, aggregate stages and timings in a local
+development console. The trial may show a fixed failure reason for the
+current attempt on the existing recovery screen. Do not store diagnostics
+on the device or display remote error text. Brightness has no role in admission or teardown.
+No production admission, release flag or persistent choice follows.

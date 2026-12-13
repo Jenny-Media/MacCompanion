@@ -329,6 +329,14 @@ static int layoutEncodings[] = {1101,
 static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncodings, .handleEncoding = AppleLayout};
 
 @implementation CompanionVNCSession
+#if TARGET_OS_IOS
+@synthesize frameHandler = _frameHandler, cursorHandler = _cursorHandler;
+@synthesize stateHandler = _stateHandler, displayLayoutHandler = _displayLayoutHandler;
+@synthesize deviceLandscapeViewportPixels = _deviceLandscapeViewportPixels, devicePortraitViewportPixels = _devicePortraitViewportPixels;
+@synthesize prioritizeVirtualDisplayHandoff = _prioritizeVirtualDisplayHandoff;
+@synthesize replacementVirtualDisplayPreset = _replacementVirtualDisplayPreset, replacementVirtualDisplayPixels = _replacementVirtualDisplayPixels;
+#endif
+
 - (BOOL)canQueueDesktopResizeLocked {
     return _running && _established && _inputReady && _appleGestureServer && !_inputOnly
         && !_paused && !_stopping && !_reviewInputSuspended && !_interruptionInputSuspended
@@ -1520,7 +1528,11 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     BOOL virtualImage = [self virtualImagePendingLocked];
     BOOL wrongVirtualLayout = virtualImage && ![self framebufferMatchesRequestedDesktopLayoutLocked:client];
     BOOL waitingForCorrection = [self waitingForStartupSizeCorrectionLocked];
-    BOOL probeGeometry = _desktopRefreshPending && [self probingInitialPhysicalGeometryLocked];
+    BOOL probingSource = [self probingInitialPhysicalGeometryLocked];
+    BOOL probeGeometry = _desktopRefreshPending && probingSource;
+    // A late Apple layout can follow several updates from the old desktop.
+    // One probe pixel alone is not evidence of a full image in progress.
+    BOOL loadingSource = probingSource && !_baselinePresented && _receivedPixels > 1;
     [_lock unlock];
     if (!allowed) return YES;
     BOOL needsPixels = waitingForCorrection || wrongVirtualLayout || !CompanionVNCCoverageReady(&_coverage);
@@ -1529,8 +1541,15 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     int action = CompanionVNCBaselineWait;
     if (needsPixels && !waitingForMatchingVirtual) {
         double requestAge = now - _lastFullRefresh, progressAge = now - lastProgress;
-        action = timingStartup ? CompanionVNCBaselineRetryAction(requestAge, progressAge, (unsigned)_fullRefreshRetries)
-            : CompanionVNCBaselineRefreshAction(now - started, requestAge, progressAge, (unsigned)_fullRefreshRetries, virtualImage);
+        if (timingStartup) {
+            action = CompanionVNCBaselineRetryAction(requestAge, progressAge, (unsigned)_fullRefreshRetries);
+        } else if (loadingSource) {
+            action = now - started >= VirtualStartupImageTimeoutSeconds || CompanionVNCBaselineTimedOut(progressAge)
+                ? CompanionVNCBaselineExpired
+                : CompanionVNCBaselineRetryAction(requestAge, progressAge, (unsigned)_fullRefreshRetries);
+        } else {
+            action = CompanionVNCBaselineRefreshAction(now - started, requestAge, progressAge, (unsigned)_fullRefreshRetries, virtualImage);
+        }
     }
     if (action == CompanionVNCBaselineExpired) {
         [_lock lock];
@@ -2429,7 +2448,7 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     // while leaving the worker's epoch for previously queued input intact.
     [_lock lock]; NSUInteger revision = _inputEpoch + _controlInputRevision; [_lock unlock]; return revision;
 }
-- (BOOL)performWithOrdinaryControlInputAtRevision:(NSUInteger)revision action:(void (^)(void))action {
+- (BOOL)performWithOrdinaryControlInputAtRevision:(NSUInteger)revision action:(NS_NOESCAPE void (^)(void))action {
     [_lock lock];
     BOOL allowed = revision == _inputEpoch + _controlInputRevision
         && [self ordinaryControlInputAllowedLocked] && [self composedTextReadyLocked];

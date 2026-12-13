@@ -1,0 +1,30 @@
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT && MACCOMPANION_VNC_DEVELOPMENT
+import Foundation
+
+/// The viewer and transport resolve the same video target from the frozen
+/// viewport. The receiver still checks the exact negotiated dimensions.
+struct HighPerformanceLayout: Equatable {
+    let id: UUID
+    let width, height, scale: Int
+    let landscape: Bool
+
+    static func resolve(preset: Int, viewportPixels: CGSize) -> Self? {
+        var points = CompanionVNCDesktopSize()
+        guard let code = Int32(exactly: preset),
+              CompanionVNCDesktopSizeForVideoViewport(code, viewportPixels.width, viewportPixels.height, &points)
+        else { return nil }
+        return Self(id: UUID(), width: Int(points.width) * 2, height: Int(points.height) * 2, scale: 2,
+                    landscape: preset != Int(CompanionVNCDesktopPortrait))
+    }
+
+    /// Mirrors RemoteDisplaySize.fixed at the pinned engine revision. Check
+    /// the stage again here because a recovered layout may predate this launch.
+    var fitsFixedProfile: Bool {
+        guard scale == 2, landscape ? width >= height : width <= height,
+              (1280...5120).contains(width), (960...5120).contains(height),
+              width.isMultiple(of: 16), height.isMultiple(of: 8), width * height <= 3840 * 2160 else { return false }
+        let points = CompanionVNCDesktopSize(width: UInt16(width / 2), height: UInt16(height / 2))
+        return CompanionVNCDesktopSizeValid(points)
+    }
+}
+#endif

@@ -1,0 +1,435 @@
+#if os(iOS) && MACCOMPANION_VNC_DEVELOPMENT && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT && MACCOMPANION_PROTECTED_TRANSPORT_QA
+import Foundation
+@preconcurrency import NIO
+import RFBProtocol
+import RFBTransport
+
+/// One attempt in the opt-in QA host. This wrapper owns no dialer, fallback,
+/// credential store, clipboard, file transfer or upstream viewer.
+@MainActor final class DesktopProtectedTransport {
+    enum Failure: Error, Equatable { case peer, retired, key, denied, invalidHandshake }
+    struct Display: Equatable {
+        let stream, source: UInt32
+        let generation: UInt64
+        let preciseScroll: Bool
+        let layout: HighPerformanceLayout
+
+        var regions: [UInt32: CGRect] {
+            [source: CGRect(x: 0, y: 0, width: layout.width, height: layout.height)]
+        }
+    }
+    enum Progress: Equatable {
+        case desktop, verifiedControl, portOccupied, media(Int), initialCapture, display(Display)
+        case cursor(Display, [TransportSession.CursorRectangle], UInt64)
+        case decoderUnavailable(Display)
+        case alternateSize(TransportSession.AlternateSize)
+    }
+    enum Unavailable: Equatable {
+        case portOccupied, silent, decoder(Display), geometry(TransportSession.AlternateSize)
+    }
+    typealias Handler = @MainActor @Sendable (Progress) async throws -> Void
+    typealias Current = @MainActor @Sendable () -> Bool
+    typealias Media = @MainActor @Sendable (SocketAddress, Int) throws -> Int32
+
+    private let session: TransportSession
+    private(set) var mediaBeforeProtection = false
+    private let stream: DesktopControlStream
+    private let current: Current
+    private let layout: HighPerformanceLayout
+    private let configuration: Configuration
+    private var picture: DesktopProtectedPicture?
+    // Revoking a failed picture must not reopen input while its display
+    // is still being released on the original control stream.
+    private var retiredFailedPicture = false
+    var terminalFailure: Bool { retiredFailedPicture || picture?.terminalFailure == true }
+    private var unavailableDecoder: Display?
+    var initialAudio: (packets: UInt64, wireBytes: UInt64)? {
+        get async { await session.initialAudio }
+    }
+#if targetEnvironment(simulator)
+    var firstCreationFailure: OSStatus?
+    var pictureForTesting: DesktopProtectedPicture? { picture }
+    var setupForTesting: (writes: Int, rejection: String?) {
+        get async { (await session.initialSetupWrites, await session.rejectedStep?.rawValue) }
+    }
+#endif
+    private var consumed = false
+    private var retirement: Task<Bool, Never>?
+    private var monitor: Task<Void, Never>?
+    private let report: Handler
+    private let ended: @MainActor @Sendable () -> Void
+    @MainActor private final class Configuration {
+        var ready = false
+        var covered = false
+        var display: Display?
+        var alternate: TransportSession.AlternateSize?
+    }
+
+    init(parent: DesktopSSHSession, stream: DesktopControlStream, comparison: DesktopKeyComparison,
+         password: String, layout: HighPerformanceLayout, isCurrent: @escaping Current,
+         cursorClock: DesktopCursorClock? = nil,
+         matched: @escaping @MainActor @Sendable () throws -> Void, report: @escaping Handler,
+         ended: @escaping @MainActor @Sendable () -> Void,
+         openMedia: @escaping Media) async throws {
+        var expected = parent.peer
+        expected.port = parent.screenSharingPort
+        let live: Current = { [weak parent] in
+            !Task.isCancelled && parent?.isActive == true && isCurrent()
+        }
+        guard live(), layout.fitsFixedProfile, let port = UInt16(exactly: parent.screenSharingPort),
+              port != 0 else {
+            await stream.close()
+            throw Failure.retired
+        }
+        let connection: DesktopRFBControl
+        do {
+            connection = try await DesktopRFBControl(open: stream, expected: expected)
+        } catch DesktopControlStream.Failure.consumed {
+            // Another owner already holds this stream.
+            throw Failure.retired
+        } catch {
+            await stream.close()
+            throw Failure.peer
+        }
+        guard live(), let host = DesktopRFBControl.numericHost(expected) else {
+            await connection.close()
+            throw Failure.retired
+        }
+        let peer = expected
+        self.stream = stream
+        self.current = live
+        self.layout = layout
+        let configuration = Configuration()
+        self.configuration = configuration
+        self.report = report
+        self.ended = ended
+        let engine = TransportSession(host: host, port: port, password: password, username: parent.account,
+            connection: connection, datagramProvider: { address, remote, local in
+                guard address == host, remote == local, (5900...5902).contains(local) else { throw Failure.peer }
+                var target = peer
+                target.port = Int(remote)
+                guard await live() else { throw Failure.retired }
+                // The owner checks the current generation and protected
+                // configuration again at adoption, after the actor hop.
+                do {
+                    return try await openMedia(target, Int(local))
+                } catch DesktopMediaSocket.Failure.occupied {
+                    guard await live() else { throw Failure.retired }
+                    throw TransportSession.LocalMediaBindError.occupied
+                } catch {
+                    // The read loop interprets CancellationError as an
+                    // already joined shutdown. Provider rejection must
+                    // still notify the owner and can never grant fallback.
+                    throw Failure.retired
+                }
+            }, directKeyCheck: { address, bytes in
+                guard live() else { throw Failure.retired }
+                guard address == host else { throw Failure.peer }
+                guard comparison.consume(bytes, on: stream) else { throw Failure.key }
+                try matched()
+                guard live() else { throw Failure.retired }
+            }, pointerRevision: { cursorClock?.sample() }, report: { stage in
+                guard live() else { throw Failure.retired }
+                switch stage {
+                case let .cursor(rectangles, revision):
+                    guard let display = configuration.display else { throw Failure.invalidHandshake }
+                    try await report(.cursor(display, rectangles, revision))
+                case .desktop: try await report(.desktop)
+                case .verifiedControl: try await report(.verifiedControl)
+                case .media(let port):
+                    guard !configuration.ready else { throw Failure.invalidHandshake }
+                    try await report(.media(Int(port)))
+                    configuration.ready = true
+                case .initialCapture:
+                    guard configuration.ready, !configuration.covered else { throw Failure.invalidHandshake }
+                    configuration.covered = true
+                    try await report(.initialCapture)
+                case .requestingDisplay:
+                    // Revalidate ownership on the main actor after the coalescing delay.
+                    guard configuration.ready else { throw Failure.retired }
+                case let .virtualDisplay(width, height, generation, stream, source, preciseScroll):
+                    guard configuration.ready, configuration.covered, configuration.display == nil,
+                          generation == 2, source != 0, width == layout.width, height == layout.height
+                    else { throw Failure.invalidHandshake }
+                    let confirmed = HighPerformanceLayout(id: UUID(), width: layout.width, height: layout.height,
+                        scale: layout.scale, landscape: layout.landscape)
+                    let display = Display(stream: stream, source: source,
+                                          generation: generation, preciseScroll: preciseScroll, layout: confirmed)
+                    configuration.display = display
+                    try await report(.display(display))
+                }
+                guard live() else { throw Failure.retired }
+            })
+        self.session = engine
+        do {
+            // The requested size stays pending until the server confirms
+            // virtual-display support. Do not equate staging with readiness.
+            let result = try await engine.requestRemoteDisplaySize(
+                pixelWidth: UInt16(layout.width), pixelHeight: UInt16(layout.height),
+                pointWidth: UInt16(layout.width / 2), pointHeight: UInt16(layout.height / 2))
+            guard result == .waitingForServerSupport, live() else { throw Failure.retired }
+        } catch {
+            await close()
+            throw Failure.retired
+        }
+    }
+
+    /// A completed handshake alone never authorizes a display or user input.
+    func connect() async throws {
+        guard !consumed, retirement == nil else { throw Failure.retired }
+        consumed = true
+        do {
+            guard current() else { throw Failure.retired }
+            try await session.connect()
+            guard current(), retirement == nil else { throw Failure.retired }
+            monitor = Task { [weak self, session] in
+                for await event in session.events {
+                    if Task.isCancelled { return }
+                    switch event {
+                    case .alternateVirtualSize(let size):
+                        guard let self, self.retirement == nil else { return }
+                        self.monitor = nil
+                        do {
+                            // Evaluate the reply with the original orientation
+                            // and scale. It never replaces the requested layout.
+                            let candidate = HighPerformanceLayout(id: UUID(), width: Int(size.width),
+                                height: Int(size.height), scale: self.layout.scale, landscape: self.layout.landscape)
+                            guard self.current(), self.configuration.ready, self.configuration.covered,
+                                  self.configuration.display == nil, self.picture == nil,
+                                  self.configuration.alternate == nil, candidate.fitsFixedProfile,
+                                  candidate.width != self.layout.width || candidate.height != self.layout.height
+                            else { throw Failure.invalidHandshake }
+                            self.configuration.alternate = size
+                            try await self.report(.alternateSize(size))
+                        } catch {
+                            await self.close()
+                            self.ended()
+                            return
+                        }
+                        await self.close()
+                        return
+                    case .localMediaPortOccupied:
+                        guard let self, self.retirement == nil else { return }
+                        // The read loop has exited the failed adoption. Leave
+                        // this task out of the retirement it is about to join.
+                        self.monitor = nil
+                        do {
+                            guard self.current(), !self.configuration.ready else { throw Failure.retired }
+                            try await self.report(.portOccupied)
+                        } catch {
+                            self.ended()
+                        }
+                        await self.close()
+                        return
+                    case let .error(error):
+                        let step = await session.rejectedStep
+                        self?.mediaBeforeProtection = step == .mediaBeforeProtection
+#if MACCOMPANION_DEVICE_TRIAL
+                        // Never emit the error's associated message or server data.
+                        let category: String
+                        switch error {
+                        case .connectionClosed: category = "closed"
+                        case .timeout: category = "timeout"
+                        case .ioError: category = "io"
+                        case .unexpectedMessage: category = "unexpected"
+                        case .unsupportedEncoding: category = "encoding"
+                        case .protocolViolation: category = "protocol"
+                        default: category = "transport"
+                        }
+                        print("DesktopControl \(step?.rawValue ?? category)")
+#endif
+                        break
+                    case .disconnected:
+                        let step = await session.rejectedStep
+                        self?.mediaBeforeProtection = step == .mediaBeforeProtection
+#if MACCOMPANION_DEVICE_TRIAL
+                        print("DesktopControl \(step?.rawValue ?? "closed")")
+#endif
+                        break
+                    default: continue
+                    }
+                    break
+                }
+                guard let self, !Task.isCancelled, self.retirement == nil else { return }
+                self.ended()
+                await self.close()
+            }
+        } catch {
+#if MACCOMPANION_DEVICE_TRIAL
+            let step = await session.rejectedStep
+            print("DesktopControl \(step?.rawValue ?? "connect")")
+#endif
+            let failure: Failure
+            if !current() || retirement != nil { failure = .retired }
+            else if let known = error as? Failure { failure = known }
+            else if case VNCProtocolError.authenticationFailed = error { failure = .denied }
+            else { failure = .invalidHandshake }
+            await close()
+            throw failure
+        }
+    }
+
+    /// A layout is supplied by a separate authority. Never construct a
+    /// source map from packet arrival order or a decoded buffer's size.
+    func installVideo(confirmed: HighPerformanceLayout, streamID: UInt32, regions: [UInt32: CGRect],
+                      authenticated: @escaping @MainActor @Sendable () -> Void,
+                      deliver: @escaping @MainActor @Sendable (DesktopVideoUpdates.Complete) -> Void) async throws {
+        guard current(), retirement == nil, consumed, configuration.ready, picture == nil else { throw Failure.retired }
+        if let display = configuration.display {
+            guard display.layout == confirmed, display.stream == streamID, display.regions == regions
+            else { throw Failure.retired }
+        } else {
+#if targetEnvironment(simulator)
+            guard !configuration.covered, confirmed == layout else { throw Failure.retired }
+#else
+            throw Failure.retired
+#endif
+        }
+        let binding = try DesktopProtectedPicture(session: session, layout: confirmed, streamID: streamID,
+            regions: regions, current: current, authenticated: authenticated, deliver: deliver)
+        picture = binding
+        binding.observeTerminalFailure { [weak self, weak binding] in
+            guard let self, let binding, self.picture === binding, binding.active, binding.terminalFailure,
+                  self.current(), self.retirement == nil else { return }
+            await self.close(releasing: self.configuration.display)
+            self.ended()
+        }
+        binding.observeInitialFailure { [weak self, weak binding] unavailable in
+            guard let self, let binding, self.picture === binding, binding.active, !binding.terminalFailure,
+                  self.current(), self.retirement == nil else { return }
+            do {
+                guard unavailable, let display = self.configuration.display,
+                      display.layout == confirmed, self.unavailableDecoder == nil else {
+                    throw Failure.invalidHandshake
+                }
+                self.unavailableDecoder = display
+                try await self.report(.decoderUnavailable(display))
+            } catch {
+                // An unrelated decode error may still leave the Mac owning
+                // a display. Attempt a normal protected release before stop.
+                await self.close()
+                self.ended()
+            }
+        }
+#if targetEnvironment(simulator)
+        if let firstCreationFailure { binding.simulateFirstCreationFailure(firstCreationFailure) }
+#endif
+        do {
+            try await binding.install(on: session)
+            guard current(), retirement == nil, binding.active else { throw Failure.retired }
+        } catch {
+            await close()
+            throw Failure.retired
+        }
+    }
+
+    /// The transport rechecks the exact cause before and after shutdown.
+    /// A concurrent close may join but never earn a second permission.
+    func retireIfUnavailable(_ reason: Unavailable) async -> Bool {
+        let eligible: Bool
+        switch reason {
+        case .geometry(let size):
+            eligible = configuration.ready && configuration.covered && configuration.alternate == size &&
+                configuration.display == nil && picture == nil
+        case .decoder(let display):
+            eligible = configuration.ready && configuration.covered && configuration.display == display &&
+                unavailableDecoder == display && picture?.active == true && !terminalFailure
+        case .portOccupied, .silent:
+            eligible = configuration.ready == (reason == .silent) && !configuration.covered &&
+                configuration.display == nil && picture == nil
+        }
+        guard retirement == nil, eligible else {
+            await close()
+            return false
+        }
+        return await retire(check: reason)
+    }
+
+    func write(_ events: [PresentedInputEvent], for display: Display,
+               validEpoch: @escaping @Sendable () -> Bool,
+               admitted: @escaping Current) async throws {
+        guard let picture, !picture.terminalFailure else { throw Failure.retired }
+        let valid: @Sendable () -> Bool = {
+            validEpoch() && picture.active && !picture.terminalFailure
+        }
+        try await session.sendPresentedInput(events, stream: display.stream,
+            source: display.source, generation: display.generation, validEpoch: valid) { [weak self] in
+                guard let self, self.retirement == nil, self.current(), self.picture === picture, valid(),
+                      self.configuration.display == display else { return false }
+                return admitted()
+            }
+    }
+
+    func close(releasing display: Display? = nil) async {
+        let owned = configuration.ready && configuration.covered && configuration.display == display &&
+            picture?.active == true
+        _ = await retire(check: nil, presented: owned ? display : nil)
+    }
+
+    var releaseFailureStage: Int {
+        get async {
+            switch await session.releaseIssue {
+            case .display, nil: 131
+            case .media: 132
+            case .control: 133
+            case .wake: 134
+            case .shutdown: 135
+            case .layoutReply: 136
+            case .mediaReply: 137
+            case .record: 138
+            case .partial: 139
+            case .closed: 140
+            case .changed: 141
+            }
+        }
+    }
+
+    func retirePresented(_ display: Display, resizing: Bool) async -> Bool {
+        guard current(), configuration.display == display, picture?.active == true,
+              configuration.ready, configuration.covered, retirement == nil else {
+            await close()
+            return false
+        }
+        return await retire(check: nil, presented: display, resizing: resizing)
+    }
+
+    private func retire(check: Unavailable?, presented: Display? = nil, resizing: Bool = false) async -> Bool {
+        if let retirement {
+            _ = await retirement.value
+            return false
+        }
+        monitor?.cancel()
+        monitor = nil
+        retiredFailedPicture = terminalFailure
+        picture?.revoke()
+        // A live, configured session may still own a virtual display. Its
+        // protected wake message needs the original stream on normal stop.
+        if check == nil && presented == nil && (!configuration.ready || !current()) { stream.cancel() }
+        let task = Task { [session, stream, picture] in
+            let safe: Bool
+            switch check {
+            case .geometry(let size):
+                safe = await session.retireAlternateSize(size)
+            case .decoder(let display):
+                safe = await session.retireReplacementForDecoder(stream: display.stream, source: display.source)
+            case .portOccupied, .silent:
+                safe = await session.retireBeforeCapture(portOccupied: check == .portOccupied)
+            case nil:
+                if let presented {
+                    safe = await session.retireConfirmedDisplay(stream: presented.stream, source: presented.source,
+                                                               resizing: resizing)
+                } else {
+                    await session.disconnect()
+                    safe = false
+                }
+            }
+            await stream.close()
+            if let picture { await Task.detached(priority: .userInitiated) { picture.stop() }.value }
+            return safe
+        }
+        retirement = task
+        picture = nil
+        return await task.value
+    }
+}
+#endif

@@ -47,15 +47,29 @@ final class TerminalSocketOwner: @unchecked Sendable {
 /// Reports the address entering the resolver while the existing dialer tries the saved routes.
 func connectDirectSocket(addresses: [String], port: Int, cancelled: @escaping @Sendable () -> Bool,
                          registerSocket: @escaping @Sendable (Int32) -> Bool,
+                         report: @escaping @MainActor @Sendable (String, CompanionVNCRouteResult, Int) -> Void = { _, _, _ in },
                          attemptingAddress: @escaping @MainActor @Sendable (String) -> Void) async -> (Int32, Int, Int) {
-    let attempts = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    // Eight routes, each with a start and a result. Preserve both in order
+    // even when the main actor is busy through several fast misses.
+    enum Event: Sendable {
+        case started(String)
+        case finished(String, CompanionVNCRouteResult, Int)
+    }
+    let attempts = AsyncStream<Event>.makeStream(bufferingPolicy: .bufferingOldest(16))
     let publishAttempts = Task { @MainActor in
-        for await address in attempts.stream { attemptingAddress(address) }
+        for await event in attempts.stream {
+            switch event {
+            case .started(let address): attemptingAddress(address)
+            case let .finished(address, result, ms): report(address, result, ms)
+            }
+        }
     }
     let result = await Task.detached(priority: .userInitiated) {
         var failure = 0, connectedIndex = 0
-        let fd = CompanionVNCConnectAddresses(addresses, port, cancelled, registerSocket, { number, _ in
-            attempts.continuation.yield(addresses[Int(number) - 1])
+        let fd = CompanionVNCConnectAddressesReporting(addresses, port, cancelled, registerSocket, { number, _ in
+            attempts.continuation.yield(.started(addresses[Int(number) - 1]))
+        }, { number, result, ms in
+            attempts.continuation.yield(.finished(addresses[Int(number) - 1], result, ms))
         }, &failure, &connectedIndex)
         return (fd, failure, connectedIndex)
     }.value
