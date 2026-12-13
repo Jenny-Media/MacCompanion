@@ -149,6 +149,22 @@ def verify_transition(example, epochs, transition, geometry, cursor):
         if len(records) >= 3:
             check([r['plain'] for r in records[-2:]], [r['plain'] for r in transition['after'][1:]],
                   'replacement negotiation for ' + name)
+    # The active replacement uses the More Space layout on the second
+    # connection. Its record chain differs from Balanced's shutdown replies.
+    # A subsequent cursor proves the receiver consumed the complete chain.
+    cursor_update = messages['cursorLive'][0]
+    active = transition['liveOfferReplies']
+    expected_live = {
+        'repeat': [offer, offer, cursor_update],
+        'layoutAndRepeat': [bytes.fromhex(layouts['larger'][0]['plain']), offer, cursor_update],
+        'differentPort': [changed_port], 'differentBody': [offer[:-1] + bytes([offer[-1] ^ 1])],
+        'answer': [answer],
+    }
+    check(set(active), set(expected_live), 'live offer cases')
+    current = bytes.fromhex(layouts['larger'][-1]['frame'])[-16:]
+    for name, messages in expected_live.items():
+        check(len(active[name]), len(messages), name)
+        follow([dict(plain=p.hex(), frame=f) for p, f in zip(messages, active[name])], current, 6)
     for name, size in [('smaller', (1024, 640)), ('larger', (1440, 900)), ('repeated', (1024, 640))]:
         width, height = size
         body = bytes.fromhex(layouts[name][0]['plain'])[18:]

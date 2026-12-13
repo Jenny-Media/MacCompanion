@@ -889,8 +889,8 @@ the following results.
   matched the framebuffer with Files reads on the same SSH connection.
   Median switch time was 1.715 s and the maximum was 1.779 s.
 * An injected decoder creation failure exposed a repeated authenticated
-  layout during display release. The receiver now accepts a repeat of the
-  active layout and ports only during the verified wake exchange. It
+  layout during display release. At that point the receiver accepted a repeat of the
+  active layout and ports during the verified wake exchange. It
   rejects a changed layout. A fresh capture identifier no longer prevents
   matching the requested size. Both retests reached Standard, in 7.321 s
   and 20.679 s, including a previous display retirement wait on the latter.
@@ -933,6 +933,44 @@ controlled viewer tests simulate presentation receipts.
 These VM checks do not establish physical presentation, protected input,
 speaker recovery or whether a real display has lit up. Confirm those on
 hardware along with interruption timing and active protected rotation.
+
+### Live media announcements after a size change in build 238
+
+On the iPhone the second High Performance desktop opened, then stage 142
+followed an `offerSequence` rejection about four seconds later. The log
+does not contain the offer body. The client could not distinguish a
+repeat of the current ports from a request to negotiate different ones.
+
+On the iPhone 17 simulator, the pre-fix client completed 14 ordinary
+switches against the host-only Mac, including eight holds of at least
+12.5 seconds. It did not spontaneously reproduce the phone failure.
+One separate experiment sent an extra SetEncodings request during the
+live session. The guest returned to login with a new WindowServer crash
+report and the viewer rejected display flags. That is a different failure.
+The experiment was removed and the guest was signed back in.
+
+With a controlled peer the same pre-fix viewer stopped at stage 142
+after switching from Balanced to More Space in three cases. These were
+a repeat after four seconds, a fragmented repeat and a repeat following
+a matching layout. Each offer arrived in a fresh authenticated record.
+The receiver now consumes an exact repeat on the active display without
+changing the decoder, sockets or saved size. A different offer body
+reports `changedOffer`. Release checks remain separate.
+
+The fixed client completed 20 consecutive menu switches on the restored
+guest, once in each direction for every pair of Larger Text, Balanced,
+More Space, Device Landscape and Device Portrait. All stayed in High
+Performance and matched the selected size. Median time from confirmation
+to the first simulated presentation was 3.862 s and the maximum was
+4.041 s. Every switch produced more complete pictures and presentation
+callbacks between 4.1 and 8.1 seconds after the desktop opened.
+
+The temporary guest driver used real control, UDP and decoding, with
+simulated presentation callbacks and no remote input. It is excluded
+from the app. The controlled test also checks a subsequent authenticated
+cursor update, picture and input. Confirm visible video and pointer
+response on the iPhone. Whether the phone saw identical settings or a
+different announcement remains unknown.
 
 ## Isolated probe repeatability
 

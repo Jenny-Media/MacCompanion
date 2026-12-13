@@ -632,6 +632,17 @@ or input. Reject every
 other kind and malformed, premature or repeated answers. A rejection stops
 the attempt without an automatic switch to Standard.
 
+After the second answer and receiver registration, the Mac may announce
+the same fixed ports again. Consume a fresh, authenticated, complete
+1010 record as a duplicate only when its entire 36-byte body equals the
+last validated replacement offer. Require the same live control epoch,
+verified virtual layout, connected UDP pair, bound video source and
+receiver, with no answer outstanding. Do not start another negotiation,
+send a new configuration, replace a socket, reset the decoder or extend
+a deadline. Reject changed bytes even if the ports are unchanged. Keep
+the separate release-time rules below. Never treat replayed ciphertext
+as a new authenticated announcement.
+
 Only when one display, one video route and one full-frame picture per
 update are negotiated does the protected route have a unique region.
 The new context must authenticate an RTP source on that route. Bind

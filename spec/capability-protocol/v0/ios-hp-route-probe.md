@@ -765,6 +765,15 @@ Replay authenticated wake repeats on a confirmed display with an
 unavailable decoder too. Keep the pending request bound to its session,
 orientation, dimensions and scale across the freshly generated capture
 identity. An incomplete or changed wake reply must still prevent fallback.
+In a separate live trial, switch from Balanced to More Space, present
+the new picture and keep the session open. Deliver the indexed
+`liveOfferReplies` on the new stream. Include a delayed repeat, a
+fragmented repeat and a second authenticated copy. Require the next
+cursor update on the same control stream, another complete picture
+and working input on the same receiver without another login,
+configuration or display request. Changed ports,
+changed non-port bytes, duplicate answers and invalid records must
+stop the session with input disabled and no fallback.
 Repeat the phone switch with the delayed covered-capture packet from
 `inputOldPackets` before the first replacement picture. Require the
 rejected packet to remain under cover. Only a fresh, verified picture

@@ -2603,7 +2603,7 @@ extension DesktopSSHTransportTests {
 
     private func coordinatorLaunch(_ name: String, vectors: PictureVectors, navigation: Bool = false,
                                    retryAfterClose: Bool = false, phoneTrial: Bool = false,
-                                   wake: WakeReply = .silent) async throws {
+                                   wake: WakeReply = .silent, liveOffer: LiveOffer? = nil) async throws {
         let priorAttempts = retryAfterClose ? 2 : 0
         let interruptedSockets = (0..<priorAttempts).map { _ in PictureDatagrams() }
         let profile = vectors.iosTransportQA.coordinator
@@ -2958,7 +2958,7 @@ extension DesktopSSHTransportTests {
                                                                   changed: false, cornerClick: reconnect.cornerClick)
                                 try await virtualReconnect(name, reconnect, vectors: vectors, state: state, window: window,
                                     viewer: viewer, original: video, first: peer, second: next, tcp: tcp, ssh: ssh,
-                                    phoneTrial: phoneTrial, fixture: fixture, wake: wake)
+                                    phoneTrial: phoneTrial, fixture: fixture, wake: wake, liveOffer: liveOffer)
                                 try await finish()
                                 return
                             } else if let feedback {
@@ -3286,6 +3286,46 @@ extension DesktopSSHTransportTests {
         try await coordinatorLaunch("protectedLandscape", vectors: vectors, phoneTrial: true, wake: .oldPacket)
     }
 
+    private enum LiveOffer: String, CaseIterable {
+        case repeated, fragmented, layoutAndRepeat, differentPort, differentBody, answer, corrupted, replay
+    }
+
+    func testPhoneTrialLiveOffers() async throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
+        let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
+        for trial in LiveOffer.allCases {
+            try await coordinatorLaunch("protectedMoreSpace", vectors: vectors, phoneTrial: true, liveOffer: trial)
+        }
+    }
+
+    // Unlike a wake reply, this arrives on the replacement connection
+    // after it has presented the new size. The two offers in "repeat" have
+    // the same payload but independent authenticated record positions.
+    private func sendLiveOffer(_ trial: LiveOffer, vectors: PictureVectors, channel: Channel) async throws {
+        let key = switch trial {
+        case .repeated, .fragmented, .corrupted, .replay: "repeat"
+        default: trial.rawValue
+        }
+        let records = try XCTUnwrap(vectors.iosTransportQA.displayTransition.liveOfferReplies[key])
+        var frames = try records.map { try vectors.bytes($0) }
+        switch trial {
+        case .repeated:
+            try await Task.sleep(for: .seconds(4))
+        case .fragmented:
+            try await channel.writeAndFlush(ByteBuffer(bytes: frames[0].prefix(5))).get()
+            frames[0].removeFirst(5)
+            try await Task.sleep(for: .milliseconds(25))
+        case .corrupted:
+            var damaged = frames[0]
+            damaged[damaged.count - 1] ^= 1
+            frames = [damaged]
+        case .replay:
+            frames = [frames[0], frames[0]]
+        default: break
+        }
+        try await channel.writeAndFlush(ByteBuffer(bytes: frames.reduce(Data(), +))).get()
+    }
+
     private enum WakeReply: String {
         case silent, oldPacket, layout, ports, both, fragmented, differentLayout, differentPort, answer, corrupt, truncated
     }
@@ -3317,7 +3357,7 @@ extension DesktopSSHTransportTests {
                                   viewer: HostedVideoViewer, original: DesktopProtectedSession,
                                   first: PictureControlPeer, second: PictureControlPeer,
                                   tcp: DesktopControlPeer, ssh: DesktopSSHServer, phoneTrial: Bool,
-                                  fixture: PictureWindow, wake: WakeReply) async throws {
+                                  fixture: PictureWindow, wake: WakeReply, liveOffer: LiveOffer?) async throws {
         let prior = viewer.verifiedVirtualDesktopSizePreset
         let old = try XCTUnwrap(original.startup.video.surface)
         let delayedReceipt = try XCTUnwrap(old.didPresent)
@@ -3488,6 +3528,47 @@ extension DesktopSSHTransportTests {
                 if success {
                     XCTAssertTrue(current.startup.committed && current.ordinaryControlInputAvailable)
                     XCTAssertEqual(second.displayRequests, 1)
+                    if let liveOffer {
+                        let configurations = second.configurations
+                        let decoder = try XCTUnwrap(current.startup.pictureForTesting)
+                        XCTAssertEqual(current.cursor.bytes, 0)
+                        try await sendLiveOffer(liveOffer, vectors: vectors, channel: channel)
+                        switch liveOffer {
+                        case .repeated, .fragmented, .layoutAndRepeat:
+                            // The trailing cursor must pass through the same authenticated
+                            // control stream before the next UDP picture counts.
+                            try await wait("Cursor after repeated announcement") {
+                                current.cursor.bytes > 0 || second.ended
+                            }
+                            guard current.connected, !second.ended else {
+                                let detail = viewer.value(forKey: "connectionSnapshot") as? DesktopConnectionSnapshot
+                                return XCTFail("A live \(liveOffer) offer stopped the desktop at stage \(detail?.stage ?? 0)")
+                            }
+                            try fixture.sendSecondPicture(second, vectors: vectors)
+                            try await wait("Picture after port announcement") { fixture.decoded == 2 || second.ended }
+                            XCTAssertEqual(fixture.decoded, 2)
+                            surface.presented(2, time: 5)
+                            XCTAssertEqual(surface.presentedCount, 2)
+                            XCTAssertTrue(current.startup.pictureForTesting === decoder)
+                            XCTAssertTrue(viewer.session === current && current.ordinaryControlInputAvailable)
+                        default:
+                            try await wait("Invalid live offer stopped the stream") {
+                                second.ended && !current.running && surface.isRetired
+                            }
+                            XCTAssertFalse(viewer.session.ordinaryControlInputAvailable)
+                            XCTAssertEqual(second.inputs, 0)
+                            let stopped = try XCTUnwrap(viewer.value(forKey: "connectionSnapshot") as? DesktopConnectionSnapshot)
+                            XCTAssertEqual(stopped.stage, 142)
+                        }
+                        XCTAssertEqual(second.configurations, configurations)
+                        XCTAssertEqual(second.displayRequests, 1)
+                        XCTAssertEqual(state.ready, 2)
+                        XCTAssertEqual(state.starts, 2)
+                        XCTAssertEqual(state.saved, [prior, trial.preset])
+                        XCTAssertEqual(ssh.record.count("forward"), trial.children)
+                        XCTAssertEqual(ssh.record.count("ardExchange"), 0)
+                        if second.ended { return }
+                    }
                     if phoneTrial && name == "protectedPortrait" {
                         // A quiet desktop need not produce an incoming TCP control
                         // record after the new picture. Keep the real phone policy

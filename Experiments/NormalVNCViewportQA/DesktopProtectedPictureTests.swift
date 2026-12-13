@@ -239,7 +239,7 @@ struct PictureVectors: Decodable {
                 let startupTypes: [UInt8]
             }
             let initialVideo: InitialVideo
-            let wakeReplies: [String: [String]]
+            let wakeReplies, liveOfferReplies: [String: [String]]
             let before, after: [Record]
             let rejected: [String: Record]
             let sessions: [String: String]
