@@ -723,6 +723,16 @@ import RFBTransport
         case .portOccupied, .silent:
             guard !coveredCapture, confirmedDisplay == nil, !receiverInstalled, video.drained else { throw CancellationError() }
         }
+        // A decoder can become unavailable after receiver registration.
+        // Fence the input binding but keep its never-presented viewer alive
+        // until the owner replaces it. No input was admitted before commit.
+        if let session = inputOwner {
+            guard case .decoder = reason, target.session === session else { throw CancellationError() }
+            inputOwner = nil
+            cursorClock.retire()
+            session.suspendInputForInterruption()
+            inputDrain = Task { await session.joinInput() }
+        }
         // Seal synchronously so only this caller can retire the generation.
         // Keep TCP open until the protected display release has finished.
         retireForStandard(preserveControl: true)

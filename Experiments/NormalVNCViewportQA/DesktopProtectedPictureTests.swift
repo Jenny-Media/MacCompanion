@@ -192,6 +192,10 @@ struct PictureVectors: Decodable {
         let viewerGestures: ViewerGestures
         struct ViewerCursor: Decodable { let cases: [String: [String]] }
         let viewerCursor: ViewerCursor
+        struct PhoneReplacement: Decodable {
+            let startup, returning, changing: [String]
+        }
+        let phoneReplacement: PhoneReplacement
         struct ViewerRecovery: Decodable {
             struct Trial: Decodable {
                 let queries, controls: Int

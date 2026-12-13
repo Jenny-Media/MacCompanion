@@ -1353,7 +1353,7 @@
         "outcome": "peer"
       }
     },
-    "packageSHA256": "7fdc7dfe04a949937c09ad15a33eeb3d760f6acb5b040544558a5c71b61b064b",
+    "packageSHA256": "bb2a3b528f09da3c4d3add5645d7dee0a3b2aff28f1a4c6d9f21c66376329979",
     "initialProtection": "120000010001000100000001",
     "initialViewer": "2100003e0001000000020000000600000002000000000000001a0000000300000001b0000c03b0000000004000000000000000000000000000000000000000000000",
     "initialUpdate": "0a000001",
@@ -1411,7 +1411,7 @@
         ]
       }
     },
-    "patchSHA256": "df99cc5ef86ecc5ac0fc00129b3927148e720585f27ff0f11eed6415dde8c6af",
+    "patchSHA256": "43b821f9526d38905c62c6dba3457ea667ff148b8956e59fbee59cb3d19378bc",
     "picture": {
       "width": 2560,
       "height": 1600,
@@ -1803,6 +1803,16 @@
           "status": -12913,
           "checks": 1,
           "standard": true
+        },
+        "decoderWakeRepeat": {
+          "status": -12906,
+          "checks": 1,
+          "standard": true
+        },
+        "decoderWakeChange": {
+          "status": -12906,
+          "checks": 0,
+          "standard": false
         },
         "decoderMissing": {
           "status": -12906,
@@ -2295,6 +2305,11 @@
         ]
       }
     },
+    "phoneReplacement": {
+      "startup": ["silent", "standardOnly", "refused", "keyMismatch"],
+      "returning": ["resumeProtected", "resumeChangedKey", "resumeAccessLost", "resumeCancelled", "resumeNoPicture", "resumeIneligible"],
+      "changing": ["switchMirror", "switchTrackpad", "switchTrackpadCancelled", "switchTrackpadInterrupted", "switchCancel", "switchDenied"]
+    },
     "viewerRecovery": {
       "deadlineMilliseconds": 9000,
       "shortBudgetMilliseconds": 300,
@@ -2406,6 +2421,16 @@
           "preset": -1,
           "accepted": true,
           "restart": true
+        },
+        "switchTrackpadCancelled": {
+          "preset": -1,
+          "accepted": true,
+          "restart": false
+        },
+        "switchTrackpadInterrupted": {
+          "preset": -1,
+          "accepted": true,
+          "restart": false
         },
         "switchLargerText": {
           "preset": 1,

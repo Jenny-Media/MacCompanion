@@ -30,6 +30,8 @@ NS_ASSUME_NONNULL_BEGIN
 @protocol CompanionDesktopVideoRecovery <CompanionDesktopVideoSession>
 @property(nonatomic, readonly) BOOL videoChangeAvailable;
 @property(nonatomic, readonly) NSInteger videoChangeFailureStage;
+@property(nonatomic, readonly) BOOL requiresTrackpadConfirmation;
+- (BOOL)consumeTrackpadRelease;
 /// Complete only after retirement. No login or new transport is supplied here.
 - (BOOL)retireForVideoChangeToVirtualSize:(BOOL)virtualSize completion:(void (^)(BOOL))completion
     NS_SWIFT_NAME(retireForVideoChange(toVirtualSize:completion:));
@@ -166,6 +168,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCRecoveryPhase) {
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
 /// Positive only during the connection handler for a fresh virtual request.
 @property(nonatomic, readonly) NSInteger freshVideoPreset;
+- (BOOL)canReplacePendingSession:(id<CompanionDesktopSession>)session preset:(NSInteger)preset
+    NS_SWIFT_NAME(canReplacePending(_:preset:));
 /// Use the original launch geometry across engine selection and fallback.
 - (BOOL)replacePendingSession:(id<CompanionDesktopSession>)session
                   withSession:(id<CompanionDesktopSession>)next

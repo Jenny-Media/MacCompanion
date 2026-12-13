@@ -125,10 +125,19 @@ import RFBTransport
     func requestDesktopDisplayID(_ identifier: UInt32) -> Bool { false }
     private var displayChange: Task<Void, Never>?
     private var changeTimeout: Task<Void, Never>?
+    private var releasedSelection: HighPerformanceRoute.Eligibility?
+    var requiresTrackpadConfirmation: Bool { recoveryPolicy?.replacement.stagesReplacement == true }
+    func consumeTrackpadRelease() -> Bool {
+        guard let selected = releasedSelection else { return false }
+        releasedSelection = nil
+        guard let policy = recoveryPolicy, policy.ownsConnection(), stopDrain == nil,
+              startup.phase == .recovering, selected.admitsVideo else { return false }
+        return policy.eligibility() == selected
+    }
     var videoChangeFailureStage: Int { startup.releaseFailureStage ?? 123 }
     var videoChangeAvailable: Bool {
         guard let policy = recoveryPolicy, policy.ownsConnection(), let eligibility = policy.eligibility(),
-              policy.virtualResize != .reconnectAfterRelease || eligibility.admitsVideo,
+              !policy.replacement.stagesReplacement || eligibility.admitsVideo,
               presentedDisplay != nil, !localPointerInteractionActive, activeScroll == nil else { return false }
         return ordinaryControlInputAvailable && !returnRequested && displayChange == nil
     }
@@ -138,7 +147,7 @@ import RFBTransport
         presentationMetrics?.finish(.displayChange)
         returnRequested = true
         willPauseVideo()
-        let resizing = virtualSize && policy.virtualResize == .reconnectAfterRelease
+        let resizing = virtualSize && policy.replacement.stagesReplacement
         pause(completion: nil, resizing: resizing)
         guard let drain = backgroundDrain else { return false }
         // The old stream has to finish even if the intent is cancelled.
@@ -147,15 +156,14 @@ import RFBTransport
             let clean = await drain.value
             guard self?.displayChange != nil, !Task.isCancelled else { return }
             guard clean, policy.ownsConnection(), let current = policy.eligibility(),
-                  !resizing || (current.admitsVideo && current == selection) else {
+                  !policy.replacement.stagesReplacement || (current.admitsVideo && current == selection) else {
                 self?.completeChange(false, completion)
                 return
             }
-            // Only an explicit size change continues the same virtual mode.
-            // finishPause joined the protected wake, sockets, input and picture.
-            // This says nothing about the Mac's physical display. Other changes
-            // and background return still need independent restoration evidence.
-            if resizing {
+            // A clean release only stages the explicit choice. The viewer
+            // still verifies the target or asks for physical confirmation.
+            guard case let .independent(check) = policy.replacement else {
+                if !virtualSize { self?.releasedSelection = selection }
                 self?.completeChange(true, completion)
                 return
             }
@@ -166,7 +174,7 @@ import RFBTransport
                 self?.changeTimeout = nil
                 self?.completeChange(false, completion)
             }
-            let restored = await policy.restorationConfirmed()
+            let restored = await check()
             guard !Task.isCancelled else { return }
             self?.completeChange(restored && ContinuousClock.now < deadline && policy.ownsConnection() &&
                                  policy.eligibility() != nil, completion)
@@ -516,6 +524,7 @@ import RFBTransport
     }
     func stop() {
         guard stopDrain == nil else { return }
+        releasedSelection = nil
         changeTimeout?.cancel()
         changeTimeout = nil
         displayChange?.cancel()
@@ -534,7 +543,7 @@ import RFBTransport
         suspendInputForInterruption()
     }
     func pause(completion: (() -> Void)!) {
-        pause(completion: completion, resizing: false)
+        pause(completion: completion, resizing: recoveryPolicy?.replacement.stagesReplacement == true)
     }
     private func pause(completion: (() -> Void)?, resizing: Bool) {
         if let pendingReturn {

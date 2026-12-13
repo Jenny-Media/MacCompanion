@@ -2690,7 +2690,7 @@ extension DesktopSSHTransportTests {
             guard state.allowed else { return nil }
             return .init(enabled: true, desktop: .virtual, network: state.network,
                          testedDevice: state.testedDevice, decoderAvailable: true, pathGeneration: state.pathGeneration)
-        }, restorationConfirmed: {
+        }, replacement: .independent {
             XCTAssertTrue(udp.bothReadersReleased(), name)
             XCTAssertEqual(ssh.record.count("forward"), 1, name)
             state.checking = true
@@ -2702,8 +2702,7 @@ extension DesktopSSHTransportTests {
            cleanup: .milliseconds(profile.cleanupMilliseconds))
         if phoneTrial {
             policy = .phoneTrial(eligibility: policy.eligibility)
-            let restored = await policy.restorationConfirmed()
-            XCTAssertFalse(restored)
+            XCTAssertTrue(policy.replacement.stagesReplacement)
         }
         policy.loopbackSocket = { remote, local in
             let sockets = interruptedSockets.indices.contains(state.starts - 1)
@@ -2850,18 +2849,23 @@ extension DesktopSSHTransportTests {
                         for frame in vectors.iosTransportQA.displayTransition.before {
                             try await channel.writeAndFlush(ByteBuffer(bytes: try vectors.bytes(frame.frame))).get()
                         }
-                        try await wait("Coordinator waiting for restoration") { state.checking || !video.running }
-                        XCTAssertTrue(state.checking, name)
-                        XCTAssertEqual(ssh.record.count("forward"), 1)
-                        if name == "cancelCleanup" { coordinator.disconnect() }
-                        if name == "backgroundCleanup" {
-                            await viewer.background()
-                            viewer.foregrounded()
-                            XCTAssertEqual(viewer.value(forKey: "starting") as? Bool, false)
+                        if phoneTrial {
+                            try await wait("Trial media drain") { udp.bothReadersReleased() && !video.running }
+                            XCTAssertFalse(state.checking)
+                        } else {
+                            try await wait("Coordinator waiting for restoration") { state.checking || !video.running }
+                            XCTAssertTrue(state.checking, name)
+                            XCTAssertEqual(ssh.record.count("forward"), 1)
+                            if name == "cancelCleanup" { coordinator.disconnect() }
+                            if name == "backgroundCleanup" {
+                                await viewer.background()
+                                viewer.foregrounded()
+                                XCTAssertEqual(viewer.value(forKey: "starting") as? Bool, false)
+                            }
+                            if name == "accessLost" { state.allowed = false }
+                            if name == "pathCleanup" { state.pathGeneration = UUID() }
+                            state.release = name != "cleanupExpired"
                         }
-                        if name == "accessLost" { state.allowed = false }
-                        if name == "pathCleanup" { state.pathGeneration = UUID() }
-                        state.release = name != "cleanupExpired"
                         if name == "silent" {
                             try await wait("Standard after silence") { ssh.record.count("virtualResize") == 1 }
                             XCTAssertTrue(viewer.session is CompanionVNCSession)
@@ -3260,6 +3264,18 @@ extension DesktopSSHTransportTests {
         XCTAssertEqual([base[last], base[last + 1], base[last + 2]], [30, 90, 180])
     }
 
+    func testPhoneTrialReplacements() async throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
+        let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
+        let rule = vectors.iosTransportQA.phoneReplacement
+        for name in rule.startup {
+            try await coordinatorLaunch(name, vectors: vectors, phoneTrial: true)
+        }
+        for name in rule.returning + rule.changing {
+            try await checkProtectedStartup(name, vectors: vectors, exercise: .transition, phoneTrial: true)
+        }
+    }
+
     func testPhoneTrialVirtualResize() async throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
         let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
@@ -3536,11 +3552,13 @@ extension DesktopSSHTransportTests {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
         let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
         let rule = vectors.iosTransportQA.viewerSwitch
-        XCTAssertEqual(Set(rule.cases.keys), ["switchMirror", "switchTrackpad", "switchLargerText",
+        let trialOnly = Set(["switchTrackpadCancelled", "switchTrackpadInterrupted"])
+        XCTAssertTrue(trialOnly.isSubset(of: vectors.iosTransportQA.phoneReplacement.changing))
+        XCTAssertEqual(Set(rule.cases.keys).subtracting(trialOnly), ["switchMirror", "switchTrackpad", "switchLargerText",
             "switchMoreSpace", "switchLandscape", "switchCancel", "switchInactive", "switchOwner",
             "switchTransfer", "switchStaleSize", "switchDenied", "switchCleanup", "switchRevoked",
             "switchInterrupted", "switchPortrait", "switchTimeout", "switchTransferDuringCleanup"])
-        for name in rule.cases.keys.sorted() {
+        for name in rule.cases.keys.sorted() where !trialOnly.contains(name) {
             if name == "switchPortrait" && UIDevice.current.userInterfaceIdiom != .phone { continue }
             do { try await checkProtectedStartup(name, vectors: vectors, exercise: .transition) }
             catch { XCTFail("Display change stopped in " + name); throw error }
@@ -3548,7 +3566,7 @@ extension DesktopSSHTransportTests {
     }
 
     private func displaySwitch(_ name: String, vectors: PictureVectors, peer: PictureControlPeer,
-                               tcp: DesktopControlPeer, window: PictureWindow) async throws {
+                               tcp: DesktopControlPeer, window: PictureWindow, phoneTrial: Bool) async throws {
         let profile = vectors.iosTransportQA.viewerSwitch
         let trial = try XCTUnwrap(profile.cases[name])
         let viewer = window.viewer
@@ -3578,7 +3596,7 @@ extension DesktopSSHTransportTests {
             guard gate.access else { return nil }
             return .init(enabled: true, desktop: .virtual, network: .validatedLAN,
                          testedDevice: true, decoderAvailable: true, pathGeneration: path)
-        }, restorationConfirmed: { [weak old, weak window] in
+        }, replacement: .independent { [weak old, weak window] in
             guard let old, let window else { return false }
             XCTAssertTrue(old.video.drained, name)
             XCTAssertTrue(window.udp.bothReadersReleased(), name)
@@ -3590,6 +3608,13 @@ extension DesktopSSHTransportTests {
         })
         if name == "switchTimeout" {
             policy.testBudget = .milliseconds(vectors.iosTransportQA.viewerRecovery.shortBudgetMilliseconds)
+        }
+        if phoneTrial {
+            let trial = DesktopProtectedLaunch.Policy.phoneTrial(eligibility: policy.eligibility)
+            let budget = policy.testBudget
+            policy = .init(ownsConnection: policy.ownsConnection, eligibility: trial.eligibility,
+                           replacement: trial.replacement)
+            policy.testBudget = budget
         }
         original.recoveryPolicy = policy
         viewer.captureMenus = true
@@ -3661,7 +3686,26 @@ extension DesktopSSHTransportTests {
         }
         XCTAssertEqual(viewer.testAccept(change), trial.accepted, name)
         XCTAssertFalse(viewer.testAccept(change))
-        if trial.accepted {
+        if trial.accepted && phoneTrial {
+            gate.release = true
+            if trial.preset == -1 {
+                try await wait("Trackpad physical screen check") {
+                    viewer.capturedAlert?.actions.last?.title == "Screen Is On" || gate.ends > 0
+                }
+                XCTAssertEqual(gate.starts + gate.ends, 0)
+                XCTAssertTrue(peer.receivedWake && old.video.drained && window.udp.bothReadersReleased())
+                XCTAssertFalse(original.ordinaryControlInputAvailable)
+                let prompt = try XCTUnwrap(viewer.value(forKey: "displayConfirmation"))
+                switch name {
+                case "switchTrackpadCancelled": viewer.testCancel()
+                case "switchTrackpadInterrupted": viewer.becameInactive(); viewer.foregrounded()
+                default: XCTAssertTrue(viewer.testAccept(prompt))
+                }
+                XCTAssertFalse(viewer.testAccept(prompt))
+            }
+            try await wait("Staged change finished") { gate.ends > 0 }
+            XCTAssertFalse(gate.waiting)
+        } else if trial.accepted {
             try await wait("Independent restoration check") { gate.waiting || gate.ends > 0 }
             XCTAssertTrue(gate.waiting)
             XCTAssertFalse(original.ordinaryControlInputAvailable)
@@ -3781,7 +3825,7 @@ extension DesktopSSHTransportTests {
     }
 
     private func recovery(_ name: String, vectors: PictureVectors, peer: PictureControlPeer,
-                          second: PictureControlPeer, tcp: DesktopControlPeer, window: PictureWindow) async throws {
+                          second: PictureControlPeer, tcp: DesktopControlPeer, window: PictureWindow, phoneTrial: Bool) async throws {
         let profile = vectors.iosTransportQA.viewerRecovery
         let expected = try XCTUnwrap(profile.cases[name])
         let viewer = window.viewer
@@ -3824,7 +3868,7 @@ extension DesktopSSHTransportTests {
             guard mayResume else { return nil }
             return .init(enabled: name != "resumeIneligible", desktop: .virtual, network: restoration.network,
                          testedDevice: true, decoderAvailable: true, pathGeneration: restoration.generation)
-        }, restorationConfirmed: { [weak old, weak window] in
+        }, replacement: .independent { [weak old, weak window] in
             guard let old, let window else { return false }
             checks += 1
             XCTAssertTrue(old.video.drained)
@@ -3837,6 +3881,13 @@ extension DesktopSSHTransportTests {
         })
         if name == "resumeTimeout" { policy.testBudget = .milliseconds(profile.shortBudgetMilliseconds) }
         if name == "resumeNoPicture" { policy.testBudget = .seconds(2) }
+        if phoneTrial {
+            let trial = DesktopProtectedLaunch.Policy.phoneTrial(eligibility: policy.eligibility)
+            let budget = policy.testBudget
+            policy = .init(ownsConnection: policy.ownsConnection, eligibility: trial.eligibility,
+                           replacement: trial.replacement)
+            policy.testBudget = budget
+        }
         original.recoveryPolicy = policy
         viewer.becameInactive()
         XCTAssertFalse(original.ordinaryControlInputAvailable)
@@ -3956,6 +4007,11 @@ extension DesktopSSHTransportTests {
         XCTAssertEqual(starts, 0)
         XCTAssertEqual(saves, 1)
         XCTAssertLessThanOrEqual(checks, 1)
+        if phoneTrial {
+            XCTAssertEqual(checks, 0)
+            XCTAssertTrue(peer.receivedWake)
+            XCTAssertTrue(old.video.drained)
+        }
         XCTAssertEqual(peer.inputs, name == "resumeProtected" ? profile.releaseInputIndices.count : 0)
         XCTAssertEqual(window.presentations, 1)
         XCTAssertEqual(tcp.accepted, expected.controls)
@@ -4386,7 +4442,8 @@ extension DesktopSSHTransportTests {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
         let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
         let cases = vectors.iosTransportQA.decoderHandoff.cases
-        XCTAssertEqual(Set(cases.keys), ["temporarilyUnavailable", "decoderMissing", "unknownStatus", "wrongDimensions",
+        XCTAssertEqual(Set(cases.keys), ["temporarilyUnavailable", "decoderMissing", "decoderWakeRepeat", "decoderWakeChange",
+            "unknownStatus", "wrongDimensions",
             "partialRecord", "partialDuringWake", "stalePackets", "noHandoff", "cleanupRefused",
             "lateIntegrity", "viewerDuringCleanup"])
         for name in cases.keys.sorted() {
@@ -4434,8 +4491,10 @@ extension DesktopSSHTransportTests {
         let old = HighPerformanceVideo.Source(attempt: startup.owner.attempt,
             generation: startup.generation, layout: startup.layout)
         for record in rule.before { try await write(record) }
-        let replay = replayBeforePicture || name == "inputOldPackets" || !(window.session is DesktopProtectedSession) &&
-            (vectors.iosTransportQA.decoderHandoff.cases[name] == nil || name == "stalePackets")
+        // Explicit replay cases must also inject the packet with the real
+        // viewer session installed, including the pending decoder handoff.
+        let replay = replayBeforePicture || name == "inputOldPackets" || name == "stalePackets" ||
+            (!(window.session is DesktopProtectedSession) && vectors.iosTransportQA.decoderHandoff.cases[name] == nil)
         let previous = try packet(rule.source, 2)
         if replayBeforePicture { window.coveredPacket = previous }
         try udp.send(packet(rule.initialSource, 1), port: 5901)
@@ -4529,6 +4588,13 @@ extension DesktopSSHTransportTests {
                         try await Task.sleep(for: .milliseconds(100))
                     }
                     try window.sendReplacementPicture(peer, vectors: vectors, wrongSize: name == "wrongDimensions")
+                    if name == "decoderWakeRepeat" || name == "decoderWakeChange" {
+                        try await wait("Decoder release wake") { peer.receivedWake }
+                        let key = name == "decoderWakeRepeat" ? "both" : "differentLayout"
+                        for frame in try XCTUnwrap(rule.wakeReplies[key]) {
+                            try await channel.writeAndFlush(ByteBuffer(bytes: try vectors.bytes(frame))).get()
+                        }
+                    }
                     if name == "partialDuringWake" {
                         try await wait("Protected display release started") { peer.receivedWake }
                         let fragment = try vectors.bytes(rule.after[2].frame).prefix(3)
@@ -4595,7 +4661,8 @@ extension DesktopSSHTransportTests {
 
     private enum Exercise { case silence, audio, initial, transition, port, decoder, geometry }
 
-    private func checkProtectedStartup(_ name: String, vectors: PictureVectors, exercise: Exercise) async throws {
+    private func checkProtectedStartup(_ name: String, vectors: PictureVectors, exercise: Exercise,
+                                       phoneTrial: Bool = false) async throws {
         let returnTrial = vectors.iosTransportQA.viewerRecovery.cases[name]
         let switchTrial = vectors.iosTransportQA.viewerSwitch.cases[name]
         let profile = vectors.iosTransportQA
@@ -4700,6 +4767,7 @@ extension DesktopSSHTransportTests {
             XCTAssertEqual(tcp.accepted, 0)
             let testInput = profile.viewerInput.cases.contains(name) || profile.viewerGestures.cases[name] != nil
                 || profile.viewerCursor.cases[name] != nil || returnTrial != nil || switchTrial != nil
+                || decoderTrial != nil
             let window = try PictureWindow(startup: startup, udp: udp, testInput: testInput)
             presentation = window
             await window.show(in: self)
@@ -4840,10 +4908,10 @@ extension DesktopSSHTransportTests {
                 if replacement != nil { try await wait("Standard after busy port") { standard.established } }
             case .transition:
                 if switchTrial != nil {
-                    try await displaySwitch(name, vectors: vectors, peer: peer, tcp: tcp, window: window)
+                    try await displaySwitch(name, vectors: vectors, peer: peer, tcp: tcp, window: window, phoneTrial: phoneTrial)
                 } else if returnTrial != nil {
                     let second = try PictureControlPeer(query: query, reply: secondReply, key: secondKey, vectors: vectors, changed: false)
-                    try await recovery(name, vectors: vectors, peer: peer, second: second, tcp: tcp, window: window)
+                    try await recovery(name, vectors: vectors, peer: peer, second: second, tcp: tcp, window: window, phoneTrial: phoneTrial)
                 } else {
                     try await transition(name, vectors: vectors, startup: startup, peer: peer, tcp: tcp,
                                          window: window, udp: udp)

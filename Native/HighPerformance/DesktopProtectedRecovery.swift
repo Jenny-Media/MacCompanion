@@ -1,16 +1,27 @@
 #if os(iOS) && MACCOMPANION_VNC_DEVELOPMENT && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT && MACCOMPANION_PROTECTED_TRANSPORT_QA
 import UIKit
 
+/// The trial can stage a successor after verified release. A successor must
+/// prove its own layout before gaining input. No release is reusable or
+/// equivalent to evidence that the physical screen is awake.
+enum DesktopReplacementPolicy {
+    case independent(@MainActor () async -> Bool)
+    case staged
+
+    var stagesReplacement: Bool {
+        if case .staged = self { return true }
+        return false
+    }
+}
+
 /// One return to the same viewer. No generic dialer or saved route choice.
 @MainActor final class DesktopProtectedRecovery {
     struct Policy {
-        enum VirtualResize { case confirmRestoration, reconnectAfterRelease }
         // Identity is stable through cleanup. Access and eligibility are
         // evaluated separately on foreground return and before admission.
         let ownsConnection: @MainActor () -> Bool
         let eligibility: @MainActor () -> HighPerformanceRoute.Eligibility?
-        let restorationConfirmed: @MainActor () async -> Bool
-        var virtualResize: VirtualResize = .confirmRestoration
+        let replacement: DesktopReplacementPolicy
         static let limit: Duration = .seconds(9)
 #if targetEnvironment(simulator)
         var testBudget: Duration?
@@ -57,8 +68,13 @@ import UIKit
         }
         operation = Task { [self] in
             do {
-                guard current, await drain.value, current, await policy.restorationConfirmed(),
-                      current, let eligibility = selection, let previous = owner else {
+                guard current, await drain.value, current else { throw CancellationError() }
+                if case let .independent(check) = policy.replacement {
+                    guard await check() else { throw CancellationError() }
+                }
+                // prepareReturn consumes the completed pause exactly once and
+                // repeats the protected exchange, including the physical layout.
+                guard current, let eligibility = selection, let previous = owner else {
                     throw CancellationError()
                 }
                 let replacement = try await previous.startup.prepareReturn(conditions: eligibility,

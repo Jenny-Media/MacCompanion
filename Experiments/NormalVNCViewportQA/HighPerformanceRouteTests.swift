@@ -131,7 +131,15 @@ import UIKit
             if let layout {
                 XCTAssertEqual(layout.scale, 2)
                 XCTAssertEqual(layout.landscape, row.preset != 5)
-                XCTAssertNotEqual(layout.id, Start.Layout.resolve(preset: row.preset, viewportPixels: viewport)?.id)
+                let fresh = try XCTUnwrap(Start.Layout.resolve(preset: row.preset, viewportPixels: viewport))
+                XCTAssertNotEqual(layout, fresh)
+                XCTAssertTrue(layout.matchesTarget(fresh))
+                XCTAssertFalse(layout.matchesTarget(.init(id: layout.id, width: layout.width, height: layout.height,
+                                                         scale: layout.scale, landscape: !layout.landscape)))
+                XCTAssertFalse(layout.matchesTarget(.init(id: layout.id, width: layout.width + 16, height: layout.height,
+                                                         scale: layout.scale, landscape: layout.landscape)))
+                XCTAssertFalse(layout.matchesTarget(.init(id: layout.id, width: layout.width, height: layout.height,
+                                                         scale: 1, landscape: layout.landscape)))
             }
             XCTAssertEqual(decision(peer, Self.eligible, layout: layout), row.exact ? "attempt" : "standard")
         }

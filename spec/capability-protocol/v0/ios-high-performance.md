@@ -318,6 +318,9 @@ positive evidence for each category. A generic timeout, dark pixels, unknown
 failure, partial handshake or ambiguous session decision is insufficient.
 Bound the no-media interval from protected configuration and UDP readiness.
 Give authenticated decode and display progress their own bounded interval.
+In the trial use a 1.5 second initial media window after UDP readiness,
+shorter than the ten-second control read budget. Positive capture cancels
+that window. Preserve the separate ten-second display and decoder budget.
 Set production budgets from paired physical measurements.
 
 Reject changed, missing or malformed keys, substituted peers, rejected or
@@ -676,8 +679,8 @@ creating a receiver, or delivering any picture. Retain the original
 target, including its identity, scale and orientation. Confirm no prior
 receiver or presentation, the original deadline, viewer and authority.
 Recheck the control boundary and protection through the display wake.
-Join local retirement and require independent cleanup confirmation
-before one fresh Standard child. Do not send another High Performance
+Join local retirement and apply the owner cleanup rules below before
+one fresh Standard child. Do not send another High Performance
 resize, expose the alternate dimensions, save or admit input.
 
 ### Silent media handoff in transport QA
@@ -798,6 +801,42 @@ Never replay a delivered position with a shape change. Leave viewport,
 settling time and local aim decisions with the common viewer. Unsolicited
 cursor records still require validation and cannot enable an overlay.
 
+### Evidence for a replacement in the iPhone trial
+
+The owner distinguishes an unchanged desktop, a continuing virtual
+desktop and a request for a physical desktop. Do not set a general
+restoration flag. A release is scoped to one action and one owner.
+A timer, a closed socket, an image or a successful wake write alone cannot
+authorize any replacement. The transport must accept the exact cause,
+finish authenticated retirement, and join all resources. Reject uncertain
+shutdown, late corruption, cancellation, supersession and lost authority.
+
+* For a verified bind conflict or silent initial media, require the
+  transport's before-initial-capture checks including no virtual display
+  command, pending request, source or receiver. There is no virtual
+  display to restore. Only that still-pending request may continue.
+* For alternate geometry or an unavailable decoder after virtual setup,
+  require retirement of the exact authenticated replacement, including
+  its protected wake, intact control boundary and zero rejected media.
+  Only the same foreground virtual request on the same SSH parent may
+  continue once to Standard. Recheck the original preset and pixel size
+  before opening and delivering the child. Hold input and saving for
+  a fresh matching virtual layout and full picture. Do not treat a legacy
+  physical framebuffer as a completed handoff.
+* A return to the same virtual desktop may continue after successful
+  retirement of the presented stream. Require a new authenticated physical
+  layout in the protected exchange before requesting a virtual display,
+  and a fresh matching presentation. The return cannot use Standard.
+* A confirmed switch to Mirror uses the existing cleanup interval and
+  requires new nonvirtual layout metadata matching a complete Standard
+  framebuffer before input. Trackpad has no picture or layout request.
+  Require explicit confirmation that the physical screen returned after
+  release before starting its geometry-only connection. Cancel a pending
+  confirmation on interruption or ownership change.
+
+None of these decisions attests to the physical display or speaker state.
+Keep external confirmation mandatory for policies that require it.
+
 ### Background return on the protected development path
 
 Keep brief inactivity separate from background entry. On entry, admit
@@ -812,7 +851,7 @@ The protected profile uses the viewer's single replacement allowance
 on return. There is no retained media stream to probe. The nine-second
 deadline includes waiting for the old owner to finish. Require clean
 protected display release, drained operations, closed media sockets,
-confirmation of host restoration by the connection owner, current app
+confirmation of cleanup by the connection owner, current app
 access, fresh eligibility and an unchanged SSH parent, Mac and account.
 Reject a stale viewer, missing confirmation or unsuccessful shutdown.
 
@@ -841,9 +880,9 @@ confirmation after owner replacement, inactivity, access loss, a change
 in the target geometry or a newly active transfer without a warning.
 Before releasing the SSH parent, fence input, retire the picture, finish
 protected display release and join the old stream. Require separate host
-cleanup confirmation except for the explicit virtual size change described
-below. Never authorize a replacement merely because a
-timer elapsed. Recheck intent, identity, geometry, foreground and access
+cleanup confirmation or the scoped iPhone evidence described above.
+Never authorize a replacement merely because a timer elapsed.
+Recheck intent, identity, geometry, foreground and access
 after waiting. On uncertainty terminate the change without automatic
 retry or a preference write.
 
@@ -853,11 +892,11 @@ display to be visible between sizes. Require the active, verified owner,
 successful protected release of its presented display, drained video and
 input, closed media sockets, and an unchanged eligible path. Only the
 confirmed size menu or rotation shortcut may make this request. A release
-is not proof of host restoration. Do not use it for Mirror, input-only,
-background return, automatic fallback or a failed startup. No approval
-or connection result carries over to a subsequent action.
+is not proof of host restoration. Never reuse a resize result to authorize
+any other operation. No approval or connection result carries over
+to a subsequent action.
 
-For this explicit virtual size change only, distinguish dropped packets
+For a presented virtual desktop continuing in virtual mode, distinguish dropped packets
 before the first authenticated replacement video source from drops on
 the displayed stream. Snapshot the cumulative reject count once at that
 source binding. A discarded packet under cover cannot authorize anything
@@ -866,8 +905,12 @@ the same count before release and through protected wake. Do not reset
 counters, accept old packets, ignore partial control records or continue
 after an integrity failure. Keep the zero-reject rule for other retirements.
 
-While closing a presented virtual desktop for this confirmed size change,
+During verified release of an authenticated replacement display,
+including a decoder or geometry failure and an explicit mode switch,
 keep authenticating complete control records through the bounded wake.
+Require the previously verified single virtual geometry, including
+the same alternate size for an unsupported geometry. Never infer a
+layout, register a new source or relax rejected media checks from a repeat.
 The Mac can repeat the current single virtual layout or the current fixed
 media port announcement in response to SetEncodings. Validate the layout
 with the same geometry and flag rules as a live repeat, ignoring display
@@ -898,7 +941,8 @@ frozen dimensions and must not count as another user connection.
 Use the current SSH parent and the existing query, direct transport and
 startup retirement rules. A valid capability refusal or direct connection
 refusal can retire the unused attempt before media. For later permitted
-failures, require separate affirmative, time-limited evidence of cleanup.
+failures, require affirmative, time-limited evidence of cleanup under
+the applicable replacement policy above.
 Recheck the exact viewer, generation, access and staged request after each
 wait. Fail closed on an expired, replaced or interrupted attempt, changed
 key or ambiguous failure. An engine choice cannot survive a disconnect.

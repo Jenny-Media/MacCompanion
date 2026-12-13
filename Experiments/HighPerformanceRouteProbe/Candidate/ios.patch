@@ -436,7 +436,7 @@
 +        guard word(18) == 1 else { throw rejected(.displayCount) }
 +        // A wake can elicit a fresh description of the display being
 +        // retired. Validate it as a repeat without making media ready again.
-+        let current = repeatOnly ? hasVirtualLayout && alternateSize == nil && registeredVideo : protectedMediaReady
++        let current = repeatOnly ? hasVirtualLayout && (alternateSize == nil ? registeredVideo : reportedAlternateSize) : protectedMediaReady
 +        guard current, word(2) > 0, word(4) > 0, word(6) > 0, word(8) > 0,
 +              !invalidDisplay else { throw rejected(.displayState) }
 +        guard long(40) == 0, word(44) == word(4), word(46) == word(2) else { throw rejected(.displayPoints) }
@@ -649,7 +649,7 @@
 +        case display, media, control, wake, shutdown
 +        case layoutReply, mediaReply, record, partial, closed, changed
 +    }
-+    private var resizeWake = false
++    private var checkingWakeReply = false
 +    private var lastPortAnnouncement: Data?
 +    private var closeIssue: ReleaseIssue?
 +    public private(set) var releaseIssue: ReleaseIssue?
@@ -661,15 +661,15 @@
 +            protectedStreamID == stream && replacementSource == source &&
 +            registeredVideo && videoReceiver?.sources == [source]
 +        let baseline = resizing ? dropsBeforeReplacement : 0
-+        return await retireReplacement(matched: matched && baseline != nil, baseline: baseline ?? 0, resizing: resizing)
++        return await retireReplacement(matched: matched && baseline != nil, baseline: baseline ?? 0)
 +    }
 +
-+    private func retireReplacement(matched: Bool, baseline: UInt64 = 0, resizing: Bool = false) async -> Bool {
++    private func retireReplacement(matched: Bool, baseline: UInt64 = 0) async -> Bool {
 +        let display = matched && replacementReady
 +        let control = handshakeComplete && requiresProtectedHighPerformance && acceptedAppleMediaStream &&
 +            hasEncryptedAppleMediaControl && !virtualDisplayReleaseRequested && atControlBoundary && !Task.isCancelled
 +        let media = appleMediaUnprotectFailures == baseline
-+        await disconnect(rejectedBeforeSource: baseline, resizing: resizing && display && control && media)
++        await disconnect(rejectedBeforeSource: baseline, checkingWake: display && control && media)
 +        if !display || invalidDisplay { releaseIssue = .display }
 +        else if !media || rejectedDuringRelease { releaseIssue = .media }
 +        else if !control { releaseIssue = .control }
@@ -690,7 +690,7 @@
 +    }
 +
 +    private var rejectedDuringRelease = false
-+    private func disconnect(rejectedBeforeSource: UInt64, resizing: Bool = false) async {
++    private func disconnect(rejectedBeforeSource: UInt64, checkingWake: Bool = false) async {
          log.info("Disconnecting")
          // First: a key arriving during the display release must not let a
          // pending connect() succeed. The read loop stays up for that reply.
@@ -702,14 +702,14 @@
 +        await captureReport?.value
 +        await stagedRequest?.value
 +        let releasingKey = protectedEpoch.cipher
-+        await prepareVirtualDisplayRelease(resizing: resizing)
++        await prepareVirtualDisplayRelease(checkingWake: checkingWake)
 +        rejectedDuringRelease = appleMediaUnprotectFailures != rejectedBeforeSource
 +        healthyAtClose = !terminalDisconnectHandled && !isDisconnecting &&
 +            releasingKey != nil && releasingKey === protectedEpoch.cipher && protectedEpoch.confirmed &&
 +            (!sentAppleVirtualDisplay || (protectedWakeCompleted && atControlBoundary &&
 +                !rejectedDuringRelease && !invalidDisplay && acceptedAnswer == appleMediaGenerationTracker.generation))
 +        // Classify before teardown clears buffered input and the active key.
-+        if resizing && !healthyAtClose {
++        if checkingWake && !healthyAtClose {
 +            switch rejectedStep {
 +            case .displayHeader, .displayEnvelope, .displayLength, .displayVersion, .displayCount, .displayState,
 +                 .displayPoints, .displayPixels, .displayFlags, .replacement, .originalState, .originalSize:
@@ -924,7 +924,7 @@
      /// the connection closes, with its display awake. A Mac that removes one
      /// while its display sleeps can fail to bring the physical display back.
 -    private func prepareVirtualDisplayRelease() async {
-+    private func prepareVirtualDisplayRelease(resizing: Bool) async {
++    private func prepareVirtualDisplayRelease(checkingWake: Bool) async {
          guard sentAppleVirtualDisplay, handshakeComplete,
                !isDisconnecting, !terminalDisconnectHandled,
                !virtualDisplayReleaseRequested else { return }
@@ -940,8 +940,8 @@
 +            do {
 +                // Arm before the write suspends. An immediate reply can
 +                // arrive before sendClientPayload returns to this actor.
-+                resizeWake = resizing
-+                defer { resizeWake = false }
++                checkingWakeReply = checkingWake
++                defer { checkingWakeReply = false }
 +                try await sendClientPayload(encodings)
 +                try await Task.sleep(for: virtualDisplayWakeSettle)
 +                protectedWakeCompleted = true
@@ -1127,14 +1127,14 @@
                  guard !isAppleFileTransferRecord(record.payload) else { throw ProtectedControlEpoch.invalid }
 +                if readUInt16BE(record.payload, at: 14) == 1105 && record.payload.first == 0 {
 +                    step = .displayHeader
-+                    try acceptProtectedDisplay(record.payload, repeatOnly: resizeWake)
++                    try acceptProtectedDisplay(record.payload, repeatOnly: checkingWakeReply)
 +                    continue
 +                }
 +                step = .control
                  if try await handleAppleMediaServerControlIfPresent(record.payload) { continue }
                  if findAppleAVCMediaMessage(in: record.payload) != nil {
 +                    step = .exchangeType
-+                    if resizeWake {
++                    if checkingWakeReply {
 +                        // SetEncodings can repeat the active symmetric ports.
 +                        // This is never permission for a third negotiation.
 +                        let body = try protectedRectangle(record.payload, encoding: 1010)

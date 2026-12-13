@@ -300,9 +300,18 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
                 MainActor.assumeIsolated {
                     guard let self, case .awaitingRelease(let current, _) = self.backgroundPause, current == token else { return }
                     self.backgroundPause = .released(token)
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                    // Input release is complete. Keep the remainder of the
+                    // existing one-second allowance for protected wake and
+                    // socket shutdown, even if the activity has no pending work.
+                    let drain = (self.viewer?.session as? DesktopProtectedSession)?.backgroundDrain
+#endif
                     Task { [weak self] in
                         guard let self else { return }
                         await self.activity.waitForUpdates()
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                        _ = await drain?.value
+#endif
                         if self.backgroundPause.id == token { self.finishBackgroundWork() }
                     }
                 }

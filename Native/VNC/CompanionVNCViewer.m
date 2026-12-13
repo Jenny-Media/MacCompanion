@@ -88,6 +88,9 @@ static CGRect CompanionVNCNormalizedDisplayRect(NSDictionary *display) {
 @property NSInteger targetPreset, previousPreset, fallbackFromPreset;
 @property CGSize fallbackPixels;
 @property BOOL fullRestart;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+@property BOOL requiresVerifiedVirtualLayout;
+#endif
 @property NSUInteger attempts, outcome, cleanupRemaining, recoveryAttempts;
 @property NSMutableArray<NSNumber *> *observedLayouts;
 @property NSUInteger verificationGeneration;
@@ -158,7 +161,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 @property(nonatomic, weak) UIAlertController *alert;
 @property CGSize targetPixels;
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
-@property BOOL warnedFiles, interrupted;
+@property BOOL warnedFiles, interrupted, confirmingPhysicalScreen;
 #endif
 @end
 
@@ -362,6 +365,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
 - (id<CompanionDesktopVideoRecovery>)protectedVideo;
 - (UIAlertController *)videoSizeConfirmation:(NSInteger)preset pixels:(CGSize)pixels rotation:(BOOL)rotation;
+- (void)finishVideoChange:(CompanionVNCDisplayConfirmation *)change released:(BOOL)released;
 - (BOOL)beginVideoChange:(CompanionVNCDisplayConfirmation *)change;
 #endif
 @end
@@ -885,12 +889,18 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self prepareConnectionWithSession:[CompanionVNCSession new]];
 }
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+- (BOOL)canReplacePendingSession:(id<CompanionDesktopSession>)session preset:(NSInteger)preset {
+    return self.connectionForegroundAvailable && !self.inputOnly && self.starting && self.session == session
+        && self.displayHandoff.active && self.displayHandoff.targetPreset == preset && preset > 0
+        && !self.displayHandoff.resizeRequested && !self.displayHandoff.fallbackFromPreset
+        && !self.replacingPendingSession && !self.currentFrameReady;
+}
 - (BOOL)replacePendingSession:(id<CompanionDesktopSession>)session
                   withSession:(id<CompanionDesktopSession>)next preset:(NSInteger)preset {
-    if (!self.connectionForegroundAvailable || self.inputOnly || !self.starting || self.session != session
-        || !self.displayHandoff.active || self.displayHandoff.targetPreset != preset || preset <= 0
-        || self.displayHandoff.resizeRequested || self.displayHandoff.fallbackFromPreset
-        || self.replacingPendingSession || self.currentFrameReady) return NO;
+    if (![self canReplacePendingSession:session preset:preset]) return NO;
+    // A protected launch must not complete on a legacy physical framebuffer
+    // without the requested virtual layout, even after switching to Standard.
+    if (self.protectedVideo) self.displayHandoff.requiresVerifiedVirtualLayout = YES;
     next.deviceLandscapeViewportPixels = session.deviceLandscapeViewportPixels;
     next.devicePortraitViewportPixels = session.devicePortraitViewportPixels;
     // A deliberate change gets the new desktop's viewport. A prior
@@ -3520,9 +3530,15 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     return YES;
 }
 - (void)cancelDisplayModeConfirmation {
-    UIAlertController *alert = self.displayConfirmation.alert;
+    CompanionVNCDisplayConfirmation *confirmation = self.displayConfirmation;
+    UIAlertController *alert = confirmation.alert;
     self.displayConfirmation = nil;
     if (alert && self.presentedViewController == alert) [alert dismissViewControllerAnimated:NO completion:nil];
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    if (confirmation.confirmingPhysicalScreen && self.closingVideo == confirmation) {
+        [self finishVideoChange:confirmation released:NO];
+    }
+#endif
 }
 - (UIAlertController *)displayConfirmation:(CompanionVNCDisplayConfirmationKind)kind preset:(NSInteger)preset
                                      title:(NSString *)title message:(NSString *)message action:(NSString *)action {
@@ -3583,6 +3599,20 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     return [self resolveDesktopSizePreset:preset viewportPixels:viewport size:&size]
         && CGSizeEqualToSize(change.targetPixels, CGSizeMake(size.width * 2, size.height * 2));
 }
+- (void)finishVideoChange:(CompanionVNCDisplayConfirmation *)change released:(BOOL)released {
+    if (self.closingVideo != change || self.session != change.owner) return;
+    self.closingVideo = nil;
+    self.starting = NO;
+    if (!released || ![self videoChangeIsCurrent:change]) {
+        NSInteger stage = released ? 123 : self.protectedVideo.videoChangeFailureStage;
+        if (self.session.stateHandler) self.session.stateHandler(@"Disconnected", @{@"failureStage":@(stage)});
+        return;
+    }
+    self.approvedVideoChange = change;
+    if (change.kind == CompanionVNCDisplayConfirmationInputOnly) [self restartInputOnlyConnection];
+    else [self restartDisplayModePreset:change.targetPreset];
+    self.approvedVideoChange = nil;
+}
 - (BOOL)beginVideoChange:(CompanionVNCDisplayConfirmation *)change {
     if (self.closingVideo || ![self displayChangeAllowed] || ![self videoChangeIsCurrent:change]) return NO;
     if (change.kind == CompanionVNCDisplayConfirmationResize && ![self canOfferDesktopRotationToPreset:change.targetPreset]) return NO;
@@ -3594,19 +3624,25 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     BOOL accepted = [self.protectedVideo retireForVideoChangeToVirtualSize:virtualSize completion:^(BOOL clean) {
         CompanionVNCViewer *viewer = weak;
         if (!viewer || viewer.closingVideo != change || viewer.session != change.owner) return;
-        viewer.closingVideo = nil;
-        viewer.starting = NO;
-        if (!clean || ![viewer videoChangeIsCurrent:change]) {
-            NSInteger stage = clean ? 123 : viewer.protectedVideo.videoChangeFailureStage;
-            if (viewer.session.stateHandler) viewer.session.stateHandler(@"Disconnected", @{@"failureStage":@(stage)});
+        if (clean && change.kind == CompanionVNCDisplayConfirmationInputOnly
+            && viewer.protectedVideo.requiresTrackpadConfirmation && [viewer videoChangeIsCurrent:change]) {
+            // Trackpad never requests a layout or pixels. The user's observation
+            // must follow release and is valid for this one pending switch only.
+            if (viewer.presentedViewController || !viewer.view.window) {
+                [viewer finishVideoChange:change released:NO];
+                return;
+            }
+            UIAlertController *alert = [viewer displayConfirmation:change.kind preset:0
+                title:@"Is your Mac’s screen back on?"
+                message:@"Check the Mac before continuing. Trackpad & Keyboard won’t show the Mac’s screen here."
+                action:@"Screen Is On"];
+            viewer.closingVideo = viewer.displayConfirmation;
+            viewer.closingVideo.confirmingPhysicalScreen = YES;
+            viewer.closingVideo.warnedFiles = change.warnedFiles;
+            [viewer presentViewController:alert animated:YES completion:nil];
             return;
         }
-        // Limit this exception to the synchronous, confirmed restart. A
-        // return from the background must never take this path.
-        viewer.approvedVideoChange = change;
-        if (change.kind == CompanionVNCDisplayConfirmationInputOnly) [viewer restartInputOnlyConnection];
-        else [viewer restartDisplayModePreset:change.targetPreset];
-        viewer.approvedVideoChange = nil;
+        [viewer finishVideoChange:change released:clean];
     }];
     if (!accepted) { self.closingVideo = nil; return NO; }
     self.starting = YES;
@@ -3660,6 +3696,11 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.displayConfirmation = nil;
     if (!confirmation.owner || confirmation.owner != self.session) return NO;
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    if (confirmation.confirmingPhysicalScreen) {
+        BOOL valid = self.closingVideo == confirmation && [self.protectedVideo consumeTrackpadRelease];
+        [self finishVideoChange:confirmation released:valid];
+        return valid;
+    }
     if (self.protectedVideo) return [self beginVideoChange:confirmation];
 #endif
     if (confirmation.kind == CompanionVNCDisplayConfirmationInputOnly) {
@@ -3967,6 +4008,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     BOOL freshFrame = self.currentFrameReady && !self.restoreViewportPending;
     if (!freshFrame && !(handoff.targetPreset > 0 && hasLayout && !virtual && self.session.established)) return;
     if (!hasLayout) {
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+        if (handoff.requiresVerifiedVirtualLayout) return;
+#endif
         // Initial legacy connections keep their ordinary behavior. A mode change
         // on a previously validated Apple host must wait for its new metadata.
         if (!self.displayHandoff.fullRestart && ![stats[@"appleDisplayProtocol"] boolValue]) [self completeDisplayModeVerified:NO];

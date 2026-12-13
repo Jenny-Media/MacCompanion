@@ -918,8 +918,9 @@ The harness completed the held read and closed the old parent before
 continuing the last two requests through the coordinator. Both used one
 new SSH login, one Standard exchange and no second direct connection.
 This does not establish real transfer interruption, matching pixels on a
-new virtual display, menu usability or host restoration. The developer
-session still requires a separately supplied restoration check.
+new virtual display, menu usability or host restoration. These cases used
+a separately supplied restoration check. For later trial behavior and
+live guest checks, see [recovery after build 237](../../docs/ios-high-performance-status.md#recovery-after-build-237).
 
 ### Development coordinator
 

@@ -755,8 +755,16 @@ an exact replacement presentation, and input at its last pixel. For the
 portrait replacement, leave the server control channel quiet for eleven
 seconds after presentation. Verify that the same surface and connection
 are still active before sending that input. No physical restoration
-result may be synthesized. Keep the separate
-restoration checks for background recovery, Mirror and input-only mode.
+result may be synthesized. Run the indexed phone replacement cases with the trial policy as well
+as the independent confirmation tests. Exercise the same Standard child
+after silent initial media, a protected return with fresh verification,
+a rejected return, a confirmed Mirror change and a cancelled Trackpad
+confirmation. Require the release barrier, a single replacement at most,
+no input before target validation and no automatic retry after commitment.
+Replay authenticated wake repeats on a confirmed display with an
+unavailable decoder too. Keep the pending request bound to its session,
+orientation, dimensions and scale across the freshly generated capture
+identity. An incomplete or changed wake reply must still prevent fallback.
 Repeat the phone switch with the delayed covered-capture packet from
 `inputOldPackets` before the first replacement picture. Require the
 rejected packet to remain under cover. Only a fresh, verified picture

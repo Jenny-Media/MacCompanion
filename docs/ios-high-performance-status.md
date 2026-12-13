@@ -58,9 +58,10 @@ resolves the name again nor substitutes a preferred numeric address.
 The direct socket must reach the exact peer used by SSH. A new forwarded
 child supplies the Screen Sharing key for this attempt. A changed key,
 loss of the selected path during startup or failed authentication stops
-the attempt. No fallback that depends on affirmative remote cleanup is
-available in this trial. Mirror, Trackpad, resume, custom ports and
-unsupported routes continue to use Standard.
+the attempt. The [post-237 development changes](#recovery-after-build-237)
+allow one verified startup fallback and one protected foreground return
+under different conditions. Fresh Mirror, Trackpad, custom-port and
+unsupported route requests continue to use Standard.
 
 The [trial rule tests](../Experiments/HighPerformanceRouteProbe/Tests/DeviceTrialRules.swift)
 passed 41 indexed decisions including all presets, scoped IPv6, changed
@@ -764,7 +765,8 @@ input off and did not start Standard because display restoration could
 not be confirmed. The artificial socket settings are absent from the
 final build. A preflight port conflict and an unavailable renderer both
 reached Standard on the guest. The post-login handoff with confirmed
-restoration is covered by the controlled peer tests.
+restoration is covered by the controlled peer tests. The later
+[recovery trials](#recovery-after-build-237) repeated this fault.
 
 ### Quiet control after a portrait switch
 
@@ -857,6 +859,80 @@ unavailable, lookup timed out in 5,004 ms. The saved fallback opened a
 verified Standard desktop. The summary included both results, and the
 desktop stayed live through portrait and back to landscape. The host-only
 test network does not reproduce a physical iPhone's Wi-Fi or VPN routing.
+
+### Recovery after build 237
+
+These changes are in the development trial. The shipping app remains on
+Standard. See the [replacement rules](../spec/capability-protocol/v0/ios-high-performance.md#evidence-for-a-replacement-in-the-iphone-trial).
+Before presentation the coordinator can replace an unavailable stream
+once on the same SSH connection. It checks the original request and
+viewport again, joins media and input shutdown, and requires a fresh
+virtual layout and complete Standard picture before enabling input.
+An authentication error, uncertain cleanup or a picture that fails to
+appear after decoding still stops the attempt.
+
+The initial silence window starts when UDP is ready and ends on authenticated
+capture. The old twelve-second window could outlast the ten-second control
+read. The trial uses 1.5 seconds and a separate ten-second presentation
+budget. Measure these windows on physical networks before release.
+
+The iPhone 17 simulator and signed-in, host-only macOS guest produced
+the following results.
+
+* Fifty consecutive read-only High Performance starts alternated between
+  Balanced and Device Portrait. All fifty painted a preview. Median first
+  preview was 2.391 s, p95 was 2.548 s and the maximum was 3.405 s.
+  All 49 checks between attempts found the previous viewer, coordinator,
+  preview and session released. These were fresh starts, with input locked.
+* A missing first host and a busy media port led to a working Standard
+  desktop on the second address. All 16 subsequent orientation switches
+  matched the framebuffer with Files reads on the same SSH connection.
+  Median switch time was 1.715 s and the maximum was 1.779 s.
+* An injected decoder creation failure exposed a repeated authenticated
+  layout during display release. The receiver now accepts a repeat of the
+  active layout and ports only during the verified wake exchange. It
+  rejects a changed layout. A fresh capture identifier no longer prevents
+  matching the requested size. Both retests reached Standard, in 7.321 s
+  and 20.679 s, including a previous display retirement wait on the latter.
+* Two starts with temporary 450 ms receiver delays painted protected
+  previews. Two more with initial UDP delivery suppressed reached a ready
+  Standard desktop in 4.446 s with a working preferred address and
+  9.478 s with an unavailable preferred address.
+  Each used one SSH connection and a single fallback. Fault injection
+  and the guest driver are excluded from the app and checked-in sources.
+* On the unmodified network path, a missing first address led to a
+  protected preview on the second address. Inactivity cleared the
+  preview and kept input off. After an intentional presentation timeout,
+  two rapid Reconnect taps started exactly one replacement and delivered
+  a new preview.
+
+In an earlier signed-out guest check, the initial display flags were
+unrecognized. The client stopped at stage 127 without a downgrade.
+Standard Mirror could show the login screen. The successful protected
+runs above used a signed-in account.
+
+Stable Xcode 27.2 passed repository validation, 41 offline device
+eligibility checks and both unsigned generic iPhone SDK builds. The
+following selected simulator runs used the final package. Each row
+counts test executions, including shared regressions across destinations.
+
+| Simulator | Profile | Passed | Skipped | Failed |
+|---|---|---:|---:|---:|
+| iPhone 17 | Standard | 154 | 0 | 0 |
+| iPhone 17 | Protected transport | 190 | 0 | 0 |
+| 13-inch iPad Pro M5 | Protected transport | 173 | 0 | 0 |
+| iPhone Duo | Protected transport | 172 | 1 | 0 |
+
+The native keyboard rotation case passed on iPhone 17. Duo accepted
+focus but did not display the software keyboard, including on a focused
+rerun. The controlled keyboard rotation case passed there. All three
+protected runs exercised the trial replacement policy, including changed
+keys, interrupted Trackpad confirmation and foreground return. The
+controlled viewer tests simulate presentation receipts.
+
+These VM checks do not establish physical presentation, protected input,
+speaker recovery or whether a real display has lit up. Confirm those on
+hardware along with interruption timing and active protected rotation.
 
 ## Isolated probe repeatability
 
@@ -1146,8 +1222,8 @@ decoder status and matching HEVC dimensions. The receiver reports it
 after leaving the decode lock. The owner checks the same authenticated
 replacement display, current covered surface and presentation deadline.
 The engine verifies the source, stream, record boundary and wake write.
-The owner still requires separate display cleanup confirmation. A stale
-packet, unrelated creation error, malformed control or missing presentation
+The owner checks release against the [current request](#recovery-after-build-237).
+A stale packet, unrelated creation error, malformed control or missing presentation
 cannot authorize this replacement. The simulator injects an error per
 decoder instance. The device verifier rejects that injection hook.
 
@@ -1228,17 +1304,19 @@ counting these toward feature parity.
 The [development recovery owner](../Native/HighPerformance/DesktopProtectedRecovery.swift)
 uses the viewer's one replacement allowance. Its nine-second limit starts
 on foreground return and includes any remaining shutdown time. It requires
-the same live SSH parent, current access, renewed route eligibility and
-separate confirmation that the host recovered. It opens a fresh forwarded
+the same live SSH parent, current access, renewed route eligibility and a
+clean protected release. The trial uses the remainder of the existing
+one-second background allowance for release after input has drained.
+It opens a fresh forwarded
 query, compares the new key on a new direct connection and waits for a
 newly confirmed display and presentation. It cannot select Standard.
-The input barrier runs independently of the host confirmation. A pending
+The input barrier runs independently of video shutdown. A pending
 Files read stays on the original SSH connection.
 
 The [hosted trials](../Experiments/HighPerformanceRouteProbe/EVIDENCE.md#protected-background-return)
-use a simulated confirmation and a synthetic presentation receipt. The
-development coordinator now binds the parent, access and generation.
-Host cleanup confirmation is still simulated. No return is authorized by default. Physical display, audio,
+use synthetic presentation receipts. The trial policy also runs without
+the separate simulated restoration callback. The development coordinator
+binds the parent, access and generation. Physical display, audio,
 viewport and latency checks, background execution limits, actual access
 revocation and Live Activity continuity remain open.
 
@@ -1254,8 +1332,10 @@ input and video. It rechecks ownership, path, access and the requested
 size. The iPhone trial can then reconnect for a confirmed virtual size
 change without waiting for the physical display to light up between
 sessions. This is not evidence of physical display or speaker recovery.
-Mirror, Trackpad & Keyboard, background return and startup fallback
-retain their separate host restoration requirements. Rotation alone
+Mirror waits for a new nonvirtual layout and matching Standard picture.
+Trackpad & Keyboard has no picture, so the trial asks the user to confirm
+that the Mac's screen is back on after release. Losing ownership or
+interrupting the confirmation cancels the switch. Rotation alone
 cannot trigger a new login. Each new connection verifies SSH and the
 Screen Sharing key afresh before showing a new protected desktop.
 

@@ -11,18 +11,19 @@ import UIKit
         // nil revokes access. Eligibility changes alone affect future
         // attempts, never the engine on an already presented desktop.
         let eligibility: @MainActor () -> HighPerformanceRoute.Eligibility?
-        let restorationConfirmed: @MainActor () async -> Bool
+        let replacement: DesktopReplacementPolicy
         let setup, operation, media, presentation, cleanup: Duration
         var observePresentation: DesktopPresentationMetrics.Observer?
         var makeRenderer: @MainActor (HighPerformanceLayout) -> HighPerformanceVideo.Renderer? = {
             HighPerformanceVideo.Renderer($0)
         }
-        var virtualResize: DesktopProtectedRecovery.Policy.VirtualResize = .confirmRestoration
         // Exercise the same post-presentation rules in hosted QA as on the phone.
         static func phoneTrial(eligibility: @escaping @MainActor () -> HighPerformanceRoute.Eligibility?) -> Self {
-            .init(eligibility: eligibility, restorationConfirmed: { false },
-                  setup: .seconds(25), operation: .seconds(10), media: .seconds(12),
-                  presentation: .seconds(10), cleanup: .seconds(4), virtualResize: .reconnectAfterRelease)
+            // Silence must be adjudicated before the idle control read
+            // expires. Capture cancels this timer before any display change.
+            .init(eligibility: eligibility, replacement: .staged,
+                  setup: .seconds(25), operation: .seconds(10), media: .milliseconds(1_500),
+                  presentation: .seconds(10), cleanup: .seconds(4))
         }
 #if targetEnvironment(simulator)
         var loopbackSocket: ((SocketAddress, Int) throws -> DesktopMediaSocket)?
@@ -133,7 +134,7 @@ import UIKit
         session.recoveryPolicy = .init(ownsConnection: ownsConnection, eligibility: {
             guard DirectAppLockV1.shared.canAccess, DirectClientPlatformV1.sessionAvailable else { return nil }
             return policy.eligibility()
-        }, restorationConfirmed: policy.restorationConfirmed, virtualResize: policy.virtualResize)
+        }, replacement: policy.replacement)
         guard viewer.replacePending(initial, with: session, preset: request.preset) else {
             session.stop()
             throw CancellationError()
@@ -149,7 +150,7 @@ import UIKit
                 first: { [weak self] in self?.presented() })
             let handoff = HighPerformanceStartup.MediaHandoff(
                 confirmCleanup: { [weak self] in
-                    guard let self, await self.verifyRestoration() else { return [] }
+                    guard let self, await self.confirmCleanup() else { return [] }
                     return [.display, .input, .timers]
                 }, takeStandard: giveStandard)
             startup.returnEnded = { [weak self] in self?.failed() }
@@ -170,9 +171,21 @@ import UIKit
         return true
     }
 
+    private var pendingTargetMatches: Bool {
+        guard current, phase == .pending, !Task.isCancelled, let viewer,
+              let session = expected as? DesktopProtectedSession,
+              viewer.canReplacePending(session, preset: request.preset),
+              !session.startup.committed else { return false }
+        // The covered and confirmed captures have different generation
+        // identifiers. Bind to this session's intent, never a monitor ID.
+        let viewport = request.layout.landscape ? session.deviceLandscapeViewportPixels : session.devicePortraitViewportPixels
+        guard let size = HighPerformanceLayout.resolve(preset: request.preset, viewportPixels: viewport) else { return false }
+        return request.layout.matchesTarget(size) && request.layout.matchesTarget(session.startup.layout)
+    }
+
     private func handoff(_ child: DirectDesktopSSHTunnel) {
         let standard = CompanionVNCSession()
-        guard phase == .pending, current, let password = pendingLogin, let viewer,
+        guard pendingTargetMatches, let password = pendingLogin, let viewer,
               let session = expected as? DesktopProtectedSession, session.startup.phase == .standard,
               viewer.replacePending(session, with: standard, preset: request.preset) else {
             Task { _ = await child.closeStream() }
@@ -211,10 +224,14 @@ import UIKit
         }
     }
 
-    private func verifyRestoration() async -> Bool {
+    private func confirmCleanup() async -> Bool {
         guard current, phase == .pending, confirmation == nil else { return false }
+        // Called only after retireIfUnavailable has proven no display
+        // request or a clean release of the exact protected replacement.
+        guard case let .independent(check) = request.policy.replacement else {
+            return pendingTargetMatches
+        }
         let deadline = ContinuousClock.now + request.policy.cleanup
-        let check = request.policy.restorationConfirmed
         let confirmed = await withCheckedContinuation { continuation in
             confirmation = continuation
             timer = Task { [weak self] in

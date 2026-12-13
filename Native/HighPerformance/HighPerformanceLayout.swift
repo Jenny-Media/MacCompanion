@@ -8,6 +8,12 @@ struct HighPerformanceLayout: Equatable {
     let width, height, scale: Int
     let landscape: Bool
 
+    /// Compare a pending request to a new capture. Presentation and input
+    /// continue to require exact generation identity via Equatable.
+    func matchesTarget(_ other: Self) -> Bool {
+        width == other.width && height == other.height && scale == other.scale && landscape == other.landscape
+    }
+
     static func resolve(preset: Int, viewportPixels: CGSize) -> Self? {
         var points = CompanionVNCDesktopSize()
         guard let code = Int32(exactly: preset),
