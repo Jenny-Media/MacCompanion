@@ -37,15 +37,21 @@ import UIKit
         let selection: HighPerformanceRoute.Eligibility
 
         init?(viewer: CompanionVNCViewer?, policy: Policy?) {
-            guard let policy, let viewer, !viewer.inputOnly, viewer.freshVideoPreset > 0,
+            guard let policy, let viewer, !viewer.inputOnly,
                   let conditions = policy.eligibility(), conditions.admitsVideo else { return nil }
             preset = viewer.freshVideoPreset
             let session = viewer.session
             let viewport = preset == Int(CompanionVNCDesktopPortrait)
                 ? session.devicePortraitViewportPixels : session.deviceLandscapeViewportPixels
-            guard let layout = HighPerformanceLayout.resolve(preset: preset, viewportPixels: viewport),
-                  layout.fitsFixedProfile else { return nil }
-            self.layout = layout
+            if viewer.freshVideoMirror {
+                guard preset == 0, conditions.desktop == .mirror else { return nil }
+                layout = .pendingMirror()
+            } else {
+                guard conditions.desktop == .virtual, preset > 0,
+                      let resolved = HighPerformanceLayout.resolve(preset: preset, viewportPixels: viewport),
+                      resolved.fitsFixedProfile else { return nil }
+                layout = resolved
+            }
             self.policy = policy
             selection = conditions
         }
@@ -106,7 +112,9 @@ import UIKit
         let policy = request.policy
         // Check the actual Metal queue and CI context while Standard still
         // owns an unused forwarded connection. No second login or query.
-        guard let renderer = policy.makeRenderer(request.layout) else { return false }
+        // Mirror defers surface creation until the Mac reports its native pixels.
+        let renderer = request.layout.mirror ? nil : policy.makeRenderer(request.layout)
+        guard request.layout.mirror || renderer != nil else { return false }
         let deadline = ContinuousClock.now + policy.setup
         let launch: HighPerformanceStartup.Launch
         let network: DesktopLaunchMetrics.Route = eligibility.network == .validatedVPN ? .vpn : .lan
@@ -146,6 +154,7 @@ import UIKit
         }
         if startup.phase == .connecting {
             startup.video.reservedRenderer = renderer
+            startup.video.makeRenderer = policy.makeRenderer
             let target = HighPerformanceStartup.ViewerTarget(viewer: viewer, session: session,
                 first: { [weak self] in self?.presented() })
             let handoff = HighPerformanceStartup.MediaHandoff(
@@ -178,6 +187,7 @@ import UIKit
               !session.startup.committed else { return false }
         // The covered and confirmed captures have different generation
         // identifiers. Bind to this session's intent, never a monitor ID.
+        if request.layout.isPendingMirror { return request.preset == 0 && session.startup.layout.mirror }
         let viewport = request.layout.landscape ? session.deviceLandscapeViewportPixels : session.devicePortraitViewportPixels
         guard let size = HighPerformanceLayout.resolve(preset: request.preset, viewportPixels: viewport) else { return false }
         return request.layout.matchesTarget(size) && request.layout.matchesTarget(session.startup.layout)

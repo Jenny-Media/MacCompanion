@@ -34,13 +34,15 @@
  }
  
  /// An actor that manages the full lifecycle of a VNC connection.
-@@ -409,6 +429,15 @@
+@@ -409,6 +429,17 @@
  
      // MARK: - Properties
  
 +    public enum Progress: Sendable {
 +        case cursor([CursorRectangle], revision: UInt64)
 +        case desktop, verifiedControl, media(videoPort: UInt16), initialCapture, requestingDisplay
++        case physicalDisplay(width: UInt16, height: UInt16, scale: UInt16,
++                             stream: UInt32, source: UInt32, preciseScroll: Bool)
 +        case virtualDisplay(width: UInt16, height: UInt16,
 +                            generation: UInt64, stream: UInt32, source: UInt32, preciseScroll: Bool)
 +    }
@@ -50,7 +52,7 @@
      private let tcp: any RFBConnection
      /// Whether the connection was injected by the host instead of the default
      /// direct TCP path. Apple's High Performance media mode needs UDP
-@@ -684,6 +713,25 @@
+@@ -684,6 +715,25 @@
      private let requiresProtectedHighPerformance: Bool
      private var probeVideoRTP: UInt64 = 0
      private var probeDatagrams: UInt64 = 0
@@ -76,7 +78,7 @@
      public var probeCounts: (Bool, Bool, UInt64, UInt64, UInt64) {
          (verifiedMediaControl, sentAppleMediaServerConfiguration && sentProtectedMediaKeys,
           probeDatagrams, probeVideoRTP, UInt64(appleMediaUnprotectFailures))
-@@ -694,8 +742,73 @@
+@@ -694,8 +744,73 @@
      private var sentProtectedMediaKeys = false
  
      private func requireProtectedInput() throws {
@@ -91,17 +93,17 @@
 +                                   source: UInt32, generation: UInt64,
 +                                   validEpoch: @escaping @Sendable () -> Bool,
 +                                   admitted: @escaping @MainActor @Sendable () -> Bool) async throws {
-+        guard requiresProtectedHighPerformance, replacementReady, hasEncryptedAppleMediaControl,
++        guard requiresProtectedHighPerformance, activeDisplayReady, hasEncryptedAppleMediaControl,
 +              !events.isEmpty, events.count <= 512 else { throw ProtectedControlEpoch.invalid }
 +        try await sendAppleMediaControlPayload(authorize: admitted) { [self] in
 +            guard validEpoch(), !Task.isCancelled else { throw CancellationError() }
-+            guard replacementReady, handshakeComplete, acceptedAppleMediaStream,
++            guard activeDisplayReady, handshakeComplete, acceptedAppleMediaStream,
 +                  hasEncryptedAppleMediaControl, !virtualDisplayReleaseRequested,
 +                  alternateSize == nil,
 +                  protectedStreamID == stream,
 +                  appleMediaGenerationTracker.generation == generation,
 +                  replacementSource == source, registeredVideo, videoReceiver?.sources == [source],
-+                  let size = lastSentRemoteDisplaySize else { throw ProtectedControlEpoch.invalid }
++                  let size = inputSize else { throw ProtectedControlEpoch.invalid }
 +            let useCipher = appleServerCapabilities?.supportsServerCommand(AppleEncryptedInput.messageType) == true
 +            if useCipher && appleInputEncryptionKey == nil { throw ProtectedControlEpoch.invalid }
 +            var payload = Data()
@@ -151,7 +153,7 @@
      }
      private var appleEncryptedControlChannel: AESCBCChannel?
      private var appleMediaComCryptionChannel: AppleComCryptionChannel?
-@@ -1053,43 +1166,33 @@
+@@ -1053,43 +1168,33 @@
  
      // MARK: - Init
  
@@ -219,7 +221,7 @@
          self.runtimeEnvironment = environment
          self.probeSecurityPolicy = securityPolicy
          self.directKeyCheck = directKeyCheck
-@@ -1118,9 +1221,9 @@
+@@ -1118,9 +1223,9 @@
          self.rctlEnabled = environment["ROOTSHELL_VNC_DISABLE_RCTL"] != "1"
          self.rateControlEnabled = !preferFullQualityVideo
              && environment["ROOTSHELL_VNC_DISABLE_RATE_CONTROL"] != "1"
@@ -231,7 +233,7 @@
          // Suppress the cursor shape encodings once, here, before anything is
          // derived from the list. `preferredEncodings` is caller-supplied and
          // the default list carries the portable shapes, so a host that builds
-@@ -1185,7 +1288,63 @@
+@@ -1185,7 +1290,88 @@
          let receive: @Sendable (borrowing ProtectedVideoBatch) -> Void
          let retire: @Sendable () -> Void
      }
@@ -292,10 +294,35 @@
 +    private var dropsBeforeReplacement: UInt64?
 +    private var protectedStreamID: UInt32?
 +    private var invalidDisplay = false
++    private var mirroring = false
++    private var mirrorScale: UInt16?
++
++    public func requestPhysicalDisplay() throws {
++        guard requiresProtectedHighPerformance, !protectedStartConsumed, !disconnectRequested,
++              !mirroring, pendingRemoteDisplaySize == nil else { throw ProtectedControlEpoch.invalid }
++        mirroring = true
++    }
++
++    private var physicalExchangeReady: Bool {
++        mirroring && requiresProtectedHighPerformance && boundVideoOffer && protectedMediaReady &&
++            hasPhysicalLayout && !hasVirtualLayout && !sentAppleVirtualDisplay &&
++            !virtualDisplayReleaseRequested && !invalidDisplay && handshakeComplete &&
++            appleDisplayReconfigurationGeneration == nil && pendingRemoteDisplaySize == nil &&
++            lastSentRemoteDisplaySize == nil && acceptedAnswer == 1 &&
++            !appleMediaGenerationTracker.isAwaitingAnswer && appleMediaGenerationTracker.generation == 1 &&
++            acceptedAppleMediaStream && hasEncryptedAppleMediaControl &&
++            protectedEpoch.cipher != nil && appleMediaComCryptionChannel === protectedEpoch.cipher
++    }
++
++    private var inputSize: (pixelWidth: UInt16, pixelHeight: UInt16)? {
++        if mirroring { return activeDisplayReady ? (fbWidth, fbHeight) : nil }
++        guard let size = lastSentRemoteDisplaySize else { return nil }
++        return (size.pixelWidth, size.pixelHeight)
++    }
      private var boundVideoOffer = false
  
      public func installProtectedVideo(
-@@ -1193,16 +1352,252 @@
+@@ -1193,16 +1379,292 @@
          receive: @escaping @Sendable (borrowing ProtectedVideoBatch) -> Void,
          retire: @escaping @Sendable () -> Void
      ) throws {
@@ -370,13 +397,18 @@
 +    private func permitsVideoSources(_ sources: Set<UInt32>) -> Bool {
 +        guard !invalidDisplay, alternateSize == nil else { return false }
 +        if let replacementSource {
-+            return replacementReady && sources == [replacementSource]
++            return activeDisplayReady && sources == [replacementSource]
 +        }
 +        #if targetEnvironment(simulator)
-+        return captureReport == nil && !hasVirtualLayout
++        return !mirroring && captureReport == nil && !hasVirtualLayout
 +        #else
 +        return false
 +        #endif
++    }
++
++    private var activeDisplayReady: Bool {
++        if mirroring { return physicalExchangeReady && mirrorScale != nil && alternateSize == nil }
++        return replacementReady
 +    }
 +
 +    private var replacementReady: Bool {
@@ -400,13 +432,19 @@
 +    }
 +
 +    private func observeReplacementSource(_ source: UInt32) {
-+        guard source != 0, replacementReady, displayReport == nil,
-+              let stream = protectedStreamID, let size = lastSentRemoteDisplaySize else { return }
++        guard source != 0, activeDisplayReady, displayReport == nil,
++              let stream = protectedStreamID, let size = inputSize else { return }
 +        replacementSource = source
 +        dropsBeforeReplacement = appleMediaUnprotectFailures
-+        let event = Progress.virtualDisplay(width: size.pixelWidth, height: size.pixelHeight,
-+            generation: appleMediaGenerationTracker.generation, stream: stream, source: source,
-+            preciseScroll: protectedPreciseScroll)
++        let event: Progress
++        if let mirrorScale, mirroring {
++            event = .physicalDisplay(width: fbWidth, height: fbHeight, scale: mirrorScale,
++                stream: stream, source: source, preciseScroll: protectedPreciseScroll)
++        } else {
++            event = .virtualDisplay(width: size.pixelWidth, height: size.pixelHeight,
++                generation: appleMediaGenerationTracker.generation, stream: stream, source: source,
++                preciseScroll: protectedPreciseScroll)
++        }
 +        displayReport = Task { [weak self] in
 +            guard let self, !Task.isCancelled else { return }
 +            do { try await self.report(event) }
@@ -431,26 +469,55 @@
 +        let body = try protectedRectangle(payload, encoding: 1105)
 +        func word(_ offset: Int) -> UInt16 { UInt16(body[offset]) << 8 | UInt16(body[offset + 1]) }
 +        func long(_ offset: Int) -> UInt32 { UInt32(word(offset)) << 16 | UInt32(word(offset + 2)) }
-+        guard body.count == 76 else { throw rejected(.displayLength) }
++        guard body.count >= 20 else { throw rejected(.displayLength) }
 +        guard word(0) == 5 else { throw rejected(.displayVersion) }
-+        guard word(18) == 1 else { throw rejected(.displayCount) }
++        let count = Int(word(18))
++        guard count == 1 || (mirroring && (2...16).contains(count)) else { throw rejected(.displayCount) }
++        guard body.count == 20 + count * 56 else { throw rejected(.displayLength) }
 +        // A wake can elicit a fresh description of the display being
 +        // retired. Validate it as a repeat without making media ready again.
 +        let current = repeatOnly ? hasVirtualLayout && (alternateSize == nil ? registeredVideo : reportedAlternateSize) : protectedMediaReady
 +        guard current, word(2) > 0, word(4) > 0, word(6) > 0, word(8) > 0,
 +              !invalidDisplay else { throw rejected(.displayState) }
-+        guard long(40) == 0, word(44) == word(4), word(46) == word(2) else { throw rejected(.displayPoints) }
-+        guard long(48) == 0, word(52) == word(8), word(54) == word(6) else { throw rejected(.displayPixels) }
++        if count == 1 {
++            guard long(40) == 0, word(44) == word(4), word(46) == word(2) else { throw rejected(.displayPoints) }
++            guard long(48) == 0, word(52) == word(8), word(54) == word(6) else { throw rejected(.displayPixels) }
++        } else {
++            // Do not bind a composite desktop. Distinguish a complete,
++            // bounded list of monitors from corrupt control metadata.
++            for i in 0..<count {
++                for base in [40, 48] {
++                    let offset = base + 56 * i
++                    let extent = base == 40 ? 2 : 6
++                    guard word(offset) < word(offset + 4), word(offset + 4) <= word(extent + 2),
++                          word(offset + 2) < word(offset + 6), word(offset + 6) <= word(extent)
++                    else { throw rejected(.displayPixels) }
++                }
++            }
++        }
 +        guard long(14) & ~UInt32(7) == 0 else { throw rejected(.displayFlags) }
 +        if long(14) & 1 == 0 {
 +            guard appleMediaGenerationTracker.generation == 1, !sentAppleVirtualDisplay,
 +                  appleDisplayReconfigurationGeneration == nil, !hasVirtualLayout
 +            else { throw rejected(.originalState) }
 +            guard word(6) == fbWidth, word(8) == fbHeight else { throw rejected(.originalSize) }
++            if mirroring {
++                let scale = fbWidth / word(2)
++                let supported = count == 1 && appleMediaDisplayCount == 1 && activeAppleMediaTilesPerFrame == 1 &&
++                    (1...2).contains(scale) && UInt32(word(2)) * UInt32(scale) == fbWidth &&
++                    UInt32(word(4)) * UInt32(scale) == fbHeight && fbWidth <= 5120 && fbHeight <= 5120 &&
++                    fbWidth.isMultiple(of: 2) && fbHeight.isMultiple(of: 2) && Int(fbWidth) * Int(fbHeight) <= 3840 * 2160
++                if hasPhysicalLayout {
++                    guard supported, mirrorScale == scale else { throw rejected(.displayState) }
++                    return
++                }
++                if supported { mirrorScale = scale }
++                else { alternateSize = AlternateSize(width: fbWidth, height: fbHeight) }
++            }
 +            hasPhysicalLayout = true
 +            return
 +        }
-+        guard hasPhysicalLayout, sentAppleVirtualDisplay,
++        guard !mirroring, hasPhysicalLayout, sentAppleVirtualDisplay,
 +              let size = lastSentRemoteDisplaySize, !size.hdr, captureReport != nil,
 +              UInt32(word(2)) * 2 == word(6), UInt32(word(4)) * 2 == word(8)
 +        else { throw rejected(.replacement) }
@@ -489,10 +556,10 @@
 +            // identifies an answer by kind and stream layout, independently
 +            // of that leading word. Never use answer metadata as an offer.
 +            guard readUInt16BE(body, at: 0) == 1 else { throw rejected(.offerHeader) }
-+            if number == 2 {
++            if number == 2 || (mirroring && number == 1) {
 +                // The Mac can reannounce the active ports in a fresh record.
 +                // Consume it without renegotiating or resetting the live decoder.
-+                guard replacementReady, hasEncryptedAppleMediaControl, acceptedAppleMediaStream,
++                guard activeDisplayReady, hasEncryptedAppleMediaControl, acceptedAppleMediaStream,
 +                      handshakeComplete, !virtualDisplayReleaseRequested, alternateSize == nil,
 +                      registeredVideo, let source = replacementSource, videoReceiver?.sources == [source],
 +                      let lastPortAnnouncement else { throw rejected(.offerSequence) }
@@ -550,14 +617,14 @@
      }
  
      private var protectedMediaReady: Bool {
-@@ -1219,8 +1614,26 @@
+@@ -1219,8 +1681,26 @@
              guard udpChannels[1] === channel, appleMediaFeedbackRoutes.count == 1,
                    appleMediaFeedbackRoutes[0].streamIndex == 1,
                    appleMediaFeedbackRoutes[0].receiveContext === context else { return false }
 -            // The counter-only probe has no decoder. It cannot emit media.
 -            return videoReceiver?.sources.contains(header.ssrc) ?? true
-+            if hasVirtualLayout {
-+                guard replacementReady, alternateSize == nil else { return false }
++            if hasVirtualLayout || mirroring {
++                guard activeDisplayReady, alternateSize == nil else { return false }
 +                if let assigned = replacementSource {
 +                    guard assigned == header.ssrc else {
 +                        rejectDisplay()
@@ -579,7 +646,7 @@
          case 101:
              return udpChannels[0] === channel && appleMediaAudioFeedbackRoute?.receiveContext === context
          default:
-@@ -1363,6 +1776,9 @@
+@@ -1363,6 +1843,9 @@
  
          // Perform handshake
          try await performHandshake()
@@ -589,7 +656,7 @@
          handshakeComplete = true
          milestones?.add("RFB handshake complete")
          connectionEstablishedNanos = DispatchTime.now().uptimeNanoseconds
-@@ -2221,14 +2637,147 @@
+@@ -2221,14 +2704,148 @@
      }
  
      /// Disconnect from the server.
@@ -611,7 +678,7 @@
 +            appleMediaDisplayCount == 1 && !invalidDisplay && !hasVirtualLayout &&
 +            !registeredVideo && videoReceiver == nil && coveredSources.isEmpty &&
 +            captureReport == nil && stagedRequest == nil && !completedInitialAppleMediaNegotiation &&
-+            pendingRemoteDisplaySize != nil && !sentAppleVirtualDisplay &&
++            (mirroring || pendingRemoteDisplaySize != nil) && !sentAppleVirtualDisplay &&
 +            appleDisplayReconfigurationGeneration == nil && appleMediaControlBuffer.isEmpty &&
 +            appleDecryptedRFBBuffer.isEmpty && cursorBytes.isEmpty && controlBufferedCount == 0 && !Task.isCancelled
 +    }
@@ -647,7 +714,7 @@
 +    // Both failures require the entire protected exchange. Only an
 +    // exact replacement is allowed to register a source or a decoder.
 +    public func retireAlternateSize(_ size: AlternateSize) async -> Bool {
-+        let matched = reportedAlternateSize && alternateSize == size && hasVirtualLayout &&
++        let matched = reportedAlternateSize && alternateSize == size && (hasVirtualLayout || physicalExchangeReady) &&
 +            replacementSource == nil && displayReport == nil && !registeredVideo && videoReceiver == nil
 +        return await retireReplacement(matched: matched)
 +    }
@@ -668,7 +735,7 @@
 +    /// This only confirms local teardown and protected wake. It does not
 +    /// establish restoration of the physical display.
 +    public func retireConfirmedDisplay(stream: UInt32, source: UInt32, resizing: Bool = false) async -> Bool {
-+        let matched = alternateSize == nil && hasVirtualLayout &&
++        let matched = alternateSize == nil && (hasVirtualLayout || physicalExchangeReady) &&
 +            protectedStreamID == stream && replacementSource == source &&
 +            registeredVideo && videoReceiver?.sources == [source]
 +        let baseline = resizing ? dropsBeforeReplacement : 0
@@ -676,15 +743,15 @@
 +    }
 +
 +    private func retireReplacement(matched: Bool, baseline: UInt64 = 0) async -> Bool {
-+        let display = matched && replacementReady
++        let display = matched && (activeDisplayReady || (physicalExchangeReady && reportedAlternateSize))
 +        let control = handshakeComplete && requiresProtectedHighPerformance && acceptedAppleMediaStream &&
 +            hasEncryptedAppleMediaControl && !virtualDisplayReleaseRequested && atControlBoundary && !Task.isCancelled
 +        let media = appleMediaUnprotectFailures == baseline
-+        await disconnect(rejectedBeforeSource: baseline, checkingWake: display && control && media)
++        await disconnect(rejectedBeforeSource: baseline, checkingWake: !mirroring && display && control && media)
 +        if !display || invalidDisplay { releaseIssue = .display }
 +        else if !media || rejectedDuringRelease { releaseIssue = .media }
 +        else if !control { releaseIssue = .control }
-+        else if !protectedWakeCompleted { releaseIssue = .wake }
++        else if !mirroring && !protectedWakeCompleted { releaseIssue = .wake }
 +        else if !healthyAtClose || !udpChannels.isEmpty || pendingAdoptions != 0 || Task.isCancelled {
 +            releaseIssue = closeIssue ?? .shutdown
 +        } else { return true }
@@ -717,6 +784,7 @@
 +        rejectedDuringRelease = appleMediaUnprotectFailures != rejectedBeforeSource
 +        healthyAtClose = !terminalDisconnectHandled && !isDisconnecting &&
 +            releasingKey != nil && releasingKey === protectedEpoch.cipher && protectedEpoch.confirmed &&
++            (!mirroring || (atControlBoundary && !rejectedDuringRelease && !invalidDisplay && !uncertainIngress)) &&
 +            (!sentAppleVirtualDisplay || (protectedWakeCompleted && atControlBoundary &&
 +                !rejectedDuringRelease && !invalidDisplay && acceptedAnswer == appleMediaGenerationTracker.generation))
 +        // Classify before teardown clears buffered input and the active key.
@@ -738,7 +806,7 @@
          // A second disconnect must not leave the first one waiting.
          finishVirtualDisplayRelease(confirmed: false)
          isDisconnecting = true
-@@ -2652,7 +3201,11 @@
+@@ -2652,7 +3269,11 @@
  
          // High Performance answers the Mac's session question after
          // an account login too. Unread, the question was taken for screen data.
@@ -751,7 +819,7 @@
          if appleSessionPreference == .separateSession, !announcesSessionChoice {
              log.info("Separate session wanted, but the Mac asks no session question; connecting to the screen")
          }
-@@ -2807,6 +3360,7 @@
+@@ -2807,6 +3428,7 @@
              do {
                  if acceptedAppleMediaStream, hasEncryptedAppleMediaControl {
                      try await drainAppleMediaControlRecord()
@@ -759,7 +827,7 @@
                      continue
                  }
  
-@@ -2996,7 +3550,7 @@
+@@ -2996,7 +3618,7 @@
          guard count >= 0 else {
              throw VNCProtocolError.protocolViolation("Negative read length")
          }
@@ -768,13 +836,13 @@
              throw VNCProtocolError.protocolViolation(
                  "Server demanded a \(count)-byte read; refusing "
                      + "(stream desynchronized or hostile)")
-@@ -3030,7 +3584,13 @@
+@@ -3030,7 +3652,13 @@
              try await fillDecryptedControlBuffer(channel: channel)
              return consumeControlBuffer(min(controlBufferedCount, maxCount))
          }
 -        let data = try await tcp.read(upTo: maxCount)
 +        let data: Data
-+        if requiresProtectedHighPerformance, replacementReady, atControlBoundary,
++        if requiresProtectedHighPerformance, activeDisplayReady, atControlBoundary,
 +           !disconnectRequested, let connection = tcp as? any ProtectedRecordConnection {
 +            data = try await connection.readNextProtectedRecord(upTo: maxCount)
 +        } else {
@@ -783,7 +851,7 @@
          noteControlChannelActivity(byteCount: data.count)
          return data
      }
-@@ -3055,20 +3615,20 @@
+@@ -3055,20 +3683,20 @@
      /// Framebuffer payloads scale with the negotiated screen, so the limit
      /// does too: twice the current full-screen raw size, floored generously
      /// for the pre-ServerInit window and mid-negotiation format changes, and
@@ -808,7 +876,7 @@
      }
  
      /// Cursors, cursor caches, and cut text are small auxiliary payloads.
-@@ -3089,7 +3649,8 @@
+@@ -3089,7 +3717,8 @@
      /// its turn comes: a stateful cipher's records must reach the wire in the
      /// order they were encrypted, even across actor reentrancy or a
      /// transport that suspends before writing.
@@ -818,7 +886,7 @@
          if controlSendInFlight {
              await withCheckedContinuation { controlSendWaiters.append($0) }
          }
-@@ -3103,6 +3664,9 @@
+@@ -3103,6 +3732,9 @@
          }
          if let encryptedWriteFailure { throw encryptedWriteFailure }
  
@@ -828,7 +896,7 @@
          var wire = try build()
          if let channel = standardStreamChannel {
              // The plaintext switch command leads the first encrypted write.
-@@ -3117,6 +3681,11 @@
+@@ -3117,6 +3749,11 @@
          guard !wire.isEmpty else { return }
          let chainsCipherState = standardStreamChannel != nil || appleMediaComCryptionChannel != nil
          do {
@@ -840,7 +908,7 @@
              try await tcp.send(wire)
          } catch {
              if chainsCipherState {
-@@ -4098,6 +4667,16 @@
+@@ -4098,6 +4735,16 @@
                      pending.append(ClientMessage.setEncodings(encodings).serialize())
                      noteAdvertisedEncodings(encodings)
                      log.debug("Queued SetEncodings (\(encodings.count) encodings)")
@@ -857,7 +925,7 @@
                      if !pending.isEmpty {
                          try await sendClientPayload(pending)
                          pending = Data()
-@@ -4365,7 +4944,8 @@
+@@ -4365,7 +5012,8 @@
                  "Apple AVC message 2 accepted offer lengths "
                      + "audio=\(lengths[0]) video=\(lengths[1]) video2=\(lengths[2])")
          }
@@ -867,7 +935,7 @@
          guard !sentAppleMediaPostAnswerViewerInfo else { return }
          let viewerInfo = appleMediaStreamConfiguration(localPort: appleMediaConfigurationUDPPort())
          try await sendAppleMediaControlPayload(viewerInfo)
-@@ -4374,17 +4954,24 @@
+@@ -4374,17 +5022,24 @@
  
      }
  
@@ -897,7 +965,7 @@
          do {
              log.info(
                  "Initial Apple video source live; applying coalesced staged virtual display "
-@@ -4392,9 +4979,7 @@
+@@ -4392,9 +5047,7 @@
                      + "\(pendingRemoteDisplaySize.pixelHeight)")
              try await sendAppleVirtualDisplaySize(pendingRemoteDisplaySize)
          } catch {
@@ -908,7 +976,7 @@
          }
      }
  
-@@ -4512,6 +5097,8 @@
+@@ -4512,6 +5165,8 @@
      }
  
      private func handleAppleMediaDisplayInfo2(_ payload: Data) async throws {
@@ -917,7 +985,7 @@
          emitAppleRemoteSessionState(
              from: payload,
              source: "High Performance 0x451")
-@@ -5397,7 +5984,11 @@
+@@ -5397,7 +6052,11 @@
          pendingRemoteDisplaySize = nil
          let controlPrefix = holdAbsoluteControlForDisplayChange()
          do {
@@ -930,7 +998,7 @@
          } catch {
              fbWidth = previousWidth
              fbHeight = previousHeight
-@@ -5446,7 +6037,7 @@
+@@ -5446,7 +6105,7 @@
      /// Get the Mac ready to remove this viewer's virtual display the moment
      /// the connection closes, with its display awake. A Mac that removes one
      /// while its display sleeps can fail to bring the physical display back.
@@ -939,7 +1007,7 @@
          guard sentAppleVirtualDisplay, handshakeComplete,
                !isDisconnecting, !terminalDisconnectHandled,
                !virtualDisplayReleaseRequested else { return }
-@@ -5463,8 +6054,20 @@
+@@ -5463,8 +6122,20 @@
              // itself, and SetEncodings wakes its display.
              let encodings = ClientMessage.setEncodings(
                  appleMediaPostAcceptEncodings()).serialize()
@@ -962,7 +1030,7 @@
              return
          }
  
-@@ -5749,10 +6352,11 @@
+@@ -5749,10 +6420,11 @@
      }
  
      private func sendAppleMediaControlPayload(
@@ -975,7 +1043,7 @@
                  if requiresProtectedHighPerformance {
                      guard verifiedMediaControl, protectedEpoch.confirmed, protectedEpoch.cipher === channel,
                            appleMediaClientPacketID < UInt32.max - 1 else { throw ProtectedControlEpoch.invalid }
-@@ -5772,7 +6376,7 @@
+@@ -5772,7 +6444,7 @@
              }
              return
          }
@@ -984,7 +1052,7 @@
          let payload = try build()
          dumpAppleMediaClientRecordIfRequested(payload)
  
-@@ -5838,33 +6442,200 @@
+@@ -5838,33 +6510,200 @@
          appleEncryptedControlChannel = try AESCBCChannel(sendKey: key, recvKey: key)
      }
  
@@ -1020,7 +1088,7 @@
 +                  let low = readUInt16BE(payload, at: offset + 14) else { throw ProtectedControlEpoch.invalid }
 +            let encoding = Int32(bitPattern: UInt32(high) << 16 | UInt32(low))
 +            guard [1100, 1104, -232, -239, -240].contains(encoding) else { return false }
-+            cursorRevision = replacementReady ? revision : nil
++            cursorRevision = activeDisplayReady ? revision : nil
 +            cursorBytes = Data(payload.dropFirst(offset))
 +        } else {
 +            guard !payload.isEmpty, payload.count <= limit - cursorBytes.count else {
@@ -1071,7 +1139,7 @@
 +        }
 +        guard start == cursorBytes.count else { throw ProtectedControlEpoch.invalid }
 +        defer { cursorBytes = Data(); cursorRevision = nil }
-+        guard let cursorRevision, replacementReady, !disconnectRequested else { return true }
++        guard let cursorRevision, activeDisplayReady, !disconnectRequested else { return true }
 +        let rectangles = spans.map { span -> CursorRectangle in
 +            let i = span.lowerBound - 12
 +            return CursorRectangle(x: word(i), y: word(i + 2), width: word(i + 4), height: word(i + 6),
@@ -1172,7 +1240,7 @@
              }
 +            // Process all records in this read first. A second answer
 +            // cannot mask a conflicting layout or an incomplete suffix.
-+            if let alternateSize, !reportedAlternateSize, replacementReady, atControlBoundary {
++            if let alternateSize, !reportedAlternateSize, physicalExchangeReady || replacementReady, atControlBoundary {
 +                reportedAlternateSize = true
 +                continuation?.yield(.alternateVirtualSize(alternateSize))
 +            }
@@ -1186,7 +1254,7 @@
              protectedEpoch.invalidate()
              revokeProtectedMedia()
              throw error
-@@ -6025,7 +6796,7 @@
+@@ -6025,7 +6864,7 @@
               AppleFileTransferProtocol.uploadRequestMessageType,
               AppleFileTransferProtocol.dragMessageType,
               AppleFileTransferProtocol.fileCopyMessageType:
@@ -1195,7 +1263,7 @@
          default:
              return
          }
-@@ -6368,7 +7139,15 @@
+@@ -6368,7 +7207,15 @@
          if requiresProtectedHighPerformance {
              guard let session = appleSessionKey else { throw ProtectedControlEpoch.invalid }
              revokeProtectedMedia()
@@ -1212,7 +1280,7 @@
              boundVideoOffer = true
              appleInputEncryptionKey = inputKey
              appleMediaComCryptionChannel = protectedEpoch.cipher
-@@ -7246,6 +8025,15 @@
+@@ -7246,6 +8093,15 @@
              sentProtectedMediaKeys = true
          }
          sentAppleMediaServerConfiguration = true
@@ -1228,7 +1296,7 @@
          milestones?.add("Media configuration sent")
          log.debug("Sent Apple media server configuration message length=\(configuration.count)")
      }
-@@ -7490,6 +8278,7 @@
+@@ -7490,6 +8346,7 @@
          let entersThroughMessageOne = !acceptedAppleMediaStream
          if requiresProtectedHighPerformance,
             entersThroughMessageOne || !verifiedMediaControl || !protectedEpoch.confirmed {
@@ -1236,17 +1304,17 @@
              milestones?.add("Media setup without protected offer")
              throw VNCProtocolError.protocolViolation("The Mac did not negotiate protected media control")
          }
-@@ -7533,6 +8322,9 @@
+@@ -7533,6 +8390,9 @@
          log.debug("Opening symmetric media sockets")
          if requiresProtectedHighPerformance {
              try await startAppleMediaStreamUDPIfNeeded(bindings: bindings)
 +            // Keep only the validated fixed port description for the
-+            // active virtual display, never the media configuration.
-+            if appleMediaGenerationTracker.generation == 2 { lastPortAnnouncement = message.body }
++            // active display, never the media configuration.
++            if mirroring || appleMediaGenerationTracker.generation == 2 { lastPortAnnouncement = message.body }
          } else {
              await openAppleMediaUDPOrReportUnavailable(bindings: bindings)
          }
-@@ -7825,6 +8617,9 @@
+@@ -7825,6 +8685,9 @@
          }
          let channel: PosixUDPChannel
          if let datagramProvider {
@@ -1256,7 +1324,7 @@
              milestones?.add("Opening direct UDP")
              let fd = try await datagramProvider(
                  appleMediaRemoteHost,
-@@ -7929,7 +8724,7 @@
+@@ -7929,7 +8792,7 @@
          _ datagrams: [PosixUDPDatagram],
          from channel: PosixUDPChannel
      ) {
@@ -1265,7 +1333,7 @@
          let processingStart = DispatchTime.now().uptimeNanoseconds
          for datagram in datagrams {
              handleAppleMediaUDPDatagram(
-@@ -7952,7 +8747,7 @@
+@@ -7952,7 +8815,7 @@
          _ batch: AppleMediaSRTPDecryptor.DecryptedBatch,
          from channel: PosixUDPChannel
      ) {
@@ -1274,14 +1342,14 @@
          let items = batch.items
          guard !items.isEmpty else { return }
          let generationMatches = batch.generation == appleMediaSRTPDecryptorGeneration
-@@ -8387,7 +9182,20 @@
+@@ -8387,7 +9250,20 @@
      private func emitAppleMediaRTPBatch(_ packets: [(data: Data, displayIndex: Int?)]) {
          guard !packets.isEmpty else { return }
          if requiresProtectedHighPerformance {
 -            guard protectedMediaReady, let receiver = videoReceiver else { return }
 +            guard protectedMediaReady else { return }
 +            guard let receiver = videoReceiver else {
-+                guard !registeredVideo, replacementReady, alternateSize == nil,
++                guard !registeredVideo, activeDisplayReady, alternateSize == nil,
 +                      let source = replacementSource, displayReport?.isCancelled == false else { return }
 +                for packet in packets where packet.displayIndex == 0 {
 +                    guard let header = parseAppleMediaRTPHeader(packet.data),
@@ -1296,7 +1364,7 @@
              let video = packets.compactMap { packet -> Data? in
                  guard packet.displayIndex == 0, let header = parseAppleMediaRTPHeader(packet.data),
                        header.payloadType == 100, receiver.sources.contains(header.ssrc) else { return nil }
-@@ -8628,6 +9436,20 @@
+@@ -8628,6 +9504,20 @@
              if updateAppleMediaReceptionStats(
                  ssrc: header.ssrc,
                  sequence: header.sequenceNumber) {
@@ -1317,7 +1385,7 @@
                  appleRCTLAudioPacketsReceived &+= 1
                  appleRCTLTotalBytesReceived &+= UInt64(max(0, wireByteCount))
                  startAppleMediaAudioRTCPFeedbackLoop()
-@@ -8662,10 +9484,7 @@
+@@ -8662,10 +9552,7 @@
              * appleMediaDisplayCount
          if !completedInitialAppleMediaNegotiation,
             appleMediaVideoSSRCChannels.count >= requiredInitialSources {

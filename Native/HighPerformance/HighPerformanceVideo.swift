@@ -47,6 +47,7 @@ import UIKit
     private var draining: Task<Void, Never>?
     private var redraw: Task<Void, Never>?
     var reservedRenderer: Renderer?
+    var makeRenderer: @MainActor (HighPerformanceLayout) -> Renderer? = { Renderer($0) }
     private(set) var surface: DesktopVideoSurface?
     private(set) var frameReady = false
 
@@ -78,11 +79,11 @@ import UIKit
     func bind(_ source: Source, viewer: CompanionVNCViewer, session: any CompanionDesktopVideoSession,
               first: @escaping () -> Void) -> Binding? {
         guard let startup, startup.video === self, startup.phase == .waiting,
-              startup.acceptsVideo(source), source.layout.fitsFixedProfile, drained,
+              startup.acceptsVideo(source), source.layout.fitsFixedProfile || source.layout.fitsMirror, drained,
               viewer.session === session, session.running, let attach = session.videoSurfaceHandler,
               session.videoSurface == nil else { return nil }
         let size = CGSize(width: source.layout.width, height: source.layout.height)
-        let renderer = reservedRenderer ?? Renderer(source.layout)
+        let renderer = reservedRenderer ?? makeRenderer(source.layout)
         reservedRenderer = nil
         guard let renderer, renderer.surface.pixelSize == size, !renderer.surface.isRetired,
               renderer.surface.layer.superlayer == nil else {

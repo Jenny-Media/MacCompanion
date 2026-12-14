@@ -11,7 +11,7 @@ viewport and input epochs. Select Standard before a key query when the
 exact target cannot be represented. Never clip, round, swap orientation or
 persist a substitution. A staged size can arrive after initial video. Keep
 that video covered until a fresh complete presentation matches the intended
-layout. A deliberate switch to Mirror uses Standard after normal retirement.
+layout. A deliberate switch to Mirror reevaluates the route after normal retirement.
 An unsupported in-session resize preserves the last verified size and uses
 the existing recovery UI. The Standard-specific wire messages below remain
 confined to Standard.

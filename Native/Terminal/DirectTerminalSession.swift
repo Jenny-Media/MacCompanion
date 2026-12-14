@@ -221,6 +221,7 @@ private enum TerminalPTY {
     }
     var connectionStatus: String { attemptingAddress.map(DirectConnectionEndpoint.tryingLabel) ?? status }
     private(set) var activeEndpoint: DirectConnectionEndpoint?
+    private(set) var connectionSummary = DirectConnectionSummary(service: .terminal)
     private(set) var completedNormally = false
     var trust: TrustRequest?
     var installedKey: UUID?
@@ -259,6 +260,11 @@ private enum TerminalPTY {
         #endif
         recovery = .make(reason, message: message, details: (reason == .serverChanged ? identityDetails : []) + [.init(name: "Service", value: "Remote Login (SSH)"),
             .init(name: "SSH port", value: String(mac.sshPort)), .init(name: "Stage", value: stage ?? phase)])
+        if !connecting && !connected && reason != .setupVerified {
+            connectionSummary.status = .stopped
+            connectionSummary.stage = stage ?? phase
+            connectionSummary.failure = reason
+        }
         status = recovery?.title ?? ""
     }
     var setupProgress: String {
@@ -282,10 +288,14 @@ private enum TerminalPTY {
         present(outcome.failure, message: message, stage: stage)
         if let cause { recovery?.details.append(.init(name: "Cause", value: DirectRecoveryNotice.make(cause).title)) }
     }
-    func clearRecovery() { recovery = nil; status = "Sign in to Remote Login" }
+    func clearRecovery() {
+        recovery = nil
+        if !connecting && !connected { connectionSummary = .init(service: .terminal) }
+        status = "Sign in to Remote Login"
+    }
     func cancelConnection() {
         let settingUp = self.settingUp, outcome = setupPhase, stage = phase
-        stop()
+        stopForRecovery()
         if settingUp { presentSetupFailure(outcome, stage: "Cancelled · " + stage) }
         else { present(.connectionCancelled, message: "The connection was cancelled. Your login fields are kept.", stage: stage) }
     }
@@ -355,6 +365,8 @@ private enum TerminalPTY {
     private func connect(username: String, password: String, remember: Bool, key: TerminalSSHKey?, installation: TerminalNamedKey?,
                          verificationOnly: Bool, rememberFileAccount: (@MainActor () throws -> Void)?) {
         guard !macRemoved, DirectAppLockV1.shared.canAccess, DirectClientPlatformV1.sessionAvailable, !connecting, !connected else { return }
+        connectionSummary = .init(service: .terminal)
+        phase = "Checking login"
         let loginKey = verificationOnly ? installation?.key : key
         #if os(iOS)
         if installation != nil, DirectMacConnections.shared.isActive(mac.id) {
@@ -399,7 +411,9 @@ private enum TerminalPTY {
         let owner = TerminalSocketOwner(); socketOwner = owner
         #if os(iOS)
         connectionProgress.begin(waitingForDisplays: false)
+        connectionProgress.submittedUsername = username
         #endif
+        connectionSummary = .init(service: .terminal, status: .connecting, username: username)
         connecting = true; phase = "Finding a reachable address"; status = "Contacting Remote Login…"
         let addresses = mac.addresses, port = mac.sshPort
         work = Task {
@@ -477,6 +491,7 @@ private enum TerminalPTY {
                     else if remember { try TerminalSecretStore.save(.init(username: username, password: password), id: self.mac.id) }
                     #endif
                     self.activeEndpoint = endpoint
+                    self.connectionSummary.status = .connected
                     self.writer = writer; self.connected = true; self.connecting = false; self.status = "Connected"; self.phase = "Shell open"; self.recovery = nil
                     #if os(iOS) || os(macOS)
                     // The surface may have resized while the shell was opening.
@@ -492,13 +507,12 @@ private enum TerminalPTY {
                     try self.receiveOutput(bytes)
                 })
                 guard generation == id else { return }
-                stop()
-                if exitStatus == 0 { completedNormally = true }
-                else { present(.terminalEnded, message: "The connection closed unexpectedly. Open a new shell to continue.") }
+                if exitStatus == 0 { stop(); completedNormally = true }
+                else { stopForRecovery(); present(.terminalEnded, message: "The connection closed unexpectedly. Open a new shell to continue.") }
             } catch {
                 guard generation == id else { return }
                 let stage = phase, outcome = setupPhase, wasConnected = connected
-                stop()
+                stopForRecovery()
                 let reason = Self.reason(for: error, keyLogin: loginKey != nil || outcome == .acknowledged || outcome == .verified)
                 if [.serverChanged, .connectionCancelled, .savedDataUnavailable].contains(reason) {
                     if installation != nil && outcome.mayBeInstalled && reason == .savedDataUnavailable { presentSetupFailure(outcome, cause: reason, stage: stage) }
@@ -513,16 +527,30 @@ private enum TerminalPTY {
                         : "The connection was lost. Open a new shell to continue."
                     present(.terminalEnded, message: message, stage: stage)
                 }
-                else { present(reason, stage: stage) }
+                else {
+                    #if os(iOS)
+                    let message = reason == .macUnreachable ? connectionProgress.sshStartupWait.explanation : nil
+                    present(reason, message: message, stage: stage)
+                    #else
+                    present(reason, stage: stage)
+                    #endif
+                }
             }
         }
     }
     private func dial(addresses: [String], port: Int, authentication: @escaping @Sendable () -> SSHAuthenticationMethod,
                       owner: TerminalSocketOwner, id: UUID) async throws -> (SSHClient, DirectConnectionEndpoint) {
         let (fd, failure, index) = await connectDirectSocket(addresses: addresses, port: port,
-            cancelled: { owner.isCancelled }, registerSocket: { owner.register($0) }, attemptingAddress: { [weak self] address in
+            cancelled: { owner.isCancelled }, registerSocket: { owner.register($0) }, report: { [weak self] address, result, ms in
+                guard let self, self.generation == id, !owner.isCancelled, self.attemptingAddress == address else { return }
+                self.connectionSummary.reports[address] = DirectRouteReport(outcome: result, elapsedMS: max(0, ms))
+                #if os(iOS)
+                self.connectionProgress.recordRoute(address, outcome: result, elapsedMS: ms)
+                #endif
+            }, attemptingAddress: { [weak self] address in
                 guard let self, self.generation == id, !owner.isCancelled else { return }
                 self.attemptingAddress = address
+                if !self.connectionSummary.attempted.contains(address) { self.connectionSummary.attempted.append(address) }
             })
         if generation == id { attemptingAddress = nil }
         guard fd >= 0 else {
@@ -582,7 +610,7 @@ private enum TerminalPTY {
     }
     func answerTrust(_ accepted: Bool) {
         let reply = trustReply; trustReply = nil; trust = nil; reply?.resume(returning: accepted)
-        if !accepted, reply != nil { stop(); present(.connectionCancelled) }
+        if !accepted, reply != nil { stopForRecovery(); present(.connectionCancelled) }
     }
     enum OutputSource { case userInput, emulatorReply }
     private func admits(_ source: OutputSource) -> Bool {
@@ -615,7 +643,7 @@ private enum TerminalPTY {
         #else
         let releasingBytes = 0
         #endif
-        guard data.count <= Self.maximumQueuedInputBytes, queuedBytes + releasingBytes + data.count <= Self.maximumQueuedInputBytes else { stop(); present(.inputPaused); return false }
+        guard data.count <= Self.maximumQueuedInputBytes, queuedBytes + releasingBytes + data.count <= Self.maximumQueuedInputBytes else { stopForRecovery(); present(.inputPaused); return false }
         queuedBytes += data.count; let id = generation, writeID = writeGeneration; let previous = writeTail
         #if os(macOS) || os(visionOS)
         let previousRelease = nativeInputReleaseTail
@@ -628,7 +656,7 @@ private enum TerminalPTY {
             defer { if generation == id && writeGeneration == writeID { queuedBytes -= data.count } }
             guard admits(source), generation == id, writeGeneration == writeID, !Task.isCancelled, DirectClientPlatformV1.sessionAvailable else { return }
             do { try await writeInput(data, using: writer) }
-            catch { if generation == id && writeGeneration == writeID { stop(); present(.terminalEnded, message: "The connection ended while sending input. It won’t be replayed. Open a new shell to continue.") } }
+            catch { if generation == id && writeGeneration == writeID { stopForRecovery(); present(.terminalEnded, message: "The connection ended while sending input. It won’t be replayed. Open a new shell to continue.") } }
         }
         return true
     }
@@ -661,7 +689,7 @@ private enum TerminalPTY {
             } catch {
                 completion(.uncertain, "Text may have been partially sent. Check the Terminal before sending again.")
                 if generation == id && writeGeneration == writeID {
-                    stop(); present(.terminalEnded, message: "The connection ended while sending text. It may have been partially sent and won’t be replayed. Check the Mac before opening a new shell.")
+                    stopForRecovery(); present(.terminalEnded, message: "The connection ended while sending text. It may have been partially sent and won’t be replayed. Check the Mac before opening a new shell.")
                 }
             }
         }
@@ -698,7 +726,7 @@ private enum TerminalPTY {
             } catch {
                 let current = customSequenceOwner?.id == owner
                 finish("The shortcut may have been partially sent. It will not be replayed.")
-                if current && generation == id && writeGeneration == writeID { stop(); present(.terminalEnded) }
+                if current && generation == id && writeGeneration == writeID { stopForRecovery(); present(.terminalEnded) }
             }
         }
         writeTail = customSequenceTask
@@ -762,7 +790,7 @@ private enum TerminalPTY {
             catch {
                 let current = customSequenceOwner?.id == owner
                 finish("The shortcut stopped after partial input. Check the session before trying again. It will not be replayed.")
-                if current && generation == id && writeGeneration == writeID { stop(); present(.terminalEnded) }
+                if current && generation == id && writeGeneration == writeID { stopForRecovery(); present(.terminalEnded) }
             }
         }
         return true
@@ -800,10 +828,10 @@ private enum TerminalPTY {
             guard generation == id, connected, !Task.isCancelled else { return }
             defer { if generation == id { nativeInputReleaseBytes -= data.count } }
             do { try await writeInput(data, using: writer) }
-            catch { if generation == id { stop(); present(.terminalEnded, message: "The Terminal ended while releasing held input. Open a new shell to continue.") } }
+            catch { if generation == id { stopForRecovery(); present(.terminalEnded, message: "The Terminal ended while releasing held input. Open a new shell to continue.") } }
         }
     }
-    func failNativeInputAdmission() { stop(); present(.inputPaused) }
+    func failNativeInputAdmission() { stopForRecovery(); present(.inputPaused) }
     #endif
     func resize(columns: Int, rows: Int) {
         self.columns = max(1, min(500, columns)); self.rows = max(1, min(500, rows))
@@ -841,6 +869,13 @@ private enum TerminalPTY {
         #endif
         try await writer.resize(columns: columns, rows: rows)
     }
+    /// A failure keeps only the submitted account and local route diagnostics
+    /// for the recovery sheet. A regular disconnect discards the entire attempt.
+    private func stopForRecovery() {
+        let attempt = connectionSummary
+        stop()
+        connectionSummary = attempt
+    }
     func stop() {
         lifecycle = .active
         writeGeneration = UUID()
@@ -862,7 +897,9 @@ private enum TerminalPTY {
         savedPasswordForConnection = false
         #endif
         activeEndpoint = nil; connected = false; connecting = false; completedNormally = false; queuedBytes = 0
+        connectionSummary = .init(service: .terminal)
         #if os(iOS)
+        connectionProgress.submittedUsername = nil
         let lease = accessLease; accessLease = nil
         #endif
         #if os(iOS) || os(macOS)
@@ -939,7 +976,7 @@ private enum TerminalPTY {
                 self?.acknowledgePause(token)
             } catch {
                 guard let self, self.lifecycle.pauseID == token else { return }
-                self.stop(); self.present(.terminalEnded)
+                self.stopForRecovery(); self.present(.terminalEnded)
             }
         }
         pauseDeadline = Task { [weak self] in
@@ -963,7 +1000,7 @@ private enum TerminalPTY {
     }
     private func expirePause(_ token: UUID) {
         guard lifecycle.pauseID == token else { return }
-        if lifecycle.awaitingPause { stop(); present(.terminalEnded) }
+        if lifecycle.awaitingPause { stopForRecovery(); present(.terminalEnded) }
         else { finishBackgroundWork() }
     }
     func foreground() {
@@ -973,7 +1010,7 @@ private enum TerminalPTY {
         case .active, .inactive:
             let wasInactive = inputInactive
             lifecycle = .active
-            do { try receiveOutput([]) } catch { stop(); present(.terminalEnded); return }
+            do { try receiveOutput([]) } catch { stopForRecovery(); present(.terminalEnded); return }
             if wasInactive { resize(columns: columns, rows: rows) }
             activity?.setPhase("connected", verified: false)
         case .pausing(let token, _):
@@ -992,7 +1029,7 @@ private enum TerminalPTY {
         resumeWork = Task { [weak self] in
             guard let self, self.generation == id, self.lifecycle.pauseID == token else { return }
             defer { if self.generation == id && self.lifecycle.pauseID == token { self.resumeWork = nil } }
-            guard let channel = self.channel, channel.isActive else { self.stop(); self.present(.terminalEnded); return }
+            guard let channel = self.channel, channel.isActive else { self.stopForRecovery(); self.present(.terminalEnded); return }
             do {
                 // The POSIX parent re-arms the socket when auto-read changes to true.
                 try await channel.setOption(ChannelOptions.autoRead, value: true).get()
@@ -1007,7 +1044,7 @@ private enum TerminalPTY {
                 self.resize(columns: self.columns, rows: self.rows)
                 self.activity?.setPhase("connected", verified: false)
             } catch {
-                if self.generation == id && self.lifecycle.pauseID == token { self.stop(); self.present(.terminalEnded) }
+                if self.generation == id && self.lifecycle.pauseID == token { self.stopForRecovery(); self.present(.terminalEnded) }
             }
         }
     }

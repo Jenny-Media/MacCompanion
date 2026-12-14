@@ -130,6 +130,29 @@ import XCTest
         }
     }
 
+    func testTerminalLoginCanCopyDetailsBeforeConnecting() {
+        let app = launch(["--connect-flow"]); defer { app.terminate() }
+        XCTAssertTrue(app.buttons["Manage Free Mac"].waitForExistence(timeout: 8))
+        app.buttons["Manage Free Mac"].tap()
+        app.buttons["Terminal"].tap()
+        let details = app.buttons["terminal-login-details"]
+        XCTAssertTrue(details.waitForExistence(timeout: 5))
+        tapVisibleControl(details)
+        let copy = app.buttons["connection-copy-summary"]
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["connection-technical-details"].exists)
+        for _ in 0..<4 where !copy.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(copy.isHittable)
+        XCTAssertEqual(copy.label, "Copy Summary")
+        copy.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == %@", "Copied")).firstMatch.waitForExistence(timeout: 2))
+        let cancel = app.buttons["terminal-login-cancel"]
+        XCTAssertTrue(cancel.isHittable)
+        capture("terminal-login-details-copy", app)
+        cancel.tap()
+        XCTAssertTrue(details.waitForNonExistence(timeout: 5))
+    }
+
     func testTerminalMethodMenuDoesNotClaimASavedLoginAndPreservesAccountDraft() {
         let app = launch(["--connect-flow"]); defer { app.terminate() }
         XCTAssertTrue(app.buttons["Manage Free Mac"].waitForExistence(timeout: 8))
@@ -717,7 +740,14 @@ import XCTest
             capture("checklist-\(mode)-collapsed", app)
             details.tap()
             XCTAssertEqual(details.value as? String, "Expanded")
-            let encryption = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Encrypted")).firstMatch
+            let technical = app.buttons["connection-technical-details"]
+            for _ in 0..<4 where !technical.isHittable { app.scrollViews.firstMatch.swipeUp() }
+            XCTAssertTrue(technical.isHittable)
+            XCTAssertTrue(app.buttons["connection-copy-summary"].exists)
+            let encryption = app.descendants(matching: .any).matching(
+                NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "Encryption", "Enabled")).firstMatch
+            XCTAssertFalse(encryption.exists)
+            technical.tap()
             for _ in 0..<4 where !encryption.isHittable { app.scrollViews.firstMatch.swipeUp() }
             XCTAssertTrue(encryption.isHittable); XCTAssertTrue(cancel.isHittable)
             let panel = app.otherElements["connection-sheet"].firstMatch

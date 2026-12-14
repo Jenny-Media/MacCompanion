@@ -187,6 +187,7 @@ import Citadel
         let progress = DirectConnectionProgressState()
         progress.begin(waitingForDisplays: false)
         progress.recordRouteAddress("studio.local")
+        progress.recordRoute("studio.local", outcome: .timedOut, elapsedMS: 4004)
         let view = DirectConnectionProgress(name: "Studio Mac", service: "Screen Sharing",
             symbol: "desktopcomputer", progress: progress, displayMode: "Virtual Display",
             addresses: ["studio.local", "192.0.2.12"], screenSharingPort: 5900,
@@ -220,7 +221,8 @@ import Citadel
         let progress = DirectConnectionProgressState()
         progress.recordRouteAddress("studio-very-long-address-for-a-narrow-screen.example.local")
         let disclosure = DirectConnectionDisclosure(isExpanded: .constant(true), identifier: "connection-progress-details") {
-            DirectConnectionRouteRows(addresses: ["example.local"], sshPort: 22, screenSharingPort: 5900, progress: progress)
+            DirectConnectionDetailsContent(summary: progress.summary(service: .desktop), name: "Studio",
+                addresses: progress.attemptedAddresses, sshPort: 22, screenPort: 5900)
         }
         let size = CGSize(width: 280, height: 2000)
         let normal = UIHostingController(rootView: disclosure).sizeThatFits(in: size)
@@ -229,6 +231,105 @@ import Citadel
         XCTAssertLessThanOrEqual(normal.width, size.width + 1)
         XCTAssertLessThanOrEqual(large.width, size.width + 1)
         XCTAssertGreaterThan(large.height, normal.height)
+    }
+    func testTerminalLoginAndFilesCopyActionsFitNarrowScreens() throws {
+        let mac = DirectMacRecordV1(id: UUID(), name: "Studio Mac",
+            addresses: ["studio.local", "backup.example.invalid"], sshPort: 2222)
+        let context = DirectConnectionSummary(service: .terminal, status: .stopped, username: "tester",
+            attempted: mac.addresses, reports: [mac.addresses[0]: .init(outcome: .timedOut, elapsedMS: 4004),
+                                               mac.addresses[1]: .init(outcome: .notFound, elapsedMS: 5)],
+            failure: .macUnreachable, stage: "Finding a reachable address")
+        let login = DirectTerminalLoginDetails(mac: mac, context: context,
+            notice: .make(.macUnreachable, details: [.init(name: "Stage", value: "Finding a reachable address")]),
+            detailsExpanded: .constant(true))
+        let files = DirectConnectionDetailsRows(mac: mac, desktop: false,
+            activeEndpoint: .init(address: mac.addresses[0], port: 2222),
+            context: .init(service: .files, status: .connected, username: "tester"), inline: false)
+        let terminal = DirectConnectionDetailsRows(mac: mac, desktop: false,
+            activeEndpoint: .init(address: mac.addresses[1], port: 2222),
+            context: .init(service: .terminal, status: .connected, username: "tester"), inline: false)
+        for (name, view) in [("Terminal login", AnyView(login)), ("Files", AnyView(files)),
+                             ("connected terminal", AnyView(terminal))] {
+            let size = CGSize(width: 280, height: 3000)
+            let standard = UIHostingController(rootView: view).sizeThatFits(in: size)
+            let large = UIHostingController(rootView: view.dynamicTypeSize(.accessibility2)).sizeThatFits(in: size)
+            XCTAssertLessThanOrEqual(standard.width, size.width + 1)
+            XCTAssertLessThanOrEqual(large.width, size.width + 1)
+            XCTAssertGreaterThan(large.height, standard.height)
+            let dark = name == "connected terminal"
+            let renderer = ImageRenderer(content: view.frame(width: 300).padding()
+                .background(Color(uiColor: name == "Terminal login" ? .systemBackground : .systemGroupedBackground))
+                .environment(\.colorScheme, dark ? .dark : .light))
+            let capture = XCTAttachment(image: try XCTUnwrap(renderer.uiImage))
+            capture.name = "Synthetic " + name + " details"
+            capture.lifetime = .keepAlways
+            add(capture)
+        }
+    }
+    func testAddressStatesKeepConfiguredOrderAndDoNotClaimUnobservedResults() {
+        let addresses = ["studio.local", "backup.example.invalid", "other.example.invalid"]
+        let progress = DirectConnectionProgressState()
+        progress.begin(waitingForDisplays: false)
+        progress.submittedUsername = "tester"
+        progress.recordRouteAddress(addresses[0])
+        progress.recordRoute(addresses[0], outcome: .timedOut, elapsedMS: 4004)
+        progress.recordRouteAddress(addresses[1])
+        let connecting = progress.summary(service: .terminal)
+        let routes = connecting.routes(addresses, activeAddress: addresses[0])
+        XCTAssertEqual(routes.map(\.role), ["Preferred", "Fallback 1", "Fallback 2"])
+        XCTAssertEqual(routes.map(\.result), ["TCP connection timed out · 4.0 s", "Trying…", "Not tried"])
+        XCTAssertEqual(routes[1].state, .trying)
+        let copying = connecting.text(name: "Studio", addresses: addresses, sshPort: 22, screenPort: nil)
+        XCTAssertTrue(copying.contains("Trying: backup.example.invalid"))
+        XCTAssertTrue(copying.contains("4004 ms"))
+        XCTAssertFalse(copying.contains("verified"))
+        progress.recordRoute(addresses[1], outcome: .connected, elapsedMS: 23)
+        var ready = progress.summary(service: .terminal)
+        ready.status = .connected
+        let active = ready.routes(addresses, activeAddress: addresses[1])
+        XCTAssertEqual(active[1].role, "Fallback 1")
+        XCTAssertEqual(active[1].state, .active)
+        XCTAssertEqual(active.filter { $0.state == .active }.count, 1)
+        let borrowed = DirectConnectionSummary(service: .files, status: .connected)
+        XCTAssertEqual(borrowed.routes(addresses, activeAddress: addresses[1])[0].state, .saved)
+        progress.begin(waitingForDisplays: false)
+        let next = progress.summary(service: .terminal)
+        XCTAssertTrue(next.routes(addresses, activeAddress: nil).allSatisfy { $0.state == .saved })
+        XCTAssertNil(next.username)
+    }
+    func testDesktopFallbackAndTrackpadDetailsFitAndCopyWithoutExpanding() throws {
+        let addresses = ["studio.local", "backup.example.invalid"]
+        let progress = DirectConnectionProgressState()
+        progress.begin(waitingForDisplays: false)
+        progress.recordRouteAddress(addresses[0])
+        progress.recordRoute(addresses[0], outcome: .timedOut, elapsedMS: 4004)
+        progress.recordRouteAddress(addresses[1])
+        progress.recordRoute(addresses[1], outcome: .connected, elapsedMS: 63)
+        for inputOnly in [false, true] {
+            let snapshot = DesktopConnectionSnapshot(ready: true, video: !inputOnly, inputOnly: inputOnly,
+                virtualDisplay: !inputOnly, size: CGSize(width: 1920, height: 1080), displayCount: 1,
+                addresses: addresses, activeAddress: addresses[1], sshPort: 2222, screenPort: 5901,
+                stage: nil, macName: "Studio Mac", username: "tester", peerIP: "192.0.2.50",
+                hadFrame: !inputOnly, progress: progress)
+            let view = DesktopDetailsContent(snapshot: snapshot, inline: false) {
+                XCTFail("Opening details must not write to the clipboard")
+                return false
+            }
+            XCTAssertTrue(snapshot.summary.contains("SSH 2222 · Screen Sharing 5901"))
+            XCTAssertTrue(snapshot.summary.contains("In use: backup.example.invalid"))
+            XCTAssertTrue(snapshot.summary.contains("Address priority: Fallback 1"))
+            XCTAssertTrue(snapshot.summary.contains("TCP connection timed out · 4004 ms"))
+            XCTAssertEqual(snapshot.summary.contains("Resolution:"), !inputOnly)
+            let size = CGSize(width: 280, height: 3000)
+            let large = UIHostingController(rootView: view.dynamicTypeSize(.accessibility2)).sizeThatFits(in: size)
+            XCTAssertLessThanOrEqual(large.width, size.width + 1)
+            let renderer = ImageRenderer(content: view.frame(width: 343).padding()
+                .background(Color(uiColor: .systemGroupedBackground)).environment(\.colorScheme, .light))
+            let capture = XCTAttachment(image: try XCTUnwrap(renderer.uiImage))
+            capture.name = inputOnly ? "Synthetic trackpad details" : "Synthetic fallback details"
+            capture.lifetime = .keepAlways
+            add(capture)
+        }
     }
     func testAddressResultsArePerAttemptAndDoNotClaimSSHVerification() throws {
         let viewer = CompanionVNCViewer()
@@ -252,13 +353,53 @@ import Citadel
         let progress = try XCTUnwrap(viewer.value(forKey: "connectionProgress") as? DirectConnectionProgressState)
         progress.begin(waitingForDisplays: false)
         viewer.showAttemptingAddress("studio.local")
+        viewer.recordRoute("studio.local", outcome: .timedOut, elapsedMS: 4004)
+        viewer.showAttemptingAddress("backup.invalid")
+        viewer.recordRoute("backup.invalid", outcome: .notFound, elapsedMS: 5)
+        viewer.showConnectionFailureStage(110)
+        let timeout = try XCTUnwrap(details.snapshot)
+        XCTAssertTrue(timeout.summary.contains("TCP connection timed out · 4004 ms"))
+        XCTAssertTrue(timeout.summary.contains("Name not found · 5 ms"))
+        XCTAssertTrue(timeout.summary.contains("timed out before sign-in"))
+        XCTAssertFalse(timeout.summary.contains("SSH identity verified"))
+        progress.begin(waitingForDisplays: false)
+        viewer.showAttemptingAddress("studio.local")
         viewer.recordRoute("studio.local", outcome: .connected, elapsedMS: 7)
         viewer.showConnectionFailureStage(110)
         let handshake = try XCTUnwrap(details.snapshot)
         XCTAssertTrue(handshake.summary.contains("TCP connected · 7 ms"))
+        XCTAssertTrue(handshake.summary.contains("SSH setup didn’t finish"))
+        XCTAssertFalse(handshake.summary.contains("timed out"))
         XCTAssertFalse(handshake.summary.contains("SSH identity verified"))
         XCTAssertFalse(handshake.summary.contains("Connection refused"))
         XCTAssertEqual(failed.routeReports["studio.local"]?.outcome, .lookupTimeout)
+    }
+    func testSummaryUsesOnlySubmittedAccountAndTheCurrentService() {
+        let addresses = ["studio.local", "backup.invalid", "unused.invalid"]
+        let terminal = DirectConnectionSummary(service: .terminal, status: .stopped, username: "studio\nuser",
+            attempted: Array(addresses.prefix(2)), reports: [
+                addresses[0]: .init(outcome: .timedOut, elapsedMS: 4004),
+                addresses[1]: .init(outcome: .notFound, elapsedMS: 5)
+            ], failure: .macUnreachable, stage: "Finding a reachable address")
+        let failed = terminal.text(name: "Studio\nMac", addresses: addresses, sshPort: 2222, screenPort: nil)
+        for field in ["Service: Terminal", "Mac: Studio Mac", "Username: studio user", "SSH 2222",
+                      "studio.local (tried)\n  TCP connection timed out · 4004 ms",
+                      "backup.invalid (tried)\n  Name not found · 5 ms", "unused.invalid (not tried)",
+                      "Stage: Finding a reachable address", "Reason: Couldn’t reach this Mac"] {
+            XCTAssertTrue(failed.contains(field), field)
+        }
+        XCTAssertFalse(failed.contains("In use:"))
+        let idle = DirectConnectionSummary(service: .terminal).text(name: "Studio", addresses: addresses,
+                                                                    sshPort: 22, screenPort: nil)
+        XCTAssertFalse(idle.contains("Username:"))
+        XCTAssertFalse(idle.contains("tried"))
+        let files = DirectConnectionSummary(service: .files, status: .connected, username: "reader")
+            .text(name: "Studio", addresses: addresses, endpoint: .init(address: addresses[0], port: 2222),
+                  sshPort: 22, screenPort: nil)
+        XCTAssertTrue(files.contains("In use: studio.local"))
+        XCTAssertTrue(files.contains("Service: Files\nSSH 2222"))
+        XCTAssertTrue(files.contains("Username: reader"))
+        XCTAssertFalse(files.contains("Screen Sharing"))
     }
     func testCopySummaryUsesTheSubmittedAccountAndOnlyTheCurrentPeer() throws {
         let viewer = CompanionVNCViewer()
@@ -350,6 +491,7 @@ import Citadel
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         let viewer = CompanionVNCViewer()
+        viewer.macName = "Studio Mac"
         viewer.connectionAddresses = ["example.local", "192.0.2.12"]
         window.rootViewController = viewer
         window.windowLevel = .normal + 1

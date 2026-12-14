@@ -14,6 +14,14 @@ import UIKit
     private(set) var framebuffer = CGSize.zero
     private(set) var displays: [Display] = []
     private(set) var connected = false
+    private var submittedAccount: String?
+    var connectionSummary: DirectConnectionSummary {
+        let resolution = framebuffer.width > 0 && framebuffer.height > 0
+            ? "\(Int(framebuffer.width)) × \(Int(framebuffer.height)) px" : nil
+        return .init(service: .desktop, status: connected ? .connected : connecting ? .connecting : .idle,
+                     username: submittedAccount, encrypted: connected ? true : nil, engine: connected ? "Standard" : nil,
+                     display: connected ? "Mirror Mac Screen" : nil, resolution: resolution, displayCount: displays.count)
+    }
     var activeEndpoint: DirectConnectionEndpoint? { connected ? tunnel?.endpoint : nil }
     private(set) var connecting = false
     private(set) var suspended = false
@@ -72,6 +80,7 @@ import UIKit
         retire(); let token = generation
         let next = CompanionVNCSession(); transport = next
         connecting = true; recovery = nil; status = "Opening encrypted connection…"
+        submittedAccount = username
         pendingLogin = remember ? .init(username: username, password: password) : nil
         next.frameHandler = { [weak self, weak next] image in
             MainActor.assumeIsolated {
@@ -296,6 +305,7 @@ import UIKit
         let previousTunnel = tunnel; tunnel = nil; previousTunnel?.cancelReads()
         Task { await previousTunnel?.close() }
         connected = false; connecting = false; suspended = false; pendingLogin = nil
+        submittedAccount = nil
         image = nil; cursor = nil; framebuffer = .zero; displays = []; layoutAspect = 0; fit()
     }
 }

@@ -168,6 +168,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCRecoveryPhase) {
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
 /// Positive only during the connection handler for a fresh virtual request.
 @property(nonatomic, readonly) NSInteger freshVideoPreset;
+@property(nonatomic, readonly) BOOL freshVideoMirror;
 - (BOOL)canReplacePendingSession:(id<CompanionDesktopSession>)session preset:(NSInteger)preset
     NS_SWIFT_NAME(canReplacePending(_:preset:));
 /// Use the original launch geometry across engine selection and fallback.

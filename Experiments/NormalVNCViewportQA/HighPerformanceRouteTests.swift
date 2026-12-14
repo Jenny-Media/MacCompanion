@@ -81,6 +81,24 @@ import UIKit
         }
     }
 
+    func testOnlyFreshMirrorCanRequestNativePixels() throws {
+        var eligible = Self.eligible
+        let peer = try Self.address(22)
+        let mirror = Start.Layout.pendingMirror()
+        let native = Start.Layout(id: UUID(), width: 2560, height: 1600, scale: 2, landscape: true, mirror: true)
+        XCTAssertFalse(mirror.fitsMirror)
+        XCTAssertFalse(native.fitsFixedProfile)
+        XCTAssertTrue(native.fitsMirror)
+        XCTAssertFalse(native.matchesTarget(.init(id: UUID(), width: 2560, height: 1600, scale: 2, landscape: true)))
+        XCTAssertEqual(decision(peer, eligible, layout: mirror), "standard")
+        eligible.desktop = .mirror
+        XCTAssertEqual(decision(peer, eligible, layout: mirror), "attempt")
+        XCTAssertEqual(decision(peer, eligible, layout: native), "standard")
+        XCTAssertEqual(decision(peer, eligible, layout: nil), "standard")
+        eligible.desktop = .trackpad
+        XCTAssertEqual(decision(peer, eligible, layout: mirror), "standard")
+    }
+
     func testAdmissionOnEachLaunch() throws {
         let fixture = try cases()
         XCTAssertTrue(fixture.defaultAdmission.isEmpty)

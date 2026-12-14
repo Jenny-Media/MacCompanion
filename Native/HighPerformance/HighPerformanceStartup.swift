@@ -385,8 +385,8 @@ import RFBTransport
         else { throw CancellationError() }
         pauseComplete = false
         let next = Owner(parent: parent.id, mac: owner.mac, attempt: UUID(), account: owner.account)
-        let target = Layout(id: UUID(), width: layout.width, height: layout.height,
-                            scale: layout.scale, landscape: layout.landscape)
+        let target = layout.mirror ? Layout.pendingMirror() :
+            Layout(id: UUID(), width: layout.width, height: layout.height, scale: layout.scale, landscape: layout.landscape)
         var selection = HighPerformanceRoute.select(verifiedPeer: parent.peer, screenPort: parent.screenSharingPort,
                                                    conditions: conditions, layout: target)
 #if targetEnvironment(simulator)

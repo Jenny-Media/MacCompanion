@@ -1,7 +1,7 @@
 # iOS and iPadOS High Performance development profile v1
 
 This conditional revision to [direct Screen Sharing](direct-screen-sharing.md)
-applies only to eligible fresh Virtual Display starts. Standard is the default
+applies to eligible fresh Virtual Display and Mirror starts. Standard is the default
 build and the rollback path. The eligibility set starts empty. A separate
 development build may test an explicitly admitted combination. Production
 admission requires independent protocol and dependency review, synthetic
@@ -36,7 +36,7 @@ remembered engine choice is required.
   peer with the owner only after verifying the SSH key and authenticating
   the Desktop account. Retain the user-selected address separately for UI.
   No re-resolution, alternate host, relay, new listener or remote command.
-- Mirror Mac Screen, Trackpad & Keyboard, a closed gate, unvalidated route or
+- Trackpad & Keyboard, a closed gate, unvalidated route or
   device class, unsupported decoder or unresolved target start Standard without
   probing. Loopback is ineligible for direct media. Shared address space alone
   cannot qualify a route as a validated VPN. Preserve the existing
@@ -164,8 +164,9 @@ replacement. A failed startup or Standard connection emits no such sample.
    contexts and invalid packets before changing playback or replay state.
    Keep readiness, codec and pending frame queues bounded. Discard isolated
    invalid packets. A confirmed integrity failure cannot become a timeout.
-6. Request one exact virtual display, adaptive quality, up to 60 fps, no audio
-   playback and no audio session activation. Discard required audio traffic.
+6. For Virtual Display request one exact size. For Mirror leave the
+   physical layout untouched. Use adaptive quality, up to 60 fps, no
+   audio playback and no audio session activation. Discard required audio traffic.
    Do not change the Mac's speaker settings. Disable content-bearing logs,
    diagnostic dumps, trace payloads and engine credential retention. Preserve
    privacy covers and the app's existing interruption and recovery rules.
@@ -202,7 +203,7 @@ stand in for a refusal.
 Use one absolute monotonic setup deadline through protected confirmation,
 including partial reads and writes. Bound each transfer and permit
 only one outstanding read and one write. After the current viewer presents
-the confirmed virtual display, waiting for the first byte of the next
+the confirmed desktop, waiting for the first byte of the next
 protected control record is idle time. Video travels independently over UDP.
 Only the protected parser at an empty record and message boundary can
 identify this wait. Apply the rule also to a boundary read already pending
@@ -480,10 +481,10 @@ adapter out of release builds.
 Keep the existing Desktop distinction between local pinch zoom and
 two-finger remote scroll in Trackpad pointer mode. Remote magnification
 is exclusive to the input-only Standard connection. For the confirmed
-virtual desktop use the [precise scroll message](direct-screen-sharing.md#optional-precise-two-finger-scrolling)
+desktop use the [precise scroll message](direct-screen-sharing.md#optional-precise-two-finger-scrolling)
 with its existing ranges, signed fixed-point rounding, point fields and
 phases. The protected profile requires the verified Apple 3.889 connection,
-type 33, the confirmed single virtual layout and a visible presentation.
+type 33, a confirmed single display layout and a visible presentation.
 Additionally require command 23 in the structured server command bitmap
 for precise scroll. Without it retain the viewer's existing balanced
 wheel path without changing the connection, saving a decision or
@@ -581,6 +582,31 @@ starts a bounded wait for the requested layout. It does not satisfy the
 presentation requirement. No receiver can subsequently bind to that
 initial capture. Require separate evidence of the requested host layout,
 source mapping and current media generation before decoding it.
+
+### Mirroring the physical desktop in development
+
+Only an explicit fresh Mirror request on an eligible route can use the
+first capture. A missing size alone conveys no intent. Apply the same
+SSH peer, key comparison, encrypted control and authenticated media
+requirements as Virtual Display. Never request a new layout, resize,
+wake or persist a virtual size for Mirror. Rotate the local viewport only.
+
+Require a complete protected v5 physical layout matching ServerInit, one
+full-frame monitor at integral scale 1 or 2, positive even pixel dimensions
+up to 5120 per side and at most 3840 × 2160 pixels. Require the completed
+first offer and answer, one video tile and one authenticated nonzero source.
+Bind the renderer and input to these exact native pixels and this generation.
+The first complete presentation and normal foreground checks gate input.
+Identical port announcements for the live generation are idempotent.
+
+A well-formed unsupported initial physical geometry or multiple monitors
+can use the existing Standard startup handoff after clean retirement, before
+presentation. Never reinterpret a virtual reply, broken authentication,
+changed layout, source or incomplete control record as a compatibility issue.
+Keep the existing fallback limits and address ordering. Never change
+engines on a presented desktop. A confirmed mode change retires the owner
+and evaluates the new request afresh. Physical retirement needs no virtual
+wake and still requires a clean control boundary and media shutdown.
 
 ### Confirming a replacement display in transport QA
 
@@ -839,7 +865,7 @@ shutdown, late corruption, cancellation, supersession and lost authority.
   layout in the protected exchange before requesting a virtual display,
   and a fresh matching presentation. The return cannot use Standard.
 * A confirmed switch to Mirror uses the existing cleanup interval and
-  requires new nonvirtual layout metadata matching a complete Standard
+  requires new nonvirtual layout metadata matching a complete
   framebuffer before input. Trackpad has no picture or layout request.
   Require explicit confirmation that the physical screen returned after
   release before starting its geometry-only connection. Cancel a pending
@@ -934,8 +960,8 @@ incomplete boundary. Keep all other disconnect checks.
 
 An approved change is a new connection, distinct from background return.
 Use the existing connection owner, the Mirror cleanup interval and the
-existing staged-size verification rules. Mirror and input-only are
-Standard. Reevaluate a virtual target against its exact pixels and the
+existing staged-size verification rules. Input-only stays on Standard.
+Reevaluate a virtual target against its exact pixels and the
 current route. A new selection persists only after matching presentation.
 
 ### Development coordinator
@@ -943,9 +969,9 @@ current route. A new selection persists only after matching presentation.
 The development transport build may supply an attempt policy to the
 existing connection coordinator. No shipping build, saved Mac or UI action
 supplies a policy. Missing policy and ineligible requests keep the original
-Standard child. Only a fresh, foreground virtual request can participate.
+Standard child. Only fresh foreground Mirror or virtual requests can participate.
 Freeze the viewer's chosen preset and viewport before the SSH open. A
-working-size retry, automatic resume, Mirror or Trackpad must never start
+working-size retry, automatic resume or Trackpad must never start
 a fresh engine selection. Replacing a provisional owner must preserve the
 frozen dimensions and must not count as another user connection.
 
@@ -971,7 +997,7 @@ A rejection, changed key or unavailable trust store ends the connection.
 Never import the probe's login or approval. Require a live authenticated
 SSH parent for that same Mac before examining the route.
 
-Limit the trial to fresh Virtual Display with hardware HEVC, normal
+Limit the trial to fresh Mirror or Virtual Display with hardware HEVC, normal
 ports and the current local Wi-Fi subnet. Consider all five existing
 presets. Require the resolved virtual geometry to fit the
 protected profile before consuming the SSH child. Keep unknown presets,
@@ -996,7 +1022,11 @@ live Screen Sharing key with a fresh SSH reference remains mandatory.
 Never infer display restoration from socket closure. Decline handoff or
 recovery that needs affirmative remote restoration until it can be
 confirmed. Report failed Screen Sharing key setup separately from SSH
-login failure. Use only fixed eligibility reasons, aggregate stages and timings in a local
+login failure. A rejected direct key comparison uses the same pre-login
+failure as a failed reference check. Keep direct transport and Screen
+Sharing setup errors distinct from failures opening SSH. These labels
+never authorize a retry, a trust change or a fallback.
+Use only fixed eligibility reasons, aggregate stages and timings in a local
 development console. The trial may show a fixed failure reason for the
 current attempt on the existing recovery screen. Do not store diagnostics
 on the device or display remote error text. Brightness has no role in admission or teardown.

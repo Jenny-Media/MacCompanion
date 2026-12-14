@@ -234,6 +234,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 @property CompanionVNCDisplayConfirmation *closingVideo;
 @property CompanionVNCDisplayConfirmation *approvedVideoChange;
 @property(nonatomic, readwrite) NSInteger freshVideoPreset;
+@property(nonatomic, readwrite) BOOL freshVideoMirror;
 @property BOOL replacingPendingSession;
 #endif
 @property BOOL restoringStreamViewport;
@@ -891,7 +892,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
 - (BOOL)canReplacePendingSession:(id<CompanionDesktopSession>)session preset:(NSInteger)preset {
     return self.connectionForegroundAvailable && !self.inputOnly && self.starting && self.session == session
-        && self.displayHandoff.active && self.displayHandoff.targetPreset == preset && preset > 0
+        && self.displayHandoff.active && self.displayHandoff.targetPreset == preset && preset >= 0
         && !self.displayHandoff.resizeRequested && !self.displayHandoff.fallbackFromPreset
         && !self.replacingPendingSession && !self.currentFrameReady;
 }
@@ -900,7 +901,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (![self canReplacePendingSession:session preset:preset]) return NO;
     // A protected launch must not complete on a legacy physical framebuffer
     // without the requested virtual layout, even after switching to Standard.
-    if (self.protectedVideo) self.displayHandoff.requiresVerifiedVirtualLayout = YES;
+    if (self.protectedVideo && preset > 0) self.displayHandoff.requiresVerifiedVirtualLayout = YES;
     next.deviceLandscapeViewportPixels = session.deviceLandscapeViewportPixels;
     next.devicePortraitViewportPixels = session.devicePortraitViewportPixels;
     // A deliberate change gets the new desktop's viewport. A prior
@@ -1192,6 +1193,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     // Keep only the submitted account name alongside this attempt's route.
     self.attemptUsername = login[@"username"];
     [self.connectionProgress beginWaitingForDisplays:self.mirrorRetirementDelay > 0];
+    self.connectionProgress.submittedUsername = self.attemptUsername;
     if (self.hasDesktopContent) [self scheduleResumeIndicator:self.displayHandoff.active && self.displayHandoff.fullRestart
         ? [self connectionProgressMessage] : @"Reconnecting…"];
     if (self.sessionPhaseHandler) self.sessionPhaseHandler(@"reconnecting");
@@ -1205,9 +1207,11 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         return;
     }
     BOOL fresh = !resuming || (self.displayHandoff.fullRestart && self.displayHandoff.attempts == 0);
-    self.freshVideoPreset = fresh && !self.inputOnly && self.displayHandoff.active
+    BOOL eligible = fresh && !self.inputOnly && self.displayHandoff.active
         && !self.displayHandoff.fallbackFromPreset && !self.displayHandoff.recoveryAttempts
-        && !self.reconnectWhenReady ? self.displayHandoff.targetPreset : 0;
+        && !self.reconnectWhenReady;
+    self.freshVideoMirror = eligible && self.displayHandoff.targetPreset == 0;
+    self.freshVideoPreset = eligible ? self.displayHandoff.targetPreset : 0;
 #endif
     // A protected resume above reuses the same SSH parent. A new opener must
     // supply its own peer, even when the requested hostname hasn't changed.
@@ -1215,6 +1219,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (self.connectHandler) self.connectHandler(login[@"username"], login[@"password"], self.credentialState.remember);
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
     self.freshVideoPreset = 0;
+    self.freshVideoMirror = NO;
 #endif
 }
 - (void)connectionAction {
@@ -1248,7 +1253,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     return self.session.connected ? self.connectionProgress.routeAddress : nil;
 }
 - (void)loginEdited {
-    self.attemptUsername = nil; self.connectionPeerIP = nil;
+    self.attemptUsername = nil; self.connectionProgress.submittedUsername = nil; self.connectionPeerIP = nil;
     [self.credentialState discardSessionRecovery];
     [self.credentialState editWithUsername:self.username.text ?: @"" password:self.password.text ?: @"" remember:self.remember.on];
     [self clearRecovery]; self.progressLabel.text = @""; [self updateConnectionChrome];
@@ -1269,7 +1274,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 }
 - (void)stopViewer {
     [self closeConnectionSheet];
-    self.attemptUsername = nil; self.connectionPeerIP = nil;
+    self.attemptUsername = nil; self.connectionProgress.submittedUsername = nil; self.connectionPeerIP = nil;
     [self.loginDetailsModel reset:nil];
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
     self.closingVideo = self.approvedVideoChange = nil;
@@ -1363,6 +1368,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     else if (!self.presentedViewController) [self presentViewController:guide animated:YES completion:nil];
 }
 - (DesktopStartupWait)startupWaitForStage:(NSInteger)stage {
+    if (stage == 110) return self.connectionProgress.sshStartupWait;
     // A lifecycle interruption may also report 102. Only classify a timeout
     // recorded by this Standard owner, never a previous attempt's diagnostics.
     if (stage != 102 || self.hasDesktopContent || ![self.session isKindOfClass:CompanionVNCSession.class])
@@ -1387,7 +1393,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     BOOL hadFrame = self.hasDesktopContent;
     NSInteger port = (stage == 10 || stage == 11 || (stage >= 110 && stage <= 115)) ? self.sshPort ?: 22 : self.servicePort ?: 5900;
     DesktopStartupWait wait = [self startupWaitForStage:stage];
-    UIViewController *card = [DirectRecoveryBridgeV1 desktopWithStage:stage hadFrame:hadFrame port:port startupWait:wait textInterrupted:self.textSendInterrupted copySummary:^BOOL{
+    UIViewController *card = [DirectRecoveryBridgeV1 desktopWithStage:stage hadFrame:hadFrame port:port startupWait:wait textInterrupted:self.textSendInterrupted snapshot:[self connectionSnapshotForStage:@(stage)] copySummary:^BOOL{
         return weak.recoveryStage == stage && [weak copyFailureSummary];
     } retry:^{
         if (weak.displayHandoff.failedPreset) [weak restartDisplayModePreset:weak.displayHandoff.failedPreset.integerValue];
@@ -1681,7 +1687,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         || CGRectIsEmpty(self.image.bounds)) return NO;
     for (UIView *view = self.image; view; view = view.superview)
         if (view.hidden || view.alpha <= 0) return NO;
-    if (self.protectedVideo && self.displayHandoff.active) {
+    if (self.protectedVideo && self.displayHandoff.active && self.displayHandoff.targetPreset > 0) {
         CompanionVNCDesktopSize requested;
         if (![self resolveDesktopSizePreset:self.displayHandoff.targetPreset size:&requested]
             || !CGSizeEqualToSize(surface.pixelSize, CGSizeMake(requested.width * 2, requested.height * 2))) return NO;
@@ -3591,7 +3597,10 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         || !self.connectHandler || ![self.credentialState loginForResume]) return NO;
     if (!change.warnedFiles && self.filesTransferActiveHandler && self.filesTransferActiveHandler()) return NO;
     if (change.kind == CompanionVNCDisplayConfirmationInputOnly) return YES;
-    if (change.kind == CompanionVNCDisplayConfirmationSwitchMode) return change.targetPreset == 0;
+    // The confirmation was created for the opposite mode on this owner.
+    if (change.kind == CompanionVNCDisplayConfirmationSwitchMode) {
+        return change.targetPreset == 0 || CompanionVNCDesktopPresetValid((int)change.targetPreset);
+    }
     NSInteger preset = change.targetPreset;
     if (change.kind == CompanionVNCDisplayConfirmationResize && [self devicePresetForSceneOrientation] != preset) return NO;
     CompanionVNCDesktopSize size;
@@ -4160,7 +4169,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
     if (self.protectedVideo) {
         CGSize target = CGSizeMake(size.width * 2, size.height * 2);
-        if (CGSizeEqualToSize(self.protectedVideo.videoSurface.pixelSize, target)) {
+        if ([self.session.diagnosticCounters[@"layoutVirtual"] boolValue] && CGSizeEqualToSize(self.protectedVideo.videoSurface.pixelSize, target)) {
             [self retainDesktopSizePreset:preset];
             return YES;
         }
@@ -4399,6 +4408,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     else present();
 }
 - (DesktopConnectionSnapshot *)connectionSnapshot {
+    return [self connectionSnapshotForStage:self.loginIssueDetails.length ? @(self.recoveryStage) : nil];
+}
+- (DesktopConnectionSnapshot *)connectionSnapshotForStage:(NSNumber *)stage {
     BOOL ready = self.session.connected && self.connectionForegroundAvailable && !self.displayHandoff.active
         && !self.checkingResume && !self.restoreViewportPending && (self.inputOnly || self.currentFrameReady);
     BOOL video = NO;
@@ -4409,9 +4421,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         virtualDisplay:ready && [self.session.diagnosticCounters[@"layoutVirtual"] boolValue]
         size:self.framebufferSize displayCount:self.displayViews.count addresses:self.connectionAddresses ?: @[]
         activeAddress:self.activeConnectionAddress sshPort:self.sshPort ?: 22 screenPort:self.servicePort ?: 5900
-        stage:self.loginIssueDetails.length ? @(self.recoveryStage) : nil
+        stage:stage
         macName:self.macName username:self.attemptUsername peerIP:self.connectionPeerIP hadFrame:self.hasDesktopContent
-        progress:self.connectionProgress startupWait:[self startupWaitForStage:self.recoveryStage]];
+        progress:self.connectionProgress startupWait:[self startupWaitForStage:stage.integerValue]];
 }
 - (BOOL)copyFailureSummary {
     if (!self.connectionForegroundAvailable || !self.loginIssueDetails.length || !self.recoveryController) return NO;

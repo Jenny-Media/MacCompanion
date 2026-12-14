@@ -76,7 +76,7 @@ import RFBTransport
         let live: Current = { [weak parent] in
             !Task.isCancelled && parent?.isActive == true && isCurrent()
         }
-        guard live(), layout.fitsFixedProfile, let port = UInt16(exactly: parent.screenSharingPort),
+        guard live(), layout.fitsFixedProfile || layout.isPendingMirror, let port = UInt16(exactly: parent.screenSharingPort),
               port != 0 else {
             await stream.close()
             throw Failure.retired
@@ -147,8 +147,20 @@ import RFBTransport
                 case .requestingDisplay:
                     // Revalidate ownership on the main actor after the coalescing delay.
                     guard configuration.ready else { throw Failure.retired }
+                case let .physicalDisplay(width, height, scale, stream, source, preciseScroll):
+                    let native = HighPerformanceLayout(id: UUID(), width: Int(width), height: Int(height),
+                        scale: Int(scale), landscape: width >= height, mirror: true)
+                    guard layout.isPendingMirror, native.fitsMirror, source != 0, configuration.ready,
+                          !configuration.covered, configuration.display == nil else { throw Failure.invalidHandshake }
+                    configuration.covered = true
+                    try await report(.initialCapture)
+                    guard live() else { throw Failure.retired }
+                    let display = Display(stream: stream, source: source, generation: 1,
+                                          preciseScroll: preciseScroll, layout: native)
+                    configuration.display = display
+                    try await report(.display(display))
                 case let .virtualDisplay(width, height, generation, stream, source, preciseScroll):
-                    guard configuration.ready, configuration.covered, configuration.display == nil,
+                    guard !layout.mirror, configuration.ready, configuration.covered, configuration.display == nil,
                           generation == 2, source != 0, width == layout.width, height == layout.height
                     else { throw Failure.invalidHandshake }
                     let confirmed = HighPerformanceLayout(id: UUID(), width: layout.width, height: layout.height,
@@ -162,6 +174,11 @@ import RFBTransport
             })
         self.session = engine
         do {
+            if layout.isPendingMirror {
+                try await engine.requestPhysicalDisplay()
+                guard live() else { throw Failure.retired }
+                return
+            }
             // The requested size stays pending until the server confirms
             // virtual-display support. Do not equate staging with readiness.
             let result = try await engine.requestRemoteDisplaySize(
@@ -190,13 +207,19 @@ import RFBTransport
                         guard let self, self.retirement == nil else { return }
                         self.monitor = nil
                         do {
+                            if self.layout.isPendingMirror {
+                                guard self.current(), self.configuration.ready, !self.configuration.covered,
+                                      size.width > 0, size.height > 0 else { throw Failure.invalidHandshake }
+                                self.configuration.covered = true
+                                try await self.report(.initialCapture)
+                            }
                             // Evaluate the reply with the original orientation
                             // and scale. It never replaces the requested layout.
                             let candidate = HighPerformanceLayout(id: UUID(), width: Int(size.width),
                                 height: Int(size.height), scale: self.layout.scale, landscape: self.layout.landscape)
                             guard self.current(), self.configuration.ready, self.configuration.covered,
                                   self.configuration.display == nil, self.picture == nil,
-                                  self.configuration.alternate == nil, candidate.fitsFixedProfile,
+                                  self.configuration.alternate == nil, self.layout.isPendingMirror || candidate.fitsFixedProfile,
                                   candidate.width != self.layout.width || candidate.height != self.layout.height
                             else { throw Failure.invalidHandshake }
                             self.configuration.alternate = size

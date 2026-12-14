@@ -4,8 +4,15 @@ import UIKit
 
 @MainActor final class TerminalControlsJourneyTests: XCTestCase {
     func testConnectionDetailsShowsTheLiveSSHAddress() async throws {
-        let (app, store) = try await launchPro()
-        defer { app.terminate(); store.clearTransactions() }
+        // Connection Details is available on a regular Terminal session.
+        // Exercise it without a StoreKit transaction or a paid controls layout.
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication(bundleIdentifier: "dev.maccompanion.controlsqa.ios")
+        app.launchEnvironment["MACCOMPANION_CONTROLS_FUNCTIONAL_TEST"] = "1"
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.buttons["controls-qa-live"].waitForExistence(timeout: 10))
         live(app)
         app.buttons["terminal-controls"].tap()
         app.buttons["session-action-session"].tap()
@@ -15,7 +22,20 @@ import UIKit
         details.tap()
         XCTAssertTrue(app.navigationBars["Connection Details"].waitForExistence(timeout: 5))
         capture("terminal-connection-details", app: app)
-        XCTAssertTrue(app.staticTexts["In use, 127.0.0.1"].exists)
+        let address = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "127.0.0.1", "In use")).firstMatch
+        XCTAssertTrue(address.waitForExistence(timeout: 5))
+        let technical = app.buttons["connection-technical-details"]
+        XCTAssertTrue(technical.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Screen Sharing port"].exists)
+        let copy = app.buttons["connection-copy-summary"]
+        for _ in 0..<3 where !copy.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(copy.isHittable)
+        copy.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == %@", "Copied")).firstMatch.waitForExistence(timeout: 2))
+        for _ in 0..<3 where !technical.isHittable { app.scrollViews.firstMatch.swipeDown() }
+        technical.tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "SSH port")).firstMatch.waitForExistence(timeout: 5))
         app.navigationBars["Connection Details"].buttons["Done"].tap()
         XCTAssertTrue(app.navigationBars["Connection Details"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.buttons["terminal-controls"].isHittable)

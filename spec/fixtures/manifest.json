@@ -849,13 +849,13 @@
       "path": "ios-hp-route-probe-v1.json",
       "kind": "experiment.iosHPRoute.v1",
       "expect": "valid",
-      "canonicalSHA256": "82092edda25ad7dfca5cf091eaf90271fff69015b4de520192fb449a4865fd3e"
+      "canonicalSHA256": "b38ecd8cba7bded32a9eff876616dc460f79fd11950cc9675705c14c8ccb6b20"
     },
     {
       "path": "ios-high-performance-v1.json",
       "kind": "directScreenSharing.iosHighPerformance.v1",
       "expect": "valid",
-      "canonicalSHA256": "c8e0c0d4e722dde25523c696d91b0b8b46640cf798c9fe1133e7b89f6818ec94"
+      "canonicalSHA256": "3162ea8fd7a69c264a6df3d84d8bc4643ab2490597dbc63ae6c6da3ca4c94832"
     }
   ]
 }

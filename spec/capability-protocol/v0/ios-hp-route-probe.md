@@ -898,3 +898,13 @@ an independent synthetic interval and deliver a duplicate callback.
 Repeat with the second picture behind Copy Text. Check both the count
 and the reason for each interval ending. Include failure before reveal,
 Standard fallback and interruption without new media as negative cases.
+
+### Native mirroring in the development client
+
+Exercise the protected first exchange without a staged resize, including
+native input bounds, repeated live offers, clean shutdown without wake,
+Mirror to Virtual and back, and startup handoff for a valid unsupported
+layout. A malformed layout or a changed live announcement stops. Keep
+Trackpad on Standard and the release client unchanged. Check the guest
+console independently during the session. Physical display and audio
+behavior still need real hardware verification.

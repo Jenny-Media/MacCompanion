@@ -2839,6 +2839,14 @@ extension DesktopSSHTransportTests {
                     try await wait("Stopped before submitting a login in " + name) { peer.ended && !video.running }
                     XCTAssertFalse(peer.receivedLogin)
                     XCTAssertTrue(udp.opened.isEmpty)
+                    if name == "keyMismatch" {
+                        try await wait("Screen Sharing key failure shown") {
+                            (viewer.value(forKey: "connectionSnapshot") as? DesktopConnectionSnapshot)?.stage != nil
+                        }
+                        let stopped = try XCTUnwrap(viewer.value(forKey: "connectionSnapshot") as? DesktopConnectionSnapshot)
+                        XCTAssertEqual(stopped.stage, 122)
+                        XCTAssertFalse(stopped.summary.contains("Remote Login"))
+                    }
                 } else {
                     try await wait("Coordinator received media setup") {
                         (video.startup.phase == .waiting && peer.configured) || peer.ended
@@ -4740,7 +4748,15 @@ extension DesktopSSHTransportTests {
         XCTAssertFalse(startup.receiverInstalled)
     }
 
-    private enum Exercise { case silence, audio, initial, transition, port, decoder, geometry }
+    func testNativeMirrorWithFiles() async throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
+        let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
+        for name in ["single", "fractional", "multiple", "truncated", "corrupted", "replayed"] {
+            try await checkProtectedStartup(name, vectors: vectors, exercise: .mirror)
+        }
+    }
+
+    private enum Exercise { case silence, audio, initial, transition, port, decoder, geometry, mirror }
 
     private func checkProtectedStartup(_ name: String, vectors: PictureVectors, exercise: Exercise,
                                        phoneTrial: Bool = false) async throws {
@@ -4760,6 +4776,7 @@ extension DesktopSSHTransportTests {
         case .decoder: expected = try XCTUnwrap(decoderTrial).standard
         case .silence: expected = rules.cases[name] == "standard"
         case .initial, .transition: expected = false
+        case .mirror: expected = name == "fractional" || name == "multiple"
         }
         let opensReturnMedia = returnTrial?.controls == 2 && name != "resumeChangedKey" && name != "resumeNewLAN"
         let readers = portTrial?.adopted.count ?? (opensReturnMedia ? 4 : 2)
@@ -4824,8 +4841,9 @@ extension DesktopSSHTransportTests {
             try await wait("Files is reading") { ssh.files.reads == 1 }
             let owner = HighPerformanceStartup.Owner(parent: session.id, mac: mac,
                 attempt: UUID(), account: session.account)
-            let layout = HighPerformanceLayout(id: UUID(), width: profile.picture.width,
-                height: profile.picture.height, scale: 2, landscape: true)
+            let layout = exercise == .mirror ? HighPerformanceLayout.pendingMirror() :
+                HighPerformanceLayout(id: UUID(), width: profile.picture.width,
+                                      height: profile.picture.height, scale: 2, landscape: true)
             var authorized = true
             var attempted = [Int]()
             let startup = try await HighPerformanceStartup.prepareLoopbackTest(child: child, owner: owner,
@@ -4881,7 +4899,7 @@ extension DesktopSSHTransportTests {
                     XCTAssertTrue(session.isActive)
                     do { try await self.wait("Direct peer closed before Standard") { peer.ended } }
                     catch { return [] }
-                    let display = exercise == .decoder || exercise == .geometry || rules.displayRequested
+                    let display = exercise == .decoder || exercise == .geometry || (exercise != .mirror && rules.displayRequested)
                     XCTAssertEqual(peer.requestedDisplay, display, name)
                     XCTAssertEqual(peer.receivedWake, display, name)
                     if name == "lateIntegrity" || name == "lateFailure" { startup.mediaFailure(.integrity, generation: epoch) }
@@ -4901,7 +4919,7 @@ extension DesktopSSHTransportTests {
                 })
             let mediaBudget = exercise == .port ? profile.portHandoff.mediaBudgetMS : rules.mediaBudgetMS
             let allowHandoff = exercise == .silence || exercise == .audio || profile.viewerCursor.cases[name] != nil ||
-                ([.port, .decoder, .geometry].contains(exercise) && name != "noHandoff")
+                ([.port, .decoder, .geometry, .mirror].contains(exercise) && name != "noHandoff")
             try await startup.connectProtected(password: "synthetic-only", until: .now + .seconds(10),
                 operationBudget: .seconds(15), mediaBudget: .milliseconds(mediaBudget),
                 presentationBudget: presentationBudget,
@@ -4921,6 +4939,48 @@ extension DesktopSSHTransportTests {
                 XCTAssertFalse(udp.bothReadersReleased())
             }
             switch exercise {
+            case .mirror:
+                let channel = try await tcp.connection()
+                let records = try XCTUnwrap(profile.displayTransition.mirror[name] ?? profile.displayTransition.mirror["single"])
+                var first = try vectors.bytes(records[0].frame)
+                if name == "corrupted" { first[first.count - 1] ^= 1 }
+                first.append(try vectors.bytes(records[1].frame))
+                try await channel.writeAndFlush(ByteBuffer(bytes: first)).get()
+                if name == "single" || name == "replayed" {
+                    for _ in 0..<50 {
+                        if await startup.initialAudio != nil { break }
+                        try await Task.sleep(for: .milliseconds(5))
+                    }
+                    let packet = try peer.packet(source: profile.displayTransition.initialSource,
+                        timestamp: vectors.videoDelivery.timestamp, sequence: 1, nal: Data([2, 1, 0xd0, 0x80]), last: true)
+                    try udp.send(packet, port: 5901)
+                    try await wait("Native receiver") { startup.receiverInstalled || peer.ended }
+                    XCTAssertEqual(startup.confirmedDisplay?.generation, 1)
+                    XCTAssertTrue(startup.layout.fitsMirror)
+                    XCTAssertEqual(startup.layout.width, 2560)
+                    XCTAssertEqual(startup.layout.height, 1600)
+                    XCTAssertFalse(startup.admitsInput)
+                    let announcement = try vectors.bytes(records[2].frame)
+                    try await channel.writeAndFlush(ByteBuffer(bytes: announcement)).get()
+                    if name == "replayed" {
+                        try await channel.writeAndFlush(ByteBuffer(bytes: announcement)).get()
+                    } else {
+                        try await Task.sleep(for: .milliseconds(100))
+                        XCTAssertTrue(startup.receiverInstalled)
+                        XCTAssertEqual(startup.phase, .waiting)
+                        startup.fail(.cancelled)
+                    }
+                }
+                try await wait("Mirror resolution") { startup.phase == .standard || startup.phase == .stopped }
+                await startup.joinControl()
+                await startup.video.join()
+                try await wait("Mirror closed") { peer.ended }
+                XCTAssertEqual(peer.displayRequests, 0, name)
+                XCTAssertFalse(peer.receivedWake, name)
+                XCTAssertFalse(startup.admitsInput)
+                XCTAssertEqual(startup.phase, expected ? .standard : .stopped, name)
+                XCTAssertEqual(replacement != nil, expected)
+                if expected { try await wait("Standard mirror") { standard.established } }
             case .geometry:
                 let trial = try XCTUnwrap(geometryTrial)
                 let limits = profile.geometryHandoff

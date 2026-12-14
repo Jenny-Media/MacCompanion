@@ -121,6 +121,20 @@ def verify_transition(example, epochs, transition, geometry, cursor):
     check(transition['after'][1]['plain'], epochs['first']['payload'], 'same UDP bindings')
     check(transition['after'][2]['plain'], transition['before'][1]['plain'], 'answer shape')
     previous = follow(transition['before'], initial, 1)
+    mirror = transition['mirror']
+    check(set(mirror), {'single', 'multiple', 'fractional', 'truncated'}, 'physical profiles')
+    check(mirror['single'][:2], transition['before'], 'original capture')
+    for name, records in mirror.items():
+        check(len(records), 3, 'layout, answer and repeated port announcement')
+        check(records[1]['plain'], transition['before'][1]['plain'], 'first answer')
+        check(records[2]['plain'], epochs['first']['payload'], 'same ports')
+        body = bytes.fromhex(records[0]['plain'])[18:]
+        word = lambda offset: int.from_bytes(body[offset:offset + 2], 'big')
+        check((word(0), word(6), word(8)), (5, 2560, 1600), name)
+        check(word(18), 2 if name in ('multiple', 'truncated') else 1, name)
+        check(len(body) == 20 + 56 * word(18), name != 'truncated', name)
+        check((word(2), word(4)), (1024, 640) if name == 'fractional' else (1280, 800), name)
+        follow(records, initial, 1)
     replacement = follow(transition['after'], previous, 3)
     layout, offer, answer = (bytes.fromhex(r['plain']) for r in transition['after'])
     changed_port = offer[:32] + be(5902, 2) + offer[34:]

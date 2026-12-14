@@ -22,10 +22,10 @@ struct DesktopTrialAdmission {
 
     init(selectedMac: UUID) { self.selectedMac = selectedMac }
 
-    static func eligible(phone: Bool, preset: Int, hevc: Bool, ssh: Int, screen: Int) -> Bool {
+    static func eligible(phone: Bool, preset: Int, hevc: Bool, ssh: Int, screen: Int, mirror: Bool = false) -> Bool {
         // Request separately checks the actual viewport and exact codec geometry.
         guard let code = Int32(exactly: preset) else { return false }
-        return phone && CompanionVNCDesktopPresetValid(code) && hevc && ssh == 22 && screen == 5900
+        return phone && (mirror ? preset == 0 : CompanionVNCDesktopPresetValid(code)) && hevc && ssh == 22 && screen == 5900
     }
 
     mutating func didVerifyHost(for mac: UUID) { verifiedMac = mac }
@@ -66,6 +66,7 @@ import Network
 /// Per user action. No saved route decisions, lookup, login store or replacement dialer.
 @MainActor final class DesktopDeviceTrial {
     private var rule: DesktopTrialAdmission
+    private let desktop: HighPerformanceRoute.Desktop
     private let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
     private let generation = UUID()
     private var wifi: Bool?
@@ -76,11 +77,12 @@ import Network
         let preset = viewer.freshVideoPreset
         let hevc = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
         guard DesktopTrialAdmission.eligible(phone: UIDevice.current.userInterfaceIdiom == .phone,
-                  preset: preset, hevc: hevc, ssh: sshPort, screen: screenPort) else {
-            if preset == 0 { print("DesktopGate noFreshVirtual") }
+                  preset: preset, hevc: hevc, ssh: sshPort, screen: screenPort, mirror: viewer.freshVideoMirror) else {
+            if preset == 0 { print("DesktopGate noFreshDesktop") }
             else { print(hevc ? "DesktopGate profile" : "DesktopGate decoder") }
             return nil
         }
+        desktop = viewer.freshVideoMirror ? .mirror : .virtual
         rule = DesktopTrialAdmission(selectedMac: macID)
         monitor.pathUpdateHandler = { [weak self] path in
             MainActor.assumeIsolated {
@@ -153,7 +155,7 @@ import Network
             // nil revokes access even on a presented connection. A changed
             // route excludes new work but leaves a healthy bound stream intact.
             let changed = observedPath.changed
-            return .init(enabled: true, desktop: .virtual, network: changed ? .untested : .validatedLAN,
+            return .init(enabled: true, desktop: desktop, network: changed ? .untested : .validatedLAN,
                          testedDevice: true, decoderAvailable: true, pathGeneration: changed ? nil : generation)
         }
     }

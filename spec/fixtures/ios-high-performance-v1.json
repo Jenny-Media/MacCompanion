@@ -127,7 +127,26 @@
       "expected": "standard"
     },
     {
-      "name": "mirrorOrResume",
+      "name": "freshMirror",
+      "preset": 0,
+      "mirror": true,
+      "expected": "attempt"
+    },
+    {
+      "name": "mirrorWithVirtualSize",
+      "preset": 2,
+      "mirror": true,
+      "expected": "standard"
+    },
+    {
+      "name": "mirrorWithoutLocalRoute",
+      "preset": 0,
+      "mirror": true,
+      "wifi": false,
+      "expected": "standard"
+    },
+    {
+      "name": "resumeWithoutFreshRequest",
       "preset": 0,
       "expected": "standard"
     },

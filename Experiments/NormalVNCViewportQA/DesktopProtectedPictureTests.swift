@@ -240,6 +240,7 @@ struct PictureVectors: Decodable {
             }
             let initialVideo: InitialVideo
             let wakeReplies, liveOfferReplies: [String: [String]]
+            let mirror: [String: [Record]]
             let before, after: [Record]
             let rejected: [String: Record]
             let sessions: [String: String]

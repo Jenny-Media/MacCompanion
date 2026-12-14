@@ -18,6 +18,19 @@ import Observation
     }
 }
 
+struct DirectTerminalLoginDetails: View {
+    let mac: DirectMacRecordV1
+    let context: DirectConnectionSummary
+    let notice: DirectRecoveryNotice?
+    @Binding var detailsExpanded: Bool
+
+    var body: some View {
+        DirectConnectionDisclosure(isExpanded: $detailsExpanded, identifier: "terminal-login-details") {
+            DirectConnectionDetailsRows(mac: mac, desktop: false, context: context, notice: notice)
+        }
+    }
+}
+
 struct DirectTerminalView: View {
     private var mac: DirectMacRecordV1 { session.mac }
     let macLibrary: DirectMacLibraryV1?
@@ -301,14 +314,14 @@ struct DirectTerminalView: View {
                 case .manual: TerminalManualKeySetupView(mac: mac)
                 case .macSettings:
                     if let macLibrary { DirectMacEditorV1(mac: mac, library: macLibrary) }
-                    else { DirectConnectionInfo(mac: mac) }
+                    else { DirectConnectionInfo(mac: mac, activeEndpoint: session.activeEndpoint, context: session.connectionSummary) }
                 case .appSettings: DirectSessionSettingsV1()
                 case .pro: DirectProView()
                 case .quickActions: TerminalControlsSettings(initialLibrary: .shortcuts, contextImage: controlsContextImage, close: { sheet = nil })
                 case .savedTextLibrary: TerminalControlsSettings(initialLibrary: .text, contextImage: controlsContextImage, close: { sheet = nil })
                 case .keyboard: TerminalControlsSettings(contextImage: controlsContextImage, close: { sheet = nil })
                 case .verifyGuide: TerminalIdentityGuide(macName: mac.name)
-                case .connectionInfo: DirectConnectionInfo(mac: session.mac, activeEndpoint: session.activeEndpoint)
+                case .connectionInfo: DirectConnectionInfo(mac: session.mac, activeEndpoint: session.activeEndpoint, context: session.connectionSummary)
                 }
     }
     @ViewBuilder private var nativeLoginContent: some View {
@@ -399,7 +412,7 @@ struct DirectTerminalView: View {
                 DirectConnectionNotice(notice: notice)
                 let action = recoveryAction(notice)
                 if includesActions { connectionButton(action.title, symbol: action.symbol, perform: action.perform) }
-                detailsButton(notice: notice)
+                DirectTerminalLoginDetails(mac: mac, context: session.connectionSummary, notice: notice, detailsExpanded: $detailsExpanded)
             } else {
                 if !autoConnect && session.recovery == nil && loginIssue == nil {
                     Text("The previous Terminal session is unavailable in this app. Connect to open a new shell.")
@@ -438,7 +451,7 @@ struct DirectTerminalView: View {
                     selectedKeyView
                 } else if loginRetentionAllowed { Toggle("Save Login", isOn: Binding(get: { remember }, set: { remember = $0 })).font(.subheadline).padding(.horizontal, 2).disabled(DirectMacConnections.shared.isActive(mac.id)) }
                 if includesActions { formActions(notice: notice) }
-                detailsButton(notice: notice)
+                DirectTerminalLoginDetails(mac: mac, context: session.connectionSummary, notice: notice, detailsExpanded: $detailsExpanded)
             }
         }
     }
@@ -455,19 +468,6 @@ struct DirectTerminalView: View {
                 }.accessibilityIdentifier("terminal-key-recovery-setup")
             }
         } else { connectionButton("Connect", enabled: canConnect, perform: connect) }
-    }
-    private func detailsButton(notice: DirectRecoveryNotice?) -> some View {
-        DirectConnectionDisclosure(isExpanded: $detailsExpanded, identifier: "terminal-login-details") {
-            DirectConnectionDetailsRows(mac: mac, desktop: false).padding(.top, 8)
-            if let notice, !notice.details.isEmpty {
-                Divider().padding(.vertical, 4)
-                Text("Issue Details").font(.subheadline.weight(.semibold))
-                ForEach(Array(notice.details.enumerated()), id: \.offset) { offset, detail in
-                    LabeledContent(detail.name, value: detail.value)
-                        .accessibilityIdentifier("terminal-issue-detail-\(offset)")
-                }
-            }
-        }
     }
     private func connectionButton(_ title: String, symbol: String? = nil, enabled: Bool = true, perform: @escaping () -> Void) -> some View {
         Button(action: perform) {

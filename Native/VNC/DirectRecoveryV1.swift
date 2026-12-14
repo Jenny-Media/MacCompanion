@@ -732,37 +732,490 @@ struct DirectCloudInformationSheet: View {
     }
 }
 
+/// Fixed labels only. The login summary must never contain system error text.
+struct DirectRouteReport: Equatable {
+    let outcome: CompanionVNCRouteResult
+    let elapsedMS: Int
+
+    var label: String {
+        switch outcome {
+        case .connected: "TCP connected"
+        case .notFound: "Name not found"
+        case .lookupTimeout: "Name lookup timed out"
+        case .lookupFailed: "Name lookup failed"
+        case .excluded: "No supported private address"
+        case .refused: "Connection refused"
+        case .unreachable: "Network unreachable"
+        case .denied: "Network access denied"
+        case .timedOut: "TCP connection timed out"
+        case .socketFailed: "TCP connection failed"
+        case .cancelled: "Canceled"
+        @unknown default: "Connection failed"
+        }
+    }
+
+    var duration: String {
+        if elapsedMS >= 1000 { return String(format: "%.1f s", Double(elapsedMS) / 1000) }
+        return elapsedMS == 0 ? "<1 ms" : "\(elapsedMS) ms"
+    }
+
+    var detail: String {
+        label + " · " + (elapsedMS == 0 ? "<1 ms" : "\(elapsedMS) ms")
+    }
+}
+
+/// Explicitly submitted account and local route metadata only. This value
+/// has no reference to a credential draft, key, terminal buffer or a raw error.
+struct DirectConnectionSummary {
+    enum Service: String { case terminal = "Terminal", files = "Files", desktop = "Screen Sharing", trackpad = "Trackpad & Keyboard" }
+    enum Status: String { case idle = "Not connected", connecting = "Connecting", stopped = "Connection stopped", connected = "Connected" }
+
+    let service: Service
+    var status: Status = .idle
+    var username: String?
+    var attempted: [String] = []
+    var reports: [String: DirectRouteReport] = [:]
+    var failure: DirectRecoveryNotice.Reason?
+    var stage: String?
+    var trying: String?
+    var encrypted: Bool?
+    var engine: String?
+    var display: String?
+    var resolution: String?
+    var displayCount = 0
+
+    private static func lineValue(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let line = value.components(separatedBy: CharacterSet.newlines.union(.controlCharacters))
+            .joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        return line.isEmpty ? nil : line
+    }
+
+    static func header(status: String, macName: String?, addresses: [String], activeAddress: String?,
+                       attemptedAddresses: [String], routeReports: [String: DirectRouteReport],
+                       username: String?, peerIP: String? = nil) -> [String] {
+        let info = Bundle.main.infoDictionary
+        var lines = ["Mac Companion"]
+        if let version = info?["CFBundleShortVersionString"] as? String, let build = info?["CFBundleVersion"] as? String {
+            lines[0] += " \(version) (\(build))"
+        }
+        lines.append("Status: " + status)
+        if let name = Self.lineValue(macName) { lines.append("Mac: " + name) }
+        if let activeAddress, let active = Self.lineValue(activeAddress) {
+            lines.append("In use: " + active)
+            if let report = routeReports[activeAddress] { lines.append("  " + report.detail) }
+            if let index = addresses.firstIndex(of: activeAddress) {
+                lines.append(index == 0 ? "Address priority: Preferred" : "Address priority: Fallback \(index)")
+            }
+        }
+        for (index, address) in addresses.enumerated() where address != activeAddress {
+            guard let value = Self.lineValue(address) else { continue }
+            let label = index == 0 ? "Preferred address" : "Fallback \(index)"
+            let result = attemptedAddresses.isEmpty ? "" : (attemptedAddresses.contains(address) ? " (tried)" : " (not tried)")
+            lines.append("\(label): \(value)\(result)")
+            if let report = routeReports[address] { lines.append("  " + report.detail) }
+        }
+        if let ip = Self.lineValue(peerIP), ip != activeAddress { lines.append("IP: " + ip) }
+        if let account = Self.lineValue(username) { lines.append("Username: " + account) }
+        return lines
+    }
+
+    func text(name: String, addresses: [String], endpoint: DirectConnectionEndpoint? = nil,
+              sshPort: Int?, screenPort: Int?) -> String {
+        let active = status == .connected ? endpoint : nil
+        var lines = Self.header(status: status.rawValue, macName: name, addresses: addresses,
+            activeAddress: active?.address, attemptedAddresses: attempted, routeReports: reports, username: username)
+        lines.append("Service: " + service.rawValue)
+        if let port = active?.port ?? sshPort { lines.append("SSH \(port)") }
+        if let screenPort { lines.append("Screen Sharing \(screenPort)") }
+        if status == .connecting, let address = Self.lineValue(trying) { lines.append("Trying: " + address) }
+        if status == .connected {
+            if sshPort != nil, active != nil { lines.append("SSH identity verified") }
+            if let engine { lines.append("Engine: " + engine) }
+            if let display { lines.append("Display: " + display) }
+            if let resolution { lines.append("Resolution: " + resolution) }
+            if displayCount > 1 { lines.append("Displays · \(displayCount)") }
+        }
+        if let encrypted { lines.append(encrypted ? "Encryption: Enabled" : "Encryption: Establishing") }
+        if let stage = Self.lineValue(stage) { lines.append("Stage: " + stage) }
+        if let failure { lines.append("Reason: " + DirectRecoveryNotice.make(failure).title) }
+        return lines.joined(separator: "\n")
+    }
+}
+
+struct DirectSummaryDisclosure: View {
+    var body: some View {
+        Text("Includes Mac name, addresses and username. Passwords are never copied.")
+            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct DirectSummaryButton: View {
+    var identifier = "desktop-copy-summary"
+    let copy: @MainActor () -> Bool
+    @State private var copied = false
+    var body: some View {
+        Button {
+            copied = copy()
+        } label: {
+            Label(copied ? "Copied" : "Copy Summary", systemImage: copied ? "checkmark" : "doc.on.doc")
+                .font(.body.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .tint(.accentColor)
+        .accessibilityIdentifier(identifier)
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { copied = false }
+        }
+    }
+}
+
+/// Route labels are based on saved order, even when a fallback is the active address.
+struct DirectAddressDetail: Identifiable, Equatable {
+    enum State: Equatable { case saved, untried, trying, attempted, finished(DirectRouteReport), active }
+    let address: String
+    let position: Int?
+    let state: State
+    var id: String { address }
+    var role: String {
+        guard let position else { return "Address" }
+        return position == 0 ? "Preferred" : "Fallback \(position)"
+    }
+    var result: String? {
+        switch state {
+        case .saved: nil
+        case .untried: "Not tried"
+        case .trying: "Trying…"
+        case .attempted: "Tried"
+        case .active: "In use"
+        case .finished(let report): report.label + " · " + report.duration
+        }
+    }
+}
+
+extension DirectConnectionSummary {
+    func routes(_ addresses: [String], activeAddress: String?) -> [DirectAddressDetail] {
+        let active = status == .connected ? activeAddress : nil
+        let inProgress = status == .connecting ? trying : nil
+        var values = addresses
+        if let active, !values.contains(active) { values.append(active) }
+        return values.map { address in
+            let state: DirectAddressDetail.State
+            if address == active { state = .active }
+            else if status == .idle { state = .saved }
+            else if let report = reports[address] { state = .finished(report) }
+            else if address == inProgress { state = .trying }
+            else if attempted.contains(address) { state = .attempted }
+            else { state = attempted.isEmpty && inProgress == nil && reports.isEmpty ? .saved : .untried }
+            return DirectAddressDetail(address: address, position: addresses.firstIndex(of: address), state: state)
+        }
+    }
+}
+
+private enum DirectDetailColor {
+    static func success(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(red: 0.39, green: 0.86, blue: 0.59) : Color(red: 0.05, green: 0.42, blue: 0.25)
+    }
+
+    static func warning(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(red: 1, green: 0.69, blue: 0.39) : Color(red: 0.63, green: 0.26, blue: 0.04)
+    }
+}
+
+private struct DirectAddressRow: View {
+    let route: DirectAddressDetail
+    @Environment(\.colorScheme) private var scheme
+    private var tint: Color {
+        switch route.state {
+        case .active: DirectDetailColor.success(scheme)
+        case .trying: .accentColor
+        case .finished(let report) where report.outcome != .connected && report.outcome != .cancelled:
+            DirectDetailColor.warning(scheme)
+        default: .secondary
+        }
+    }
+    private var address: some View {
+        Text(route.address).fontWeight(.medium).textSelection(.enabled)
+    }
+    private var role: some View {
+        Text(route.role).font(.footnote).foregroundStyle(.secondary)
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline) {
+                    address.fixedSize()
+                    Spacer(minLength: 8)
+                    role.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    role
+                    address.fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if let result = route.result {
+                Text(result).font(.footnote).monospacedDigit().foregroundStyle(tint)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 10).accessibilityElement(children: .combine)
+    }
+}
+
+private struct DirectDetailsGroup<Content: View>: View {
+    var title: String? = nil
+    let inline: Bool
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if let title {
+                Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    .textCase(.uppercase).padding(.horizontal, inline ? 0 : 12)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            VStack(alignment: .leading, spacing: 0) { content() }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, inline ? 0 : 15)
+                .background(inline ? Color.clear : background, in: RoundedRectangle(cornerRadius: 17))
+        }
+    }
+    private var background: Color {
+        #if os(macOS)
+        Color(nsColor: .controlBackgroundColor)
+        #elseif os(visionOS)
+        Color.primary.opacity(0.06)
+        #else
+        Color(uiColor: .secondarySystemGroupedBackground)
+        #endif
+    }
+}
+
+/// Shared across sheets, login disclosures, progress and post-session recovery.
+/// Inline presentations already have an identity and a notice or progress header.
+struct DirectConnectionDetailsContent: View {
+    let summary: DirectConnectionSummary
+    let name: String
+    let addresses: [String]
+    var activeAddress: String?
+    let sshPort: Int?
+    let screenPort: Int?
+    var inline = true
+    var notice: DirectRecoveryNotice?
+    var peerIP: String?
+    var copyDesktop: (@MainActor () -> Bool)?
+    @Environment(\.colorScheme) private var scheme
+
+    private var active: String? { summary.status == .connected ? activeAddress : nil }
+    private var headline: String {
+        switch summary.status {
+        case .connected: "Connected to \(name)"
+        case .connecting: "Connecting to \(name)"
+        case .stopped: notice?.title ?? summary.failure.map { DirectRecoveryNotice.make($0).title } ?? "Connection stopped"
+        case .idle: name
+        }
+    }
+    private var symbol: String {
+        switch summary.status {
+        case .stopped: "exclamationmark.circle"
+        case .connecting: "clock"
+        case .idle, .connected:
+            switch summary.service {
+            case .terminal: "terminal"
+            case .desktop: "desktopcomputer"
+            case .trackpad: "rectangle.and.hand.point.up.left"
+            case .files: "folder"
+            }
+        }
+    }
+    private var tint: Color {
+        switch summary.status {
+        case .connected: DirectDetailColor.success(scheme)
+        case .stopped: DirectDetailColor.warning(scheme)
+        default: .accentColor
+        }
+    }
+    private var header: some View {
+        DirectDetailsGroup(inline: false) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: symbol).font(.title2).foregroundStyle(tint)
+                    .frame(minWidth: 42, minHeight: 42)
+                    .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(headline).font(.headline)
+                    Text(summary.status == .stopped ? "\(name) · \(summary.service.rawValue)" :
+                            (summary.engine ?? summary.service.rawValue))
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+            }.fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, 14).accessibilityElement(children: .combine)
+            if summary.status == .stopped, let message = notice?.message ?? summary.failure.map({ DirectRecoveryNotice.make($0).message }) {
+                Divider()
+                Text(message).font(.subheadline).fixedSize(horizontal: false, vertical: true).padding(.vertical, 12)
+            }
+        }
+    }
+
+    private func field(_ label: String, _ value: String, verified: Bool = false) -> some View {
+        let key = Text(label).foregroundStyle(.secondary)
+        let text = Text(value).foregroundStyle(verified ? DirectDetailColor.success(scheme) : Color.primary).textSelection(.enabled)
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline) { key.fixedSize(); Spacer(minLength: 8); text.fixedSize() }
+            VStack(alignment: .leading, spacing: 4) {
+                key
+                text.fixedSize(horizontal: false, vertical: true)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }.padding(.vertical, 10).accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private func routes(_ rows: [DirectAddressDetail]) -> some View {
+        ForEach(rows) { route in
+            if route.id != rows.first?.id { Divider() }
+            DirectAddressRow(route: route)
+        }
+    }
+
+    private var connection: some View {
+        let rows = summary.routes(addresses, activeAddress: active)
+        let current = rows.first { $0.state == .active }
+        let others = rows.filter { $0.state != .active }
+        let attempts = !summary.attempted.isEmpty || !summary.reports.isEmpty || summary.trying != nil
+        let title = current != nil ? "Connection" : attempts ? "Address attempts" : "Saved addresses"
+        return DirectDetailsGroup(title: title, inline: inline) {
+            if let current {
+                DirectAddressRow(route: current)
+                if sshPort != nil {
+                    Divider()
+                    field("SSH identity", "Verified", verified: true)
+                }
+                if !others.isEmpty {
+                    Divider()
+                    DisclosureGroup {
+                        routes(others)
+                    } label: {
+                        Text("Other addresses").foregroundStyle(.primary).frame(minHeight: 44)
+                    }.tint(.primary)
+                }
+            } else {
+                routes(rows)
+            }
+        }
+    }
+
+    @ViewBuilder private var display: some View {
+        if let mode = summary.display, summary.service == .desktop, summary.status == .connected {
+            DirectDetailsGroup(title: "Display", inline: inline) {
+                field("Mode", mode)
+                if let resolution = summary.resolution { Divider(); field("Resolution", resolution) }
+                if summary.displayCount > 1 { Divider(); field("Displays", String(summary.displayCount)) }
+            }
+        }
+    }
+
+    private var technical: some View {
+        DirectDetailsGroup(inline: inline) {
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 0) {
+                    if let sshPort { Divider(); field("SSH port", String(sshPort)) }
+                    #if os(macOS)
+                    if sshPort == nil { Divider(); field("Service", "Built-in macOS Screen Sharing") }
+                    #endif
+                    if let screenPort { Divider(); field("Screen Sharing port", String(screenPort)) }
+                    if let peerIP, peerIP != active { Divider(); field("IP address", peerIP) }
+                    if let active, let report = summary.reports[active], report.outcome == .connected {
+                        Divider(); field("TCP connection", report.duration)
+                    }
+                    if let encrypted = summary.encrypted {
+                        Divider(); field("Encryption", encrypted ? "Enabled" : "Establishing…")
+                    }
+                    if let stage = summary.stage { Divider(); field("Stage", stage) }
+                    // Additional local recovery fields may include identity information.
+                    // They stay on screen and are never used by the clipboard formatter.
+                    ForEach(Array((notice?.details ?? []).enumerated()), id: \.offset) { index, detail in
+                        if !["Service", "SSH port", "Screen Sharing port"].contains(detail.name),
+                           detail.name != "Stage" || summary.stage == nil {
+                            Divider()
+                            field(detail.name, detail.value).accessibilityIdentifier("terminal-issue-detail-\(index)")
+                        }
+                    }
+                }.font(.subheadline)
+            } label: {
+                Text("Technical Details").foregroundStyle(.primary).frame(minHeight: 44)
+            }.tint(.primary).accessibilityIdentifier("connection-technical-details")
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: inline ? 8 : 16) {
+            if !inline { header }
+            if !addresses.isEmpty || active != nil { connection }
+            display
+            if inline { Divider() }
+            technical
+            VStack(spacing: 5) {
+                DirectSummaryButton(identifier: copyDesktop == nil ? "connection-copy-summary" : "desktop-copy-summary") {
+                    if let copyDesktop { return copyDesktop() }
+                    guard DirectAppLockV1.shared.canAccess, DirectClientPlatformV1.sessionAvailable else { return false }
+                    DirectClientPlatformV1.copy(summary.text(name: name, addresses: addresses,
+                        endpoint: active.flatMap { address in sshPort.map { .init(address: address, port: $0) } },
+                        sshPort: sshPort, screenPort: screenPort))
+                    #if os(iOS) || os(visionOS)
+                    UIAccessibility.post(notification: .announcement, argument: "Summary copied")
+                    #endif
+                    return true
+                }
+                .buttonStyle(.plain).foregroundStyle(Color.accentColor)
+                .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 18))
+                DirectSummaryDisclosure()
+            }
+        }.font(inline ? .subheadline : .body)
+    }
+}
+
 struct DirectConnectionDetailsRows: View {
     let mac: DirectMacRecordV1
     let desktop: Bool
     var activeEndpoint: DirectConnectionEndpoint? = nil
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let activeEndpoint {
-                LabeledContent("In use", value: activeEndpoint.address).textSelection(.enabled)
-            }
-            ForEach(Array(mac.addresses.enumerated()).filter { $0.element != activeEndpoint?.address }, id: \.offset) { index, address in
-                LabeledContent(index == 0 ? "Address" : "Fallback \(index)", value: address)
-                    .textSelection(.enabled)
-            }
-            #if os(macOS)
-            if desktop {
-                LabeledContent("Screen Sharing", value: String(mac.port))
-                Label("Built-in macOS Screen Sharing", systemImage: "display")
-                    .font(.caption).foregroundStyle(.secondary)
-            } else { sshDetails }
-            #else
-            sshDetails
-            if desktop { LabeledContent("Screen Sharing", value: String(mac.port)) }
-            #endif
-        }
+    var context: DirectConnectionSummary? = nil
+    var inline = true
+    var notice: DirectRecoveryNotice?
+    private var loginPort: Int? {
+        #if os(macOS)
+        if desktop { return nil }
+        #endif
+        return activeEndpoint?.port ?? mac.sshPort
     }
-    private var sshDetails: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            LabeledContent("Remote Login · SSH", value: String(activeEndpoint?.port ?? mac.sshPort))
-            Label("Server identity is verified before login.", systemImage: "lock.shield")
-                .font(.caption).foregroundStyle(.secondary)
+    var body: some View {
+        DirectConnectionDetailsContent(summary: context ?? .init(service: desktop ? .desktop : .terminal,
+            status: activeEndpoint == nil ? .idle : .connected), name: mac.name, addresses: mac.addresses,
+            activeAddress: activeEndpoint?.address, sshPort: loginPort, screenPort: desktop ? mac.port : nil,
+            inline: inline, notice: notice)
+    }
+}
+
+private struct DirectDetailsSheet<Content: View>: View {
+    @Environment(\.dismiss) private var dismiss
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                content().frame(maxWidth: 560).padding(16).frame(maxWidth: .infinity)
+            }
+            #if os(iOS)
+            .background(Color(uiColor: .systemGroupedBackground))
+            #endif
+            .navigationTitle("Connection Details")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
+        #if os(macOS)
+        .frame(minWidth: 460, idealWidth: 500, minHeight: 370, idealHeight: 540)
+        #endif
     }
 }
 
@@ -770,27 +1223,14 @@ struct DirectConnectionInfo: View {
     let mac: DirectMacRecordV1
     var desktop = false
     var activeEndpoint: DirectConnectionEndpoint? = nil
-    @Environment(\.dismiss) private var dismiss
-
+    var context: DirectConnectionSummary? = nil
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    LabeledContent("Mac", value: mac.name)
-                    DirectConnectionDetailsRows(mac: mac, desktop: desktop, activeEndpoint: activeEndpoint)
-                }
-            }.navigationTitle("Connection Details")
-                #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
-                #elseif os(macOS)
-                .formStyle(.grouped)
-                #endif
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        DirectDetailsSheet {
+            DirectConnectionDetailsRows(mac: mac, desktop: desktop, activeEndpoint: activeEndpoint,
+                                        context: context, inline: false)
         }
         #if os(iOS)
         .presentationDetents([.medium, .large])
-        #elseif os(macOS)
-        .frame(minWidth: 460, minHeight: 320)
         #endif
     }
 }
@@ -844,7 +1284,10 @@ struct DirectRecoveryCard: View {
     var primary: DirectRecoveryAction? = nil
     var secondary: DirectRecoveryAction? = nil
     var connectionSymbol: String? = nil
+    #if os(iOS)
+    var desktopSnapshot: DesktopConnectionSnapshot? = nil
     var copyDesktopSummary: (@MainActor () -> Bool)? = nil
+    #endif
     private var color: Color {
         switch notice.severity { case .information: .blue; case .warning: .orange; case .critical: .red; case .success: .green }
     }
@@ -872,8 +1315,16 @@ struct DirectRecoveryCard: View {
             }
             if let primary { action(primary, prominent: true) }
             if let secondary { action(secondary, prominent: false) }
-            if !notice.details.isEmpty {
-                DisclosureGroup(connectionSymbol == nil ? "Details" : "Connection Details") {
+            #if os(iOS)
+            if let desktopSnapshot, let copyDesktopSummary {
+                DisclosureGroup("Connection Details") {
+                    DesktopDetailsContent(snapshot: desktopSnapshot, copy: copyDesktopSummary)
+                        .padding(.top, 8)
+                }.font(.subheadline).frame(minHeight: 44).tint(.secondary)
+            }
+            #endif
+            if connectionSymbol == nil && !notice.details.isEmpty {
+                DisclosureGroup("Details") {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(Array(notice.details.enumerated()), id: \.offset) { _, detail in
                             VStack(alignment: .leading, spacing: 3) {
@@ -881,12 +1332,6 @@ struct DirectRecoveryCard: View {
                                 Text(detail.value).font(.footnote).textSelection(.enabled)
                             }.frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        #if os(iOS)
-                        if let copyDesktopSummary {
-                            DesktopSummaryButton(copy: copyDesktopSummary)
-                            DesktopSummaryDisclosure()
-                        }
-                        #endif
                     }.padding(.top, 8)
                 }.font(.footnote).frame(minHeight: 44).tint(.secondary)
             }
@@ -1003,6 +1448,7 @@ struct TerminalServerTrustView: View {
 #if os(iOS)
 @objc enum DesktopStartupWait: Int {
     case unknown, layout, size, firstPixels, remainingPixels, presentation
+    case tcpTimeout, tcpRefused, networkUnreachable, networkDenied, sshHandshake
 
     var explanation: String? {
         switch self {
@@ -1012,6 +1458,11 @@ struct TerminalServerTrustView: View {
         case .firstPixels: "No desktop pixels arrived in time."
         case .remainingPixels: "The desktop image didn’t finish loading in time."
         case .presentation: "The complete desktop image wasn’t displayed in time."
+        case .tcpTimeout: "The connection to the Remote Login port timed out before sign-in. Check that the Mac is awake and reachable over Wi-Fi or VPN."
+        case .tcpRefused: "The Remote Login port refused the connection. Check Remote Login on the Mac and the saved SSH port."
+        case .networkUnreachable: "The network route to the Mac was unavailable. Check your Wi-Fi or VPN connection."
+        case .networkDenied: "Network access was denied. Check Local Network access for Mac Companion in Privacy & Security."
+        case .sshHandshake: "The connection opened, but SSH setup didn’t finish. Check the Remote Login service and saved SSH port."
         }
     }
 }
@@ -1030,9 +1481,11 @@ struct TerminalServerTrustView: View {
     let sshPort: Int
     let screenPort: Int
     let stage: Int?
-    private let macName: String?
+    let macName: String?
     private let username: String?
-    private let peerIP: String?
+    let peerIP: String?
+    let inputOnly: Bool
+    let notice: DirectRecoveryNotice?
     private let failureReason: String?
     var status: String { stage != nil ? "Connection stopped" : engine != nil ? "Connected" : "Not connected" }
 
@@ -1042,10 +1495,16 @@ struct TerminalServerTrustView: View {
                peerIP: String?, hadFrame: Bool, progress: DirectConnectionProgressState? = nil, startupWait: DesktopStartupWait = .unknown) {
         let connected = ready && stage == nil
         let attempts = progress?.attemptedAddresses ?? []
-        self.attemptedAddresses = stage == nil ? [] : addresses.filter(attempts.contains)
+        self.inputOnly = inputOnly
+        self.attemptedAddresses = connected || stage != nil ? addresses.filter(attempts.contains) : []
         self.routeReports = connected || stage != nil
             ? (progress?.routeReports ?? [:]).filter { addresses.contains($0.key) } : [:]
         self.stage = stage?.intValue
+        self.notice = stage.map {
+            let usesSSHPort = $0.intValue == 10 || $0.intValue == 11 || (110...115).contains($0.intValue)
+            return DirectRecoveryBridgeV1.desktopNotice(stage: $0.intValue, hadFrame: hadFrame,
+                port: usesSSHPort ? sshPort : screenPort, startupWait: startupWait)
+        }
         self.macName = macName
         self.username = username
         self.peerIP = peerIP
@@ -1066,34 +1525,10 @@ struct TerminalServerTrustView: View {
         self.screenPort = screenPort
     }
 
-    private static func lineValue(_ value: String?) -> String? {
-        guard let value else { return nil }
-        let line = value.components(separatedBy: CharacterSet.newlines.union(.controlCharacters))
-            .joined(separator: " ").trimmingCharacters(in: .whitespaces)
-        return line.isEmpty ? nil : line
-    }
-
     @objc var summary: String {
-        let info = Bundle.main.infoDictionary
-        var lines = ["Mac Companion"]
-        if let version = info?["CFBundleShortVersionString"] as? String, let build = info?["CFBundleVersion"] as? String {
-            lines[0] += " \(version) (\(build))"
-        }
-        lines.append("Status: " + status)
-        if let name = Self.lineValue(macName) { lines.append("Mac: " + name) }
-        if let activeAddress, let active = Self.lineValue(activeAddress) {
-            lines.append("In use: " + active)
-            if let report = routeReports[activeAddress] { lines.append("  " + report.detail) }
-        }
-        for (index, address) in addresses.enumerated() where address != activeAddress {
-            guard let value = Self.lineValue(address) else { continue }
-            let label = index == 0 ? "Preferred address" : "Fallback \(index)"
-            let result = attemptedAddresses.isEmpty ? "" : (attemptedAddresses.contains(address) ? " (tried)" : " (not tried)")
-            lines.append("\(label): \(value)\(result)")
-            if let report = routeReports[address] { lines.append("  " + report.detail) }
-        }
-        if let ip = Self.lineValue(peerIP), ip != activeAddress { lines.append("IP: " + ip) }
-        if let account = Self.lineValue(username) { lines.append("Username: " + account) }
+        var lines = DirectConnectionSummary.header(status: status, macName: macName, addresses: addresses,
+            activeAddress: activeAddress, attemptedAddresses: attemptedAddresses, routeReports: routeReports,
+            username: username, peerIP: peerIP)
         if let engine {
             lines.append("Screen Sharing · " + engine)
             lines.append("SSH identity verified")
@@ -1126,116 +1561,32 @@ struct TerminalServerTrustView: View {
     }
 }
 
-struct DesktopSummaryDisclosure: View {
-    var body: some View {
-        Text("Includes Mac name, addresses and username. Passwords are never copied.")
-            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity).fixedSize(horizontal: false, vertical: true)
-    }
-}
-
-struct DesktopSummaryButton: View {
+struct DesktopDetailsContent: View {
+    let snapshot: DesktopConnectionSnapshot
+    var inline = true
     let copy: @MainActor () -> Bool
-    @State private var copied = false
+
     var body: some View {
-        Button {
-            copied = copy()
-        } label: {
-            Label(copied ? "Copied" : "Copy Summary", systemImage: copied ? "checkmark" : "doc.on.doc")
-                .font(.body.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44)
-        }
-        .tint(.accentColor)
-        .accessibilityIdentifier("desktop-copy-summary")
-        .task(id: copied) {
-            guard copied else { return }
-            try? await Task.sleep(for: .seconds(2))
-            if !Task.isCancelled { copied = false }
-        }
+        let connected = snapshot.engine != nil
+        let summary = DirectConnectionSummary(service: snapshot.inputOnly ? .trackpad : .desktop,
+            status: snapshot.stage != nil ? .stopped : (connected ? .connected : .idle),
+            attempted: snapshot.attemptedAddresses, reports: snapshot.routeReports,
+            stage: snapshot.stage.map(String.init), encrypted: connected ? true : nil,
+            engine: snapshot.inputOnly ? nil : snapshot.engine, display: snapshot.display,
+            resolution: snapshot.resolution, displayCount: snapshot.displayCount)
+        DirectConnectionDetailsContent(summary: summary, name: snapshot.macName ?? "Mac",
+            addresses: snapshot.addresses, activeAddress: snapshot.activeAddress,
+            sshPort: snapshot.sshPort, screenPort: snapshot.screenPort,
+            inline: inline, notice: inline ? nil : snapshot.notice, peerIP: snapshot.peerIP, copyDesktop: copy)
     }
 }
 
 private struct DesktopConnectionSheet: View {
     let snapshot: DesktopConnectionSnapshot
     let copy: @MainActor () -> Bool
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.verticalSizeClass) private var verticalSize
-    @Environment(\.dynamicTypeSize) private var typeSize
-
-    private var scrollsWithDetails: Bool { verticalSize == .compact || typeSize.isAccessibilitySize }
-    private var summaryAction: some View {
-        VStack(spacing: 4) {
-            DesktopSummaryButton(copy: copy)
-                .buttonStyle(.bordered).buttonBorderShape(.capsule)
-            DesktopSummaryDisclosure()
-        }
-    }
-
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    HStack(spacing: 12) {
-                        Image(systemName: "desktopcomputer").font(.title2).foregroundStyle(.tint)
-                            .padding(10).background(.tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(snapshot.engine ?? "Screen Sharing").font(.title3.weight(.semibold))
-                            HStack {
-                                Circle().fill(snapshot.engine == nil ? Color.secondary : Color.green)
-                                    .frame(width: 8, height: 8).accessibilityHidden(true)
-                                Text(snapshot.status).foregroundStyle(.secondary).font(.subheadline)
-                            }
-                        }
-                    }.accessibilityElement(children: .combine)
-                }
-                if let display = snapshot.display {
-                    Section {
-                        LabeledContent("Mode", value: display)
-                        if let resolution = snapshot.resolution { LabeledContent("Resolution", value: resolution) }
-                        if snapshot.displayCount > 1 { LabeledContent("Displays", value: String(snapshot.displayCount)) }
-                    }
-                }
-                Section {
-                    if let active = snapshot.activeAddress {
-                        LabeledContent("In use", value: active).textSelection(.enabled)
-                        if let report = snapshot.routeReports[active] {
-                            Text(report.detail).font(.footnote).monospacedDigit().foregroundStyle(.secondary)
-                        }
-                    }
-                    if snapshot.engine != nil {
-                        LabeledContent("SSH identity") {
-                            Text("\(Image(systemName: "checkmark.shield")) Verified").foregroundStyle(.green)
-                        }
-                    }
-                    LabeledContent("Ports", value: "SSH \(snapshot.sshPort) · Screen Sharing \(snapshot.screenPort)")
-                    if let stage = snapshot.stage { LabeledContent("Stage", value: String(stage)) }
-                    let other = snapshot.addresses.enumerated().filter { $0.element != snapshot.activeAddress }
-                    if !other.isEmpty {
-                        DisclosureGroup("Configured addresses") {
-                            ForEach(other, id: \.offset) { index, address in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    LabeledContent(index == 0 ? "Preferred" : "Fallback \(index)", value: address)
-                                        .textSelection(.enabled)
-                                    if let report = snapshot.routeReports[address] {
-                                        Text(report.detail).font(.footnote).monospacedDigit().foregroundStyle(.secondary)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                if scrollsWithDetails {
-                    Section { summaryAction }
-                }
-            }
-            .listSectionSpacing(16)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if !scrollsWithDetails {
-                    summaryAction.padding(.horizontal, 20).padding(.vertical, 8).background(.bar)
-                }
-            }
-            .navigationTitle("Connection Details").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        DirectDetailsSheet {
+            DesktopDetailsContent(snapshot: snapshot, inline: false, copy: copy)
         }
     }
 }
@@ -1257,7 +1608,7 @@ private struct DesktopConnectionSheet: View {
         default: return hadFrame ? .desktopDisconnected : .desktopUnavailable
         }
     }
-    private static func desktopNotice(stage: Int, hadFrame: Bool, port: Int, startupWait: DesktopStartupWait) -> DirectRecoveryNotice {
+    fileprivate static func desktopNotice(stage: Int, hadFrame: Bool, port: Int, startupWait: DesktopStartupWait) -> DirectRecoveryNotice {
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
         let videoMessage: String?
         switch stage {
@@ -1265,8 +1616,8 @@ private struct DesktopConnectionSheet: View {
         case 124: videoMessage = "The Mac started video setup before protected control was ready."
         case 125: videoMessage = "Screen Sharing accepted the login, but protected control didn’t finish connecting."
         case 126: videoMessage = "Protected control connected, but the video channels didn’t open."
-        case 127: videoMessage = "The video channels opened, but the new virtual display wasn’t confirmed."
-        case 128: videoMessage = "The virtual display was ready, but no verified video arrived."
+        case 127: videoMessage = "The video channels opened, but the display wasn’t confirmed."
+        case 128: videoMessage = "The display was ready, but no verified video arrived."
         case 129: videoMessage = "Video arrived, but the decoder didn’t assemble a complete picture."
         case 130: videoMessage = "A complete picture was decoded, but the viewer didn’t display it."
         case 131: videoMessage = "The previous virtual display was no longer active when the change started."
@@ -1283,6 +1634,8 @@ private struct DesktopConnectionSheet: View {
         case 142: videoMessage = "The High Performance connection ended after the desktop opened. Reconnect to start a new session."
         case 143: videoMessage = "Another connection is using a video port. Close the other connection and try again."
         case 144: videoMessage = "No video arrived. Wait for the Mac’s display to return before reconnecting."
+        case 145: videoMessage = "SSH connected, but the direct Screen Sharing connection couldn’t open."
+        case 146: videoMessage = "SSH connected, but High Performance setup didn’t finish."
         default: videoMessage = nil
         }
         if let videoMessage {
@@ -1296,7 +1649,7 @@ private struct DesktopConnectionSheet: View {
         let message: String?
         switch stage {
         case 102 where !hadFrame: message = startupWait.explanation
-        case 110: message = "A verified SSH connection couldn’t be established. Enable Remote Login in System Settings → General → Sharing, and check the saved SSH port and network route."
+        case 110: message = startupWait.explanation ?? "A verified SSH connection couldn’t be established. Enable Remote Login in System Settings → General → Sharing, and check the saved SSH port and network route."
         case 111: message = "The Mac didn’t accept this account and password for Remote Login. Check the login and allow this account in Remote Login settings."
         case 114: message = "SSH connected, but Screen Sharing wasn’t available through it. Enable Screen Sharing, check its saved port, and allow SSH forwarding on the Mac."
         case 115: message = "The SSH server trust couldn’t be read or saved. Unlock this iPhone and retry. The saved Mac is kept."
@@ -1329,15 +1682,15 @@ private struct DesktopConnectionSheet: View {
     static func desktopSummaryReason(stage: Int, hadFrame: Bool, startupWait: DesktopStartupWait = .unknown) -> String {
         let notice = desktopNotice(stage: stage, hadFrame: hadFrame, port: 0, startupWait: startupWait)
         // Use only locally authored explanations for failures sharing a title.
-        let specificTimeout = stage == 102 && !hadFrame && startupWait != .unknown
-        return specificTimeout || (123...144).contains(stage) ? notice.message : notice.title
+        let specificWait = (stage == 110 || (stage == 102 && !hadFrame)) && startupWait != .unknown
+        return specificWait || (123...146).contains(stage) ? notice.message : notice.title
     }
     @objc static func desktopDetails(stage: Int, hadFrame: Bool, port: Int, startupWait: DesktopStartupWait = .unknown) -> String {
         let notice = desktopNotice(stage: stage, hadFrame: hadFrame, port: port, startupWait: startupWait)
         return ([notice.title, notice.message] + notice.details.map { "\($0.name): \($0.value)" }).joined(separator: "\n")
     }
     @objc static func desktop(stage: Int, hadFrame: Bool, port: Int, startupWait: DesktopStartupWait = .unknown, textInterrupted: Bool,
-                              copySummary: @escaping @MainActor () -> Bool,
+                              snapshot: DesktopConnectionSnapshot, copySummary: @escaping @MainActor () -> Bool,
                               retry: @escaping @MainActor @Sendable () -> Void,
                               edit: @escaping @MainActor @Sendable () -> Void,
                               verify: @escaping @MainActor @Sendable () -> Void) -> UIViewController {
@@ -1372,7 +1725,7 @@ private struct DesktopConnectionSheet: View {
             symbol = modeFailure ? "display" : "network.slash"
         }
         let controller = UIHostingController(rootView: DirectRecoveryCard(notice: notice,
-            primary: action, connectionSymbol: symbol, copyDesktopSummary: copySummary).directAppearance())
+            primary: action, connectionSymbol: symbol, desktopSnapshot: snapshot, copyDesktopSummary: copySummary).directAppearance())
         controller.sizingOptions = .intrinsicContentSize
         controller.view.backgroundColor = .clear
         return controller

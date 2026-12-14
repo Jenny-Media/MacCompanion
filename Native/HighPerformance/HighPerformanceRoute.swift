@@ -18,7 +18,7 @@ struct HighPerformanceRoute {
         var pathGeneration: UUID?
 
         var admitsVideo: Bool {
-            enabled && desktop == .virtual && network != .untested &&
+            enabled && desktop != .trackpad && network != .untested &&
                 pathGeneration != nil && testedDevice && decoderAvailable
         }
     }
@@ -35,7 +35,8 @@ struct HighPerformanceRoute {
         guard let peer = verifiedPeer, let port = peer.port, (1...65535).contains(port),
               (1...65535).contains(screenPort), peer.withSockAddr({ CompanionVNCLocalEndpoint($0, $1) })
         else { return .stop }
-        guard conditions.admitsVideo, let layout, layout.fitsFixedProfile,
+        guard conditions.admitsVideo, let layout,
+              conditions.desktop == .mirror ? layout.isPendingMirror : layout.fitsFixedProfile,
               supportsMedia(peer, network: conditions.network) else { return .standard }
         return .attempt(Self(peer: peer, screenPort: screenPort, layout: layout))
     }
@@ -50,7 +51,7 @@ struct HighPerformanceRoute {
     /// Never change select() for the hosted loopback integration tests.
     static func testLoopback(peer: SocketAddress, screenPort: Int, layout: HighPerformanceLayout) -> Self? {
         guard case .v4 = peer, peer.ipAddress == "127.0.0.1", (1...65535).contains(screenPort),
-              layout.fitsFixedProfile else { return nil }
+              layout.fitsFixedProfile || layout.isPendingMirror else { return nil }
         return Self(peer: peer, screenPort: screenPort, layout: layout)
     }
 #endif

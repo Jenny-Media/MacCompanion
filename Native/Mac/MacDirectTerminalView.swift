@@ -71,7 +71,7 @@ struct MacDirectTerminalView: View {
                                 }.disabled(busy)
                             }
                         } else { Toggle("Save login on this Mac", isOn: $draft.remember).disabled(busy).help("Store this Mac’s Terminal credentials in Keychain.") }
-                        DisclosureGroup("Connection Details") { DirectConnectionDetailsRows(mac: mac, desktop: false) }
+                        DisclosureGroup("Connection Details") { DirectConnectionDetailsRows(mac: mac, desktop: false, context: session.connectionSummary, notice: session.recovery) }
                             .font(.subheadline).disabled(busy)
                         if let issue { DirectRecoveryCard(notice: issue, primary: .init(title: "Retry") { loadLogin() }) }
                         if let recovery = session.recovery {
@@ -145,7 +145,7 @@ struct MacDirectTerminalView: View {
                 case .manual: TerminalManualKeySetupView(mac: mac)
                 case .identity: TerminalIdentityGuide(macName: mac.name)
                 case .pro: DirectProView()
-                case .connectionDetails: DirectConnectionInfo(mac: session.mac, activeEndpoint: session.activeEndpoint)
+                case .connectionDetails: DirectConnectionInfo(mac: session.mac, activeEndpoint: session.activeEndpoint, context: session.connectionSummary)
                 }
             }.frame(minWidth: 520).modifier(MacSheetPrivacyCover())
         }

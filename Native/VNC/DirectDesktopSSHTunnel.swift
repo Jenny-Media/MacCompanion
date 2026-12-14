@@ -370,6 +370,18 @@ final class DirectDesktopSSHTunnel: @unchecked Sendable {
     static func failureStage(_ error: Error) -> Int {
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
         if error is DesktopKeyFailure { return 122 }
+        // The coordinator also catches errors from the direct connection
+        // after opening the authenticated SSH parent and forwarded child.
+        if let failure = error as? DesktopProtectedTransport.Failure {
+            switch failure {
+            case .key: return 122
+            case .denied: return 7
+            case .peer: return 145
+            case .retired, .invalidHandshake: return 146
+            }
+        }
+        if error is DesktopControlStream.Failure { return 145 }
+        if error is DesktopMediaSocket.Failure { return 146 }
 #endif
         if error is TerminalSecretStore.HostKeyMismatch { return 112 }
         if let error = error as? TerminalSecretStore.Failure {

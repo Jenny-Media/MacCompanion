@@ -937,23 +937,37 @@ session changes cannot empty or replace the presented issue.
 Remote OSC clipboard reads are denied and writes/URL launches require user action.
 
 The iOS desktop session presents Connection Details in a dismissible sheet.
-Show the active engine and verified status only after the session is ready.
-Keep configured addresses separate from the active address. Desktop and
-recovery details offer **Copy Summary** only on explicit request. Disclose
+Use the same sections for Screen Sharing, Trackpad & Keyboard, Terminal and
+Files, including inline disclosures during login, progress and recovery.
+Lead with the current status or the failure and its recovery advice. Do not
+repeat a status already shown above a disclosure. Show the active engine
+and verified status only after the session is ready. Show display mode, size
+and count only for a ready desktop. Keep the active address visible with its
+saved priority and collapse the other addresses after a successful connection.
+While connecting or after failure, show the saved order with the current
+attempt, each known outcome and its elapsed time alongside its address.
+A borrowed connection does not imply that other addresses were tried.
+Keep ports, stage and other diagnostics in Technical Details. Every Connection
+Details view offers **Copy Summary**, including Terminal login, connection
+progress, recovery, Files and connected sessions. Copy only on explicit
+request while unlocked and active. Disclose
 that it includes Mac names, addresses and the username. Include the selected
 Mac's name, configured addresses, the current route and SSH peer IP when
 known, and only the username submitted for this attempt. Do not resolve an
-address again for copying. Include app version and build, fixed status and
+address again for copying. Expanding or collapsing a section must not affect
+the summary. Include app version and build, fixed status and
 display labels, encryption, numeric resolution, count, ports and the current
 failure stage and locally defined reason where known. For a Standard startup
 timeout the reason can distinguish missing display metadata, mismatched
 dimensions, missing or incomplete pixels and pending presentation using
-only the failed session's counters. Desktop route details and the copied
+only the failed session's counters. Terminal, Files and desktop route details and the copied
 summary may include each saved address's last lookup or TCP outcome and
 elapsed milliseconds from lookup start through socket completion. Use
-monotonic time and fixed local labels. A TCP connection is not evidence
+monotonic time and fixed local labels. Preserve a preferred address's TCP
+timeout when a fallback name cannot be found. A TCP connection is not evidence
 of SSH identity, authentication or a ready desktop. Never include passwords,
-keys, tokens, fingerprints, arbitrary messages, remote content or diagnostic
+keys, tokens, fingerprints, unsubmitted edits, arbitrary messages, paths,
+terminal output, other remote content or diagnostic
 dumps. This exception for user-requested clipboard text does not extend to
 logs or telemetry. Do not carry identifiers, readiness or failure details
 from an earlier attempt into a new one.

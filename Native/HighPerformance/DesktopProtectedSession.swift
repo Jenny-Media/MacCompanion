@@ -68,7 +68,7 @@ import RFBTransport
     }
     var diagnosticCounters: [AnyHashable: Any]! {
         guard let layout = presentedDisplay?.layout else { return [:] }
-        return ["layoutVirtual": true, "layoutCount": 1,
+        return ["layoutVirtual": !layout.mirror, "layoutCount": 1,
                 "framebufferWidth": layout.width, "framebufferHeight": layout.height,
                 "layoutWidth": layout.width, "layoutHeight": layout.height]
     }
@@ -117,7 +117,7 @@ import RFBTransport
         let view: [String: Any] = ["id": 1, "title": "Display 1",
             "pixelWidth": layout.width, "pixelHeight": layout.height,
             "x": 0, "y": 0, "width": 1, "height": 1]
-        return ["virtual": true, "aspectRatio": Double(layout.width) / Double(layout.height),
+        return ["virtual": !layout.mirror, "aspectRatio": Double(layout.width) / Double(layout.height),
                 "backingScale": layout.scale, "views": [view]]
     }
     func requestDesktopSizePreset(_ preset: Int) -> Bool { false }
@@ -126,7 +126,7 @@ import RFBTransport
     private var displayChange: Task<Void, Never>?
     private var changeTimeout: Task<Void, Never>?
     private var releasedSelection: HighPerformanceRoute.Eligibility?
-    var requiresTrackpadConfirmation: Bool { recoveryPolicy?.replacement.stagesReplacement == true }
+    var requiresTrackpadConfirmation: Bool { recoveryPolicy?.replacement.stagesReplacement == true && !startup.layout.mirror }
     func consumeTrackpadRelease() -> Bool {
         guard let selected = releasedSelection else { return false }
         releasedSelection = nil

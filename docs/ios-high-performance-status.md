@@ -19,7 +19,7 @@ production login store are part of the experiment.
 
 ## Mac Companion iPhone trial
 
-The signed trial uses the existing Virtual Display action. It considers
+The signed trial uses Virtual Display and Mirror Mac Screen. It considers
 the Mac selected by the user on the iPhone's local Wi-Fi link. All five
 virtual presets are eligible. The three fixed sizes stay unchanged.
 The two device presets use the nearest compatible dimensions for the
@@ -30,7 +30,7 @@ independent of a tap shortcut that may explicitly request Mirror.
 Use **Connection Details** to read the active engine once the first
 desktop is visible. Confirm motion, deliberate pointer input and normal
 disconnect. Check the Mac's display, speakers and local usability again.
-The mini may blank during the session. The app has no automatic pointer
+Virtual Display can blank the Mac. The app has no automatic pointer
 movement, brightness threshold, run timer or stored probe login.
 
 The [device policy](../Native/HighPerformance/DesktopDeviceTrial.swift)
@@ -60,11 +60,20 @@ child supplies the Screen Sharing key for this attempt. A changed key,
 loss of the selected path during startup or failed authentication stops
 the attempt. The [post-237 development changes](#recovery-after-build-237)
 allow one verified startup fallback and one protected foreground return
-under different conditions. Fresh Mirror, Trackpad, custom-port and
+under different conditions. Trackpad, custom-port and
 unsupported route requests continue to use Standard.
 
+Build 240 adds [native mirroring](../spec/capability-protocol/v0/ios-high-performance.md#mirroring-the-physical-desktop-in-development)
+to the iPhone development trial. Only a fresh Mirror intent can bind the
+original capture. It never sends a virtual display request. The first
+protected layout determines the native pixel size, independently of
+the saved virtual preset. Trackpad retains its Standard connection.
+Live hardware checks still need to confirm that the monitor stays lit,
+the local speakers keep working, input aligns at different scales and
+switching back releases the previous desktop.
+
 The [trial rule tests](../Experiments/HighPerformanceRouteProbe/Tests/DeviceTrialRules.swift)
-passed 41 indexed decisions including all presets, scoped IPv6, changed
+cover 44 indexed decisions including all presets, scoped IPv6, changed
 addresses, mismatched interfaces and per-attempt proof. The device
 builder rejected ten malformed configurations. Run the checks with a
 scratch directory in `$W` and stable Xcode.

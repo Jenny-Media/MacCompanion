@@ -126,7 +126,7 @@ struct DirectFilesView: View {
             .sheet(item: $sheet) { destination in
                 switch destination {
                 case .connectionDetails:
-                    DirectConnectionInfo(mac: mac, activeEndpoint: session.activeEndpoint)
+                    DirectConnectionInfo(mac: mac, activeEndpoint: session.activeEndpoint, context: session.connectionSummary)
                         #if os(macOS)
                         .modifier(MacSheetPrivacyCover())
                         #else
