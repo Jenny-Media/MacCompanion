@@ -1,6 +1,6 @@
 # Automatic High Performance readiness
 
-Updated 13 December 2026. The shipping client still uses Standard. The
+Updated 14 December 2026. The shipping client still uses Standard. The
 [conditional route contract](../spec/capability-protocol/v0/ios-high-performance.md)
 starts with no admitted configurations. Key and engine choices must be made
 again on each new launch. No changes to the macOS handoff, legacy grants or
@@ -17,12 +17,14 @@ production login store are part of the experiment.
 | 6 | The shared iOS viewer has a Standard implementation and a [development session with protected input](#protected-viewer-input). Adaptive virtual sizes match the pinned engine. Require live video, input and cursor integration, all launch routes and controls, interruption, recovery, Files and host restoration on devices. |
 | 7 | [Local rollback checks](#release-measurements-and-rollback) cover the Standard configuration. Physical network, performance, energy, host cleanup and rollback on existing installations remain open. Require final stable validation, sequential phone, iPad and Duo coverage, device builds, dependency, cloud, privacy and compliance review. External distribution requires separate authorization. |
 
-## Mac Companion iPhone trial
+## Mac Companion device trial
 
-The signed trial uses Virtual Display and Mirror Mac Screen. It considers
-the Mac selected by the user on the iPhone's local Wi-Fi link. All five
-virtual presets are eligible. The three fixed sizes stay unchanged.
-The two device presets use the nearest compatible dimensions for the
+The signed development trial uses Virtual Display and Mirror Mac Screen.
+Build 243 adds iPad to the iPhone trial. It considers the selected Mac
+on the device's local Wi-Fi link. Both devices support the three fixed
+sizes and Device Landscape. Device Portrait is available on iPhone.
+Rotating an iPad refits the viewport without changing the Mac's desktop.
+The device presets use the nearest compatible dimensions for the
 protected request while retaining the original viewport for Standard.
 Missing required viewport data or an unsupported size selects Standard.
 From **My Macs**, the Mac's menu has a **Virtual Display** action
@@ -73,8 +75,8 @@ the local speakers keep working, input aligns at different scales and
 switching back releases the previous desktop.
 
 The [trial rule tests](../Experiments/HighPerformanceRouteProbe/Tests/DeviceTrialRules.swift)
-cover 44 indexed decisions including all presets, scoped IPv6, changed
-addresses, mismatched interfaces and per-attempt proof. The device
+cover 55 indexed decisions including both device families, all presets,
+scoped IPv6, changed addresses, mismatched interfaces and per-attempt proof. The device
 builder rejected ten malformed configurations. Run the checks with a
 scratch directory in `$W` and stable Xcode.
 
@@ -448,7 +450,7 @@ A later connection failed and worked on retry. Switching between
 landscape and portrait then showed the generic desktop startup error.
 There was no stage trace for those attempts.
 
-The iPhone trial cannot confirm physical display restoration. Even a
+The device trial cannot confirm physical display restoration. Even a
 successful protected release therefore stopped a confirmed size change
 before the next connection. The earlier hosted tests provided a positive
 restoration signal. Using the actual phone policy reproduced the stop for
@@ -872,7 +874,7 @@ test network does not reproduce a physical iPhone's Wi-Fi or VPN routing.
 ### Recovery after build 237
 
 These changes are in the development trial. The shipping app remains on
-Standard. See the [replacement rules](../spec/capability-protocol/v0/ios-high-performance.md#evidence-for-a-replacement-in-the-iphone-trial).
+Standard. See the [replacement rules](../spec/capability-protocol/v0/ios-high-performance.md#evidence-for-a-replacement-in-the-device-trial).
 Before presentation the coordinator can replace an unavailable stream
 once on the same SSH connection. It checks the original request and
 viewport again, joins media and input shutdown, and requires a fresh
@@ -882,8 +884,11 @@ appear after decoding still stops the attempt.
 
 The initial silence window starts when UDP is ready and ends on authenticated
 capture. The old twelve-second window could outlast the ten-second control
-read. The trial uses 1.5 seconds and a separate ten-second presentation
-budget. Measure these windows on physical networks before release.
+read. Build 238 used 1.5 seconds. Build 243 allows one second plus
+twice the duration of this launch's SSH reference exchange, up to 1.5
+seconds. If timing is unavailable the full window applies. The separate
+ten-second presentation budget is unchanged. Measure these windows on
+physical networks before release.
 
 The iPhone 17 simulator and signed-in, host-only macOS guest produced
 the following results.
@@ -980,6 +985,80 @@ from the app. The controlled test also checks a subsequent authenticated
 cursor update, picture and input. Confirm visible video and pointer
 response on the iPhone. Whether the phone saw identical settings or a
 different announcement remains unknown.
+
+### Build 243 simulator and guest checks
+
+The iPhone 17 and 13-inch iPad Pro M5 simulators connected sequentially
+to a signed-in macOS 26.6.2 guest on a host-only network. The guest
+tests supply LAN eligibility. The indexed device tests separately check
+eligibility, including rejection of unsupported hardware, changed paths
+and unverified hosts.
+
+| Fresh read-only previews | Correct size | Median first picture | Longest |
+|---|---:|---:|---:|
+| iPhone Virtual Display, five presets | 10/10 | 2.419 s | 3.085 s |
+| iPad Virtual Display, four presets | 12/12 | 2.392 s | 3.348 s |
+| iPad Mirror, native size | 12/12 | 0.840 s | 1.506 s |
+
+The read-only preview showed decoded frames with input disabled. All 31
+checks between starts found the previous session, viewer, coordinator
+and preview released. Separate interactive checks used simulated
+presentation callbacks on complete decoded frames. The Mac ran the real
+Screen Sharing session. The simulator cannot confirm physical presentation.
+
+* Five iPhone and four iPad size changes each kept the new desktop
+  open for at least eight seconds. The iPhone also held Mirror, Virtual
+  Display and Mirror again for 15 seconds each.
+* Requesting landscape from inside the hosted test left the iPad scene
+  in portrait. A separate UI test rotated the simulator itself six times
+  per session. One Virtual Display session and three Mirror sessions
+  kept a single High Performance connection across all six rotations.
+  The viewer bounds followed the device. The Mac stayed at 2560 × 1600.
+* On both devices a missing first address reached the next saved address.
+  A busy UDP port or failed initial decoder brought up Standard. Inactivity
+  removed the preview. After a forced presentation timeout, two rapid
+  Reconnect taps started one replacement and delivered a fresh preview.
+* With the preferred address unavailable and a busy UDP port, the phone
+  completed four more rotations on Standard. A concurrent Files read
+  continued across each change. The guest's original display size was
+  first observed again 13.6 seconds after this batch.
+
+**Open issue with Mirror startup.** In a separate iPad UI run SSH
+connected, but protected setup ended at stage 146 before UDP readiness.
+The trial did not downgrade after an ambiguous handshake. The counters
+available on that run cannot distinguish the underlying causes. Two
+subsequent instrumented sessions and the twelve fresh previews above
+passed. Earlier UI runs missed the initial or final status label. They
+are inconclusive and excluded from the successful rotations. Repeat
+fresh Mirror starts and switches after Standard on physical devices.
+
+For the network comparison an isolated simulator build delayed receiver
+setup or restricted the receive buffer. All six delayed starts kept High
+Performance. All six starts with silent UDP opened Standard on the same
+verified SSH parent. The test used one fixed-window control, one adaptive
+run and one adaptive run with a missing preferred address per simulator.
+Each cell below measures UDP readiness to the start of Standard. It
+excludes DNS, SSH login and drawing the Standard desktop.
+
+| Simulator | Previous window | Adaptive window | Adaptive on second address |
+|---|---:|---:|---:|
+| iPhone | 1.508 s | 1.020 s | 1.013 s |
+| iPad | 1.505 s | 1.015 s | 1.021 s |
+
+With a working preferred address, the adaptive runs reached a usable
+Standard desktop in about 5.1 seconds. A missing preferred address added
+about five seconds. Some delayed High Performance starts immediately
+following Standard took 17–18 seconds including the guest's display
+retirement interval. Keep this separate from the silence deadline.
+The sample sizes establish behavior on this guest only.
+
+Before and after each batch, the test compared the guest's display
+geometry, default audio output availability, volume and mute state.
+Virtual Display muted the guest during a live check. Each completed
+batch returned to the original display and audio settings. A virtual
+machine cannot verify light from a monitor or sound from a speaker.
+Check both on hardware, including after cancellation, switching,
+background return and disconnect.
 
 ## Isolated probe repeatability
 
@@ -1124,7 +1203,7 @@ captures the viewer's preset and viewport before SSH opens. The user still
 starts one connection. After SSH verification it uses the same parent and
 first child for selection. An eligible attempt consumes that child only for
 the key query. An allowed fallback opens a new child after retirement.
-Only the [signed iPhone trial](#mac-companion-iphone-trial) supplies a
+Only the [signed device trial](#mac-companion-device-trial) supplies a
 policy outside hosted tests. Production has no engine dependency, new
 setting or remembered route.
 
@@ -1135,7 +1214,7 @@ query, login, cleanup or first presentation stops the pending attempt.
 An established healthy stream stays on its current engine. Foreground
 recovery evaluates the path again before waiting for the Mac to recover.
 See the [simulated path checks](../Experiments/HighPerformanceRouteProbe/EVIDENCE.md#network-changes-during-startup-and-return).
-The iPhone trial observes Wi-Fi and checks the connected peer against the
+The device trial observes Wi-Fi and checks the connected peer against the
 active interface subnet. Physical LAN and VPN transitions remain unverified.
 
 The [hosted action tests](../Experiments/HighPerformanceRouteProbe/EVIDENCE.md#development-coordinator)
@@ -1376,7 +1455,7 @@ Trackpad & Keyboard also require confirmation. A new transfer without a
 warning, stale size, owner replacement or access loss invalidates a request.
 The viewer waits for protected release, closed media sockets and drained
 input and video. It rechecks ownership, path, access and the requested
-size. The iPhone trial can then reconnect for a confirmed virtual size
+size. The device trial can then reconnect for a confirmed virtual size
 change without waiting for the physical display to light up between
 sessions. This is not evidence of physical display or speaker recovery.
 Mirror waits for a new nonvirtual layout and matching Standard picture.

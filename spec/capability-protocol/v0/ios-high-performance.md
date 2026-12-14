@@ -319,9 +319,11 @@ positive evidence for each category. A generic timeout, dark pixels, unknown
 failure, partial handshake or ambiguous session decision is insufficient.
 Bound the no-media interval from protected configuration and UDP readiness.
 Give authenticated decode and display progress their own bounded interval.
-In the trial use a 1.5 second initial media window after UDP readiness,
-shorter than the ten-second control read budget. Positive capture cancels
-that window. Preserve the separate ten-second display and decoder budget.
+For a fresh local trial, time the current SSH reference exchange. After UDP
+readiness allow one second plus twice that elapsed time, capped at 1.5 seconds,
+for initial capture. Use the full 1.5 seconds if timing is unavailable. Never
+reuse a measurement across attempts. This timer can only request the existing
+verified silent-media handoff. Positive capture cancels that window. Preserve the separate ten-second display and decoder budget.
 Set production budgets from paired physical measurements.
 
 Reject changed, missing or malformed keys, substituted peers, rejected or
@@ -838,7 +840,7 @@ Never replay a delivered position with a shape change. Leave viewport,
 settling time and local aim decisions with the common viewer. Unsolicited
 cursor records still require validation and cannot enable an overlay.
 
-### Evidence for a replacement in the iPhone trial
+### Evidence for a replacement in the device trial
 
 The owner distinguishes an unchanged desktop, a continuing virtual
 desktop and a request for a physical desktop. Do not set a general
@@ -917,13 +919,13 @@ confirmation after owner replacement, inactivity, access loss, a change
 in the target geometry or a newly active transfer without a warning.
 Before releasing the SSH parent, fence input, retire the picture, finish
 protected display release and join the old stream. Require separate host
-cleanup confirmation or the scoped iPhone evidence described above.
+cleanup confirmation or the scoped device evidence described above.
 Never authorize a replacement merely because a timer elapsed.
 Recheck intent, identity, geometry, foreground and access
 after waiting. On uncertainty terminate the change without automatic
 retry or a preference write.
 
-In the iPhone trial, a confirmed switch between virtual sizes continues
+In the device trial, a confirmed switch between virtual sizes continues
 the user's request for a virtual desktop. It does not require the physical
 display to be visible between sizes. Require the active, verified owner,
 successful protected release of its presented display, drained video and
@@ -987,7 +989,7 @@ Only the first presentation of the confirmed target can complete a pending
 display change and publish readiness. A later failure uses recovery.
 Release pending login material on success, failure, cancellation or handoff.
 
-### iPhone development trial
+### iPhone and iPad development trial
 
 Require the signed Debug transport QA target and its separate build flag.
 Never include a test address, hostname or address digest in its configuration.
@@ -998,8 +1000,11 @@ Never import the probe's login or approval. Require a live authenticated
 SSH parent for that same Mac before examining the route.
 
 Limit the trial to fresh Mirror or Virtual Display with hardware HEVC, normal
-ports and the current local Wi-Fi subnet. Consider all five existing
-presets. Require the resolved virtual geometry to fit the
+ports and the current local Wi-Fi subnet. Allow only iPhone and iPad.
+Offer the existing preset list for that device. Both support Larger Text,
+Balanced, More Space and Device Landscape. Device Portrait remains iPhone-only.
+On iPad rotation refits the viewport without changing the remote display.
+Use the same verification, release and replacement rules for both devices. Require the resolved virtual geometry to fit the
 protected profile before consuming the SSH child. Keep unknown presets,
 missing required viewport geometry and unrepresentable sizes on Standard.
 Apply the same rule to saved addresses, local hostnames, aliases and

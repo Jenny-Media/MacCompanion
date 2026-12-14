@@ -122,8 +122,75 @@
       "expected": "standard"
     },
     {
-      "name": "notPhone",
-      "phone": false,
+      "name": "unsupportedDevice",
+      "device": "other",
+      "expected": "standard"
+    },
+    {
+      "name": "padLargerText",
+      "device": "pad",
+      "preset": 1,
+      "expected": "attempt"
+    },
+    {
+      "name": "padBalanced",
+      "device": "pad",
+      "preset": 2,
+      "expected": "attempt"
+    },
+    {
+      "name": "padMoreSpace",
+      "device": "pad",
+      "preset": 3,
+      "expected": "attempt"
+    },
+    {
+      "name": "padLandscape",
+      "device": "pad",
+      "preset": 4,
+      "expected": "attempt"
+    },
+    {
+      "name": "padPortrait",
+      "device": "pad",
+      "preset": 5,
+      "expected": "standard"
+    },
+    {
+      "name": "padMirror",
+      "device": "pad",
+      "preset": 0,
+      "mirror": true,
+      "expected": "attempt"
+    },
+    {
+      "name": "padNoHEVC",
+      "device": "pad",
+      "decoder": false,
+      "expected": "standard"
+    },
+    {
+      "name": "padNoWiFi",
+      "device": "pad",
+      "wifi": false,
+      "expected": "standard"
+    },
+    {
+      "name": "padNonstandardPort",
+      "device": "pad",
+      "ssh": 2222,
+      "expected": "standard"
+    },
+    {
+      "name": "padUnverified",
+      "device": "pad",
+      "verified": false,
+      "expected": "stop"
+    },
+    {
+      "name": "padPathChanged",
+      "device": "pad",
+      "pathChanged": true,
       "expected": "standard"
     },
     {

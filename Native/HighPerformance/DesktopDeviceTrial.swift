@@ -17,15 +17,18 @@ struct DesktopTrialPath<Path: Equatable> {
 /// previously observed IP is an input to the decision.
 struct DesktopTrialAdmission {
     enum Decision: String { case standard, stop, attempt }
+    enum Device: String, Decodable { case phone, pad, other }
     let selectedMac: UUID
     private var verifiedMac: UUID?
 
     init(selectedMac: UUID) { self.selectedMac = selectedMac }
 
-    static func eligible(phone: Bool, preset: Int, hevc: Bool, ssh: Int, screen: Int, mirror: Bool = false) -> Bool {
+    static func eligible(device: Device, preset: Int, hevc: Bool, ssh: Int, screen: Int, mirror: Bool = false) -> Bool {
         // Request separately checks the actual viewport and exact codec geometry.
-        guard let code = Int32(exactly: preset) else { return false }
-        return phone && (mirror ? preset == 0 : CompanionVNCDesktopPresetValid(code)) && hevc && ssh == 22 && screen == 5900
+        guard device != .other, hevc, ssh == 22, screen == 5900,
+              let code = Int32(exactly: preset) else { return false }
+        if mirror { return preset == 0 }
+        return CompanionVNCDesktopPresetValid(code) && (device == .phone || code != CompanionVNCDesktopPortrait)
     }
 
     mutating func didVerifyHost(for mac: UUID) { verifiedMac = mac }
@@ -76,7 +79,12 @@ import Network
         guard let viewer, !viewer.inputOnly else { print("DesktopGate viewer"); return nil }
         let preset = viewer.freshVideoPreset
         let hevc = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
-        guard DesktopTrialAdmission.eligible(phone: UIDevice.current.userInterfaceIdiom == .phone,
+        let device: DesktopTrialAdmission.Device = switch UIDevice.current.userInterfaceIdiom {
+        case .phone: .phone
+        case .pad: .pad
+        default: .other
+        }
+        guard DesktopTrialAdmission.eligible(device: device,
                   preset: preset, hevc: hevc, ssh: sshPort, screen: screenPort, mirror: viewer.freshVideoMirror) else {
             if preset == 0 { print("DesktopGate noFreshDesktop") }
             else { print(hevc ? "DesktopGate profile" : "DesktopGate decoder") }

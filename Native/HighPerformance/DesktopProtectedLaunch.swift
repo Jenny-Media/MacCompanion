@@ -17,13 +17,20 @@ import UIKit
         var makeRenderer: @MainActor (HighPerformanceLayout) -> HighPerformanceVideo.Renderer? = {
             HighPerformanceVideo.Renderer($0)
         }
-        // Exercise the same post-presentation rules in hosted QA as on the phone.
+        // Exercise the same post-presentation rules in hosted QA as on both devices.
         static func phoneTrial(eligibility: @escaping @MainActor () -> HighPerformanceRoute.Eligibility?) -> Self {
             // Silence must be adjudicated before the idle control read
             // expires. Capture cancels this timer before any display change.
             .init(eligibility: eligibility, replacement: .staged,
                   setup: .seconds(25), operation: .seconds(10), media: .milliseconds(1_500),
                   presentation: .seconds(10), cleanup: .seconds(4))
+        }
+        /// Only shorten the initial silence window on a responsive local route.
+        /// Presentation, authentication and cleanup retain independent deadlines.
+        func initialMediaBudget(network: HighPerformanceRoute.Network, reference: Duration?) -> Duration {
+            guard replacement.stagesReplacement, network == .validatedLAN,
+                  let reference, reference >= .zero, reference < .milliseconds(250) else { return media }
+            return min(media, .seconds(1) + reference * 2)
         }
 #if targetEnvironment(simulator)
         var loopbackSocket: ((SocketAddress, Int) throws -> DesktopMediaSocket)?
@@ -118,6 +125,11 @@ import UIKit
         let deadline = ContinuousClock.now + policy.setup
         let launch: HighPerformanceStartup.Launch
         let network: DesktopLaunchMetrics.Route = eligibility.network == .validatedVPN ? .vpn : .lan
+        var referenceStart: ContinuousClock.Instant?
+        func beforeQuery() {
+            referenceStart = .now
+            metrics?.selecting(network)
+        }
 #if targetEnvironment(simulator)
         if let socket = policy.loopbackSocket {
             metrics?.selecting(.loopback)
@@ -125,17 +137,19 @@ import UIKit
                 child: child, owner: owner, layout: request.layout, make: socket, isCurrent: live))
         } else {
             launch = try await HighPerformanceStartup.prepare(child: child, owner: owner, layout: request.layout,
-                conditions: eligibility, deadline: deadline, beforeQuery: { metrics?.selecting(network) },
+                conditions: eligibility, deadline: deadline, beforeQuery: beforeQuery,
                 portsBusy: { metrics?.fallback(.portsBusy) }, isCurrent: live)
         }
 #else
         launch = try await HighPerformanceStartup.prepare(child: child, owner: owner, layout: request.layout,
-            conditions: eligibility, deadline: deadline, beforeQuery: { metrics?.selecting(network) },
+            conditions: eligibility, deadline: deadline, beforeQuery: beforeQuery,
             portsBusy: { metrics?.fallback(.portsBusy) }, isCurrent: live)
 #endif
         guard current, !Task.isCancelled else { throw CancellationError() }
         guard case let .highPerformance(startup) = launch else { return false }
         startup.metrics = metrics
+        let mediaBudget = policy.initialMediaBudget(network: eligibility.network,
+            reference: referenceStart.map { $0.duration(to: .now) })
         metrics?.mark(.referenceClosed)
         if case .retiring = startup.phase { metrics?.fallback(.standardOnly) }
         let session = DesktopProtectedSession(startup: startup, observePresentation: policy.observePresentation)
@@ -165,7 +179,7 @@ import UIKit
             startup.returnEnded = { [weak self] in self?.failed() }
             do {
                 try await startup.connectProtected(password: password, until: deadline, operationBudget: policy.operation,
-                    mediaBudget: policy.media, presentationBudget: policy.presentation,
+                    mediaBudget: mediaBudget, presentationBudget: policy.presentation,
                     presenting: target, onMediaUnavailable: handoff)
                 return true
             } catch DesktopControlStream.Failure.refused {

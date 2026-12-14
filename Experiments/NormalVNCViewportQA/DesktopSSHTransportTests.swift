@@ -3272,6 +3272,28 @@ extension DesktopSSHTransportTests {
         XCTAssertEqual([base[last], base[last + 1], base[last + 2]], [30, 90, 180])
     }
 
+    func testInitialSilenceBudgetUsesOnlyTheCurrentLocalReference() {
+        let policy = DesktopProtectedLaunch.Policy.phoneTrial { nil }
+        for (sample, expected) in [(0, 1000), (20, 1040), (240, 1480), (250, 1500), (1700, 1500), (-1, 1500)] {
+            XCTAssertEqual(policy.initialMediaBudget(network: .validatedLAN, reference: .milliseconds(sample)),
+                           .milliseconds(expected))
+        }
+        XCTAssertEqual(policy.initialMediaBudget(network: .validatedLAN, reference: nil), .milliseconds(1500))
+        XCTAssertEqual(policy.initialMediaBudget(network: .validatedVPN, reference: .milliseconds(1)), .milliseconds(1500))
+        XCTAssertEqual(policy.initialMediaBudget(network: .untested, reference: .milliseconds(1)), .milliseconds(1500))
+        XCTAssertEqual(policy.presentation, .seconds(10))
+        XCTAssertEqual(policy.cleanup, .seconds(4))
+
+        let independent = DesktopProtectedLaunch.Policy(eligibility: { nil }, replacement: .independent { true },
+            setup: policy.setup, operation: policy.operation, media: policy.media,
+            presentation: policy.presentation, cleanup: policy.cleanup)
+        XCTAssertEqual(independent.initialMediaBudget(network: .validatedLAN, reference: .zero), policy.media)
+        let shorter = DesktopProtectedLaunch.Policy(eligibility: { nil }, replacement: .staged,
+            setup: policy.setup, operation: policy.operation, media: .milliseconds(700),
+            presentation: policy.presentation, cleanup: policy.cleanup)
+        XCTAssertEqual(shorter.initialMediaBudget(network: .validatedLAN, reference: .zero), shorter.media)
+    }
+
     func testPhoneTrialReplacements() async throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
         let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))

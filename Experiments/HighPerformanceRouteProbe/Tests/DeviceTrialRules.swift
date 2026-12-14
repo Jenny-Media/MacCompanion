@@ -7,7 +7,8 @@ import Foundation
 
     private struct Case: Decodable {
         let name, expected: String
-        let phone, decoder, verified, active, wifi, pathChanged, mirror: Bool?
+        let device: Rule.Device?
+        let decoder, verified, active, wifi, pathChanged, mirror: Bool?
         let pathUpdates: [Int]?
         let preset, ssh, screen, prefix: Int?
         let scope, interface: UInt32?
@@ -23,7 +24,7 @@ import Foundation
     }
 
     private static func check(_ item: Case) -> Rule.Decision {
-        guard Rule.eligible(phone: item.phone ?? true, preset: item.preset ?? 2,
+        guard Rule.eligible(device: item.device ?? .phone, preset: item.preset ?? 2,
                             hevc: item.decoder ?? true, ssh: item.ssh ?? 22, screen: item.screen ?? 5900,
                             mirror: item.mirror ?? false)
         else { return .standard }
@@ -65,7 +66,7 @@ import Foundation
         precondition(entries.count == 1)
         let profile = try decoder.decode(Profile.self, from: Data(contentsOf: folder.appendingPathComponent(entries[0].path)))
         let cases = profile.deviceTrial
-        precondition(profile.defaultAdmission.isEmpty && cases.count == 44 && Set(cases.map(\.name)).count == cases.count)
+        precondition(profile.defaultAdmission.isEmpty && cases.count == 55 && Set(cases.map(\.name)).count == cases.count)
         for item in cases { precondition(check(item).rawValue == item.expected, item.name) }
         // A proof cannot move between two launches of the very same saved Mac.
         let id = UUID()
