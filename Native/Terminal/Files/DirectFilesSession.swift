@@ -125,6 +125,7 @@ private final class DirectFilesBackgroundObservation: @unchecked Sendable {
     private(set) var attemptingAddress: String?
     private var attemptedAddresses: [String] = []
     private var routeReports: [String: DirectRouteReport] = [:]
+    private var technicalDetails = DirectTechnicalDetailsState()
     var connectionSummary: DirectConnectionSummary {
         let status: DirectConnectionSummary.Status = switch phase {
         case .signIn: .idle
@@ -140,10 +141,11 @@ private final class DirectFilesBackgroundObservation: @unchecked Sendable {
         }
         return .init(service: .files, status: status, username: account,
                      attempted: attemptedAddresses, reports: routeReports, failure: reason,
-                     trying: attemptingAddress)
+                     trying: attemptingAddress, technicalDetails: technicalDetails)
     }
     private var routeFailure: DirectRecoveryNotice.Reason?
     private func clearRouteDetails() {
+        technicalDetails = .init()
         attemptedAddresses = []
         routeReports = [:]
         routeFailure = nil

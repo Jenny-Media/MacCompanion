@@ -35,7 +35,7 @@ final class RecoveryActionsUITests: XCTestCase {
         let app = launch("replace-issue")
         XCTAssertTrue(app.buttons["terminal-login-details"].waitForExistence(timeout: 10))
         app.buttons["terminal-login-details"].tap()
-        openTechnicalDetails(app)
+        XCTAssertTrue(app.staticTexts["SSH port, 2222"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Stage, Original stage"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Stage, Replacement stage"].waitForExistence(timeout: 12))
         XCTAssertFalse(app.staticTexts["Stage, Original stage"].exists)
@@ -49,12 +49,45 @@ final class RecoveryActionsUITests: XCTestCase {
         XCTAssertTrue(app.buttons["terminal-connect"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["terminal-login-details"].exists)
         app.buttons["terminal-login-details"].tap()
-        openTechnicalDetails(app)
+        XCTAssertTrue(app.buttons["connection-copy-summary"].waitForExistence(timeout: 5))
         XCTAssertTrue(address("synthetic.local", role: "Preferred", in: app).waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["SSH port, 2222"].exists)
         XCTAssertFalse(app.staticTexts["Issue Details"].exists)
         XCTAssertFalse(app.navigationBars["Connection Issue"].exists)
         XCTAssertFalse(app.buttons["terminal-change-login"].exists)
+    }
+    @MainActor func testTechnicalDetailsAutoExpandAndRespectCollapseWithinAnAttempt() {
+        let app = launch("inline-details")
+        let details = app.buttons["terminal-login-details"]
+        let technical = app.buttons["connection-technical-details"]
+        let copy = app.buttons["connection-copy-summary"]
+        let port = app.staticTexts["SSH port, 2222"]
+        XCTAssertTrue(details.waitForExistence(timeout: 10))
+        details.tap()
+        XCTAssertTrue(technical.waitForExistence(timeout: 5))
+        XCTAssertFalse(port.exists)
+        app.buttons["Simulate Authentication Failure"].tap()
+        XCTAssertTrue(port.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Stage, Authentication stage"].exists)
+        for _ in 0..<4 where !technical.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertLessThan(copy.frame.minY, technical.frame.minY)
+        capture(app, "technical-details-after-failure")
+        technical.tap()
+        XCTAssertTrue(port.waitForNonExistence(timeout: 3))
+        app.buttons["Simulate Transport Failure"].tap()
+        XCTAssertFalse(port.exists)
+        for _ in 0..<4 where !details.isHittable { app.scrollViews.firstMatch.swipeDown() }
+        details.tap()
+        XCTAssertTrue(technical.waitForNonExistence(timeout: 3))
+        details.tap()
+        XCTAssertTrue(technical.waitForExistence(timeout: 5))
+        XCTAssertFalse(port.exists)
+        for _ in 0..<4 where !copy.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        copy.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == %@", "Copied")).firstMatch.waitForExistence(timeout: 2))
+        XCTAssertFalse(port.exists)
+        openTechnicalDetails(app)
+        XCTAssertTrue(app.staticTexts["Stage, Replacement stage"].waitForExistence(timeout: 3))
     }
     @MainActor func testExpandedConnectionDetailsPersistThroughRecoveryAndLoginEditing() {
         let app = launch("inline-details")

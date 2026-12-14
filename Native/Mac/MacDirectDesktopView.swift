@@ -38,9 +38,10 @@ struct MacDirectDesktopView: View {
                         DirectConnectionDetailsRows(mac: mac, desktop: true,
                             context: .init(service: .desktop,
                                 status: session.connecting ? .connecting : session.recovery == nil ? .idle : .stopped,
-                                failure: session.recovery?.reason), notice: session.recovery)
+                                failure: session.recovery?.reason, technicalDetails: session.technicalDetails),
+                            notice: session.recovery)
                     }
-                        .font(.subheadline).disabled(session.connecting)
+                    .font(.subheadline)
                     if let notice = issue ?? session.recovery {
                         DirectRecoveryCard(notice: notice, primary: notice.reason == .savedDataUnavailable
                             ? .init(title: "Retry Saved Login", perform: loadLogin) : nil)

@@ -764,6 +764,12 @@ struct DirectRouteReport: Equatable {
     }
 }
 
+/// Shared by the presentations of one attempt, even when the enclosing
+/// disclosure or sheet removes its content. Never saved or sent to the clipboard.
+@Observable final class DirectTechnicalDetailsState {
+    var userChoice: Bool?
+}
+
 /// Explicitly submitted account and local route metadata only. This value
 /// has no reference to a credential draft, key, terminal buffer or a raw error.
 struct DirectConnectionSummary {
@@ -783,6 +789,16 @@ struct DirectConnectionSummary {
     var display: String?
     var resolution: String?
     var displayCount = 0
+    var technicalDetails = DirectTechnicalDetailsState()
+
+    func technicalDetailsExpanded(notice: DirectRecoveryNotice? = nil) -> Bool {
+        if let choice = technicalDetails.userChoice { return choice }
+        // Inline recovery can precede a transport summary. A failed address
+        // alone is not a failed attempt while fallback is still in progress.
+        let reason = failure ?? notice?.reason
+        guard reason != .connectionCancelled, reason != .setupVerified else { return false }
+        return status == .stopped || (status == .idle && reason != nil)
+    }
 
     private static func lineValue(_ value: String?) -> String? {
         guard let value else { return nil }
@@ -1117,7 +1133,10 @@ struct DirectConnectionDetailsContent: View {
 
     private var technical: some View {
         DirectDetailsGroup(inline: inline) {
-            DisclosureGroup {
+            DisclosureGroup(isExpanded: Binding(
+                get: { summary.technicalDetailsExpanded(notice: notice) },
+                set: { summary.technicalDetails.userChoice = $0 }
+            )) {
                 VStack(alignment: .leading, spacing: 0) {
                     if let sshPort { Divider(); field("SSH port", String(sshPort)) }
                     #if os(macOS)
@@ -1154,7 +1173,6 @@ struct DirectConnectionDetailsContent: View {
             if !addresses.isEmpty || active != nil { connection }
             display
             if inline { Divider() }
-            technical
             VStack(spacing: 5) {
                 DirectSummaryButton(identifier: copyDesktop == nil ? "connection-copy-summary" : "desktop-copy-summary") {
                     if let copyDesktop { return copyDesktop() }
@@ -1171,6 +1189,7 @@ struct DirectConnectionDetailsContent: View {
                 .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 18))
                 DirectSummaryDisclosure()
             }
+            technical
         }.font(inline ? .subheadline : .body)
     }
 }
@@ -1470,6 +1489,7 @@ struct TerminalServerTrustView: View {
 /// Build the clipboard text from explicit fields, never the rendered rows,
 /// a credential object, or transport error text.
 @objc(DesktopConnectionSnapshot) @MainActor final class DesktopConnectionSnapshot: NSObject {
+    let technicalDetails: DirectTechnicalDetailsState
     let attemptedAddresses: [String]
     let routeReports: [String: DirectRouteReport]
     let engine: String?
@@ -1494,6 +1514,7 @@ struct TerminalServerTrustView: View {
                sshPort: Int, screenPort: Int, stage: NSNumber?, macName: String?, username: String?,
                peerIP: String?, hadFrame: Bool, progress: DirectConnectionProgressState? = nil, startupWait: DesktopStartupWait = .unknown) {
         let connected = ready && stage == nil
+        self.technicalDetails = progress?.technicalDetails ?? .init()
         let attempts = progress?.attemptedAddresses ?? []
         self.inputOnly = inputOnly
         self.attemptedAddresses = connected || stage != nil ? addresses.filter(attempts.contains) : []
@@ -1573,7 +1594,8 @@ struct DesktopDetailsContent: View {
             attempted: snapshot.attemptedAddresses, reports: snapshot.routeReports,
             stage: snapshot.stage.map(String.init), encrypted: connected ? true : nil,
             engine: snapshot.inputOnly ? nil : snapshot.engine, display: snapshot.display,
-            resolution: snapshot.resolution, displayCount: snapshot.displayCount)
+            resolution: snapshot.resolution, displayCount: snapshot.displayCount,
+            technicalDetails: snapshot.technicalDetails)
         DirectConnectionDetailsContent(summary: summary, name: snapshot.macName ?? "Mac",
             addresses: snapshot.addresses, activeAddress: snapshot.activeAddress,
             sshPort: snapshot.sshPort, screenPort: snapshot.screenPort,

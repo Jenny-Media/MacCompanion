@@ -26,6 +26,7 @@ struct MacVNCDisplay: Identifiable {
     var resetInput: (() -> Void)?
     private var transport: CompanionVNCSession?
     private var generation = UUID()
+    private(set) var technicalDetails = DirectTechnicalDetailsState()
     private var closed = false
     private(set) var macRemoved = false
     @ObservationIgnored private var removalObserver: DirectMacRemovalObservation?
@@ -64,6 +65,7 @@ struct MacVNCDisplay: Identifiable {
     }
     func connect(username: String, password: String, remember: Bool) {
         guard !closed, !connecting, canAccess(), !username.isEmpty, !password.isEmpty else { return }
+        technicalDetails = .init()
         do { try MacLoginPolicy.prepareVNC(username: username, password: password, remember: remember, macID: mac.id, remove: removeSavedLogin) }
         catch MacLoginPolicy.Failure.invalidLogin {
             recovery = .make(.loginRejected, message: "Enter a Mac account and password of 1–63 UTF-8 bytes per field, with no NUL characters."); return

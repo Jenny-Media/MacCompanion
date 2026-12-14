@@ -1809,6 +1809,9 @@ private final class HeldParentWrite: ChannelOutboundHandler, Sendable {
         try await wait { files.phase != .connecting }
         let failed = files.connectionSummary
         XCTAssertEqual(failed.status, .stopped)
+        XCTAssertTrue(failed.technicalDetailsExpanded())
+        failed.technicalDetails.userChoice = false
+        XCTAssertFalse(files.connectionSummary.technicalDetailsExpanded())
         XCTAssertEqual(failed.attempted, mac.addresses)
         XCTAssertEqual(failed.reports.count, 2)
         XCTAssertEqual(failed.reports["127.0.0.1"]?.outcome, .refused)
@@ -1819,6 +1822,9 @@ private final class HeldParentWrite: ChannelOutboundHandler, Sendable {
         XCTAssertFalse(text.contains("Screen Sharing"))
         XCTAssertFalse(text.contains("verified"))
         XCTAssertFalse(text.contains("synthetic-only"))
+        files.connect(username: "reader", password: "synthetic-only", key: nil, remember: false)
+        try await wait { files.phase != .connecting }
+        XCTAssertTrue(files.connectionSummary.technicalDetailsExpanded())
         files.close()
         XCTAssertTrue(files.connectionSummary.reports.isEmpty)
         XCTAssertTrue(files.connectionSummary.attempted.isEmpty)
@@ -1836,7 +1842,11 @@ private final class HeldParentWrite: ChannelOutboundHandler, Sendable {
         XCTAssertEqual(session.connectionSummary.reports["127.0.0.1"]?.outcome, .refused)
         XCTAssertTrue(session.recovery?.message.contains("refused") == true)
         XCTAssertEqual(session.connectionSummary.username, "tester")
+        XCTAssertTrue(session.connectionSummary.technicalDetailsExpanded())
+        session.connectionSummary.technicalDetails.userChoice = false
+        XCTAssertFalse(session.connectionSummary.technicalDetailsExpanded())
         session.connect(username: "", password: "", remember: false)
+        XCTAssertTrue(session.connectionSummary.technicalDetailsExpanded())
         XCTAssertNil(session.connectionSummary.username)
         XCTAssertTrue(session.connectionSummary.reports.isEmpty)
         XCTAssertEqual(session.connectionSummary.stage, "Checking login")

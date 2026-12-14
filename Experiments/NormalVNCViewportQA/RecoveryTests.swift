@@ -5,6 +5,51 @@ import Citadel
 @testable import Mac_Companion
 
 @MainActor final class RecoveryTests: XCTestCase {
+    func testTechnicalDetailsDefaultToExpandedOnlyAfterFailure() {
+        for service in [DirectConnectionSummary.Service.desktop, .trackpad, .terminal, .files] {
+            var summary = DirectConnectionSummary(service: service)
+            XCTAssertFalse(summary.technicalDetailsExpanded())
+            XCTAssertTrue(summary.technicalDetailsExpanded(notice: .make(.loginRejected)))
+            summary.status = .connecting
+            summary.reports["preferred.local"] = .init(outcome: .timedOut, elapsedMS: 4000)
+            summary.trying = "fallback.local"
+            XCTAssertFalse(summary.technicalDetailsExpanded())
+            summary.status = .connected
+            XCTAssertFalse(summary.technicalDetailsExpanded())
+            summary.status = .stopped
+            summary.failure = .connectionCancelled
+            XCTAssertFalse(summary.technicalDetailsExpanded())
+            summary.failure = .macUnreachable
+            XCTAssertTrue(summary.technicalDetailsExpanded())
+            summary.technicalDetails.userChoice = false
+            summary.stage = "Different diagnostic"
+            XCTAssertFalse(summary.technicalDetailsExpanded())
+        }
+    }
+
+    func testDesktopTechnicalDetailsResetOnRetryEvenAtTheSameStage() throws {
+        let viewer = CompanionVNCViewer()
+        viewer.connectionAddresses = ["synthetic.local"]
+        viewer.loadViewIfNeeded()
+        defer { viewer.stop() }
+        let progress = try XCTUnwrap(viewer.value(forKey: "connectionProgress") as? DirectConnectionProgressState)
+        let details = try XCTUnwrap(viewer.value(forKey: "loginDetailsModel") as? DesktopLoginDetails)
+        progress.begin(waitingForDisplays: false)
+        viewer.showRecoveryStage(110)
+        let original = try XCTUnwrap(details.snapshot)
+        XCTAssertNil(original.technicalDetails.userChoice)
+        original.technicalDetails.userChoice = false
+        viewer.showRecoveryStage(110)
+        XCTAssertEqual(details.snapshot?.technicalDetails.userChoice, false)
+        progress.begin(waitingForDisplays: false)
+        XCTAssertFalse(progress.summary(service: .desktop).technicalDetailsExpanded())
+        viewer.showRecoveryStage(110)
+        let retry = try XCTUnwrap(details.snapshot)
+        XCTAssertEqual(retry.stage, original.stage)
+        XCTAssertNil(retry.technicalDetails.userChoice)
+        XCTAssertEqual(original.technicalDetails.userChoice, false)
+    }
+
     func testIndexedRecoveryFixtureUsesTypedErrorsAndHonestSetupOutcomes() throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "direct-screen-sharing-v1", withExtension: "json"))
         let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])

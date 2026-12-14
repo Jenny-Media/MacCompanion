@@ -27,15 +27,17 @@ import UIKit
         XCTAssertTrue(address.waitForExistence(timeout: 5))
         let technical = app.buttons["connection-technical-details"]
         XCTAssertTrue(technical.waitForExistence(timeout: 5))
+        let port = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "SSH port")).firstMatch
+        XCTAssertFalse(port.exists)
         XCTAssertFalse(app.staticTexts["Screen Sharing port"].exists)
         let copy = app.buttons["connection-copy-summary"]
         for _ in 0..<3 where !copy.isHittable { app.scrollViews.firstMatch.swipeUp() }
         XCTAssertTrue(copy.isHittable)
         copy.tap()
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == %@", "Copied")).firstMatch.waitForExistence(timeout: 2))
-        for _ in 0..<3 where !technical.isHittable { app.scrollViews.firstMatch.swipeDown() }
+        for _ in 0..<3 where !technical.isHittable { app.scrollViews.firstMatch.swipeUp() }
         technical.tap()
-        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "SSH port")).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(port.waitForExistence(timeout: 5))
         app.navigationBars["Connection Details"].buttons["Done"].tap()
         XCTAssertTrue(app.navigationBars["Connection Details"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.buttons["terminal-controls"].isHittable)

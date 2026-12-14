@@ -15,12 +15,15 @@ import UIKit
     private(set) var displays: [Display] = []
     private(set) var connected = false
     private var submittedAccount: String?
+    private var technicalDetails = DirectTechnicalDetailsState()
     var connectionSummary: DirectConnectionSummary {
         let resolution = framebuffer.width > 0 && framebuffer.height > 0
             ? "\(Int(framebuffer.width)) × \(Int(framebuffer.height)) px" : nil
-        return .init(service: .desktop, status: connected ? .connected : connecting ? .connecting : .idle,
-                     username: submittedAccount, encrypted: connected ? true : nil, engine: connected ? "Standard" : nil,
-                     display: connected ? "Mirror Mac Screen" : nil, resolution: resolution, displayCount: displays.count)
+        let failure = connected || connecting ? nil : recovery?.reason
+        return .init(service: .desktop, status: connected ? .connected : connecting ? .connecting : failure == nil ? .idle : .stopped,
+                     username: submittedAccount, failure: failure, encrypted: connected ? true : nil, engine: connected ? "Standard" : nil,
+                     display: connected ? "Mirror Mac Screen" : nil, resolution: resolution, displayCount: displays.count,
+                     technicalDetails: technicalDetails)
     }
     var activeEndpoint: DirectConnectionEndpoint? { connected ? tunnel?.endpoint : nil }
     private(set) var connecting = false
@@ -71,6 +74,7 @@ import UIKit
     }
     func connect(username: String, password: String, remember: Bool) {
         guard !closed, !connecting, !connected, DirectAppLockV1.shared.canAccess else { return }
+        technicalDetails = .init()
         guard !username.isEmpty, !password.isEmpty, username.utf8.count <= 63, password.utf8.count <= 63,
               !username.contains("\0"), !password.contains("\0") else {
             recovery = .make(.loginRejected, message: "Enter a Mac account and password of 1–63 UTF-8 bytes each, with no NUL characters."); return

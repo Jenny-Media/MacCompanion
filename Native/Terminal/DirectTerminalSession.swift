@@ -290,7 +290,9 @@ private enum TerminalPTY {
     }
     func clearRecovery() {
         recovery = nil
-        if !connecting && !connected { connectionSummary = .init(service: .terminal) }
+        if !connecting && !connected {
+            connectionSummary = .init(service: .terminal, technicalDetails: connectionSummary.technicalDetails)
+        }
         status = "Sign in to Remote Login"
     }
     func cancelConnection() {
@@ -409,11 +411,12 @@ private enum TerminalPTY {
         #endif
         identityDetails = []; installedKey = nil; recovery = nil; phase = "Contacting Mac"; setupPhase = .notSent; settingUp = installation != nil; let id = UUID(); generation = id
         let owner = TerminalSocketOwner(); socketOwner = owner
+        connectionSummary = .init(service: .terminal, status: .connecting, username: username)
         #if os(iOS)
         connectionProgress.begin(waitingForDisplays: false)
         connectionProgress.submittedUsername = username
+        connectionSummary.technicalDetails = connectionProgress.technicalDetails
         #endif
-        connectionSummary = .init(service: .terminal, status: .connecting, username: username)
         connecting = true; phase = "Finding a reachable address"; status = "Contacting Remote Login…"
         let addresses = mac.addresses, port = mac.sshPort
         work = Task {

@@ -947,7 +947,12 @@ saved priority and collapse the other addresses after a successful connection.
 While connecting or after failure, show the saved order with the current
 attempt, each known outcome and its elapsed time alongside its address.
 A borrowed connection does not imply that other addresses were tried.
-Keep ports, stage and other diagnostics in Technical Details. Every Connection
+Keep ports, stage and other diagnostics in Technical Details. Start collapsed
+before sign-in, while connecting and during a live session. Expand by default
+on failure, including a repeated failure at the same stage. An intermediate
+address failure during fallback does not count. Keep the user's choice when
+the details reopen or refresh within an attempt. Reset it on the next attempt.
+Keep Copy Summary outside and above the technical disclosure. Every Connection
 Details view offers **Copy Summary**, including Terminal login, connection
 progress, recovery, Files and connected sessions. Copy only on explicit
 request while unlocked and active. Disclose

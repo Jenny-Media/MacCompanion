@@ -260,6 +260,7 @@ private struct DesktopLoginDetailsView: View {
         var id: Int { stage.rawValue }
     }
     private(set) var attempt = UUID()
+    private(set) var technicalDetails = DirectTechnicalDetailsState()
     private(set) var stage = Stage.contacting
     private(set) var encrypted = false
     private(set) var restoresDisplays = false
@@ -294,6 +295,7 @@ private struct DesktopLoginDetailsView: View {
 
     @objc(beginWaitingForDisplays:) func begin(waitingForDisplays: Bool) {
         attempt = UUID(); startedAt = ProcessInfo.processInfo.systemUptime
+        technicalDetails = .init()
         submittedUsername = nil
         routeAddress = nil
         attemptedAddresses = []
@@ -336,7 +338,8 @@ private struct DesktopLoginDetailsView: View {
     @objc func finishedRestoringDisplays() { advance(to: .contacting) }
     func summary(service: DirectConnectionSummary.Service) -> DirectConnectionSummary {
         .init(service: service, status: .connecting, username: submittedUsername,
-              attempted: attemptedAddresses, reports: routeReports, trying: routeAddress, encrypted: encrypted)
+              attempted: attemptedAddresses, reports: routeReports, trying: routeAddress, encrypted: encrypted,
+              technicalDetails: technicalDetails)
     }
     func elapsedSeconds(at uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Int {
         max(0, Int(uptime - startedAt))
