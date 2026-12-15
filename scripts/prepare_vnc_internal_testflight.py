@@ -5,6 +5,7 @@ Requires a completed device development build and its exact source/dependency
 evidence. Apple account signing/upload is a separate authorized action. This
 does not admit the development dependency graph for production release.
 External beta preparation requires the explicit --external-beta option.
+The optional protected device transport is for signed Internal Only builds.
 """
 import argparse
 from build_cache import compiler_workspace
@@ -26,18 +27,34 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def internal_export_options(team, certificate, profiles):
+    """Only the explicitly authorized upload step may send this archive to Apple."""
+    return {
+        'method': 'app-store-connect', 'destination': 'upload',
+        'testFlightInternalTestingOnly': True, 'manageAppVersionAndBuildNumber': False,
+        'signingStyle': 'manual', 'teamID': team, 'signingCertificate': certificate,
+        'provisioningProfiles': profiles, 'uploadSymbols': True, 'stripSwiftSymbols': True
+    }
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--build', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--version', required=True)
     parser.add_argument('--build-number', type=int, required=True)
-    parser.add_argument('--external-beta', action='store_true', help='Prepare an explicitly authorized external beta; upload through App Store Connect, not Internal Only')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--external-beta', action='store_true', help='Prepare an explicitly authorized external beta')
+    mode.add_argument('--high-performance-transport', type=Path,
+                      help='Verified transport candidate for signed TestFlight Internal Only testing')
     parser.add_argument('--distribution-team')
     parser.add_argument('--distribution-certificate', help='Existing Apple Distribution certificate SHA-1')
     parser.add_argument('--app-profile', type=Path)
     parser.add_argument('--widget-profile', type=Path)
     args = parser.parse_args()
+    if args.high_performance_transport and not all((args.distribution_team, args.distribution_certificate,
+                                                    args.app_profile, args.widget_profile)):
+        parser.error('High Performance requires signed Internal Only distribution.')
     with compiler_workspace(args.build, ROOT) as compiler:
         execute(args, parser, compiler)
 
@@ -55,6 +72,19 @@ def execute(args, parser, compiler):
     if digest(compiler / 'libvncclient/libvncclient.a') != report['libVNCClientSHA256']:
         raise SystemExit('Native library changed.')
     spec = json.loads((base / 'project.json').read_text())
+    transport = args.high_performance_transport
+    transport_digest = None
+    inputs = dict(report['inputs'])
+    inputs['scripts/prepare_vnc_internal_testflight.py'] = digest(Path(__file__))
+    if transport:
+        from high_performance_qa_package import add_transport, verify_inputs, verify_transport
+        from verify_terminal_pro_simulator import add_video_qa_sources
+        if (not report.get('managedBuildCache') or Path(report['evidenceRun']) != base
+                or Path(report['cacheWorkspace']) != compiler
+                or (base / 'project.json').read_bytes() != (compiler / 'project.json').read_bytes()):
+            raise SystemExit('High Performance requires current managed device evidence.')
+        hp_inputs, _ = verify_inputs(report, compiler / 'DerivedData')
+        inputs.update(hp_inputs)
     signing = (args.distribution_team, args.distribution_certificate, args.app_profile, args.widget_profile)
     if any(signing) and not all(signing):
         raise SystemExit('Distribution signing requires the team, certificate and both installed App Store profiles.')
@@ -81,8 +111,6 @@ def execute(args, parser, compiler):
             path = Path(source['path'])
             if not path.is_absolute():
                 source['path'] = str(base / path)
-            if 'Experiments' in Path(source['path']).parts:
-                raise SystemExit('Experimental sources cannot enter the archive.')
         settings = target['settings']['base']
         settings.update({'MARKETING_VERSION': args.version, 'CURRENT_PROJECT_VERSION': str(args.build_number),
                          'CODE_SIGNING_ALLOWED': 'NO', 'DEBUG_INFORMATION_FORMAT': 'dwarf-with-dsym',
@@ -104,6 +132,14 @@ def execute(args, parser, compiler):
         if isinstance(action, dict) and 'config' in action:
             action['config'] = 'InternalTesting'
     output.mkdir(parents=True)
+    if transport:
+        package = output / 'HPTransportQA'
+        add_video_qa_sources(app)
+        transport_digest = add_transport(spec, app, transport, package)
+        app['settings']['base']['SWIFT_ACTIVE_COMPILATION_CONDITIONS'] += ' MACCOMPANION_INTERNAL_HP_BETA'
+    for target in spec['targets'].values():
+        if any('Experiments' in Path(source['path']).resolve().parts for source in target['sources']):
+            raise SystemExit('Experimental sources cannot enter the archive.')
     for name in profiles:
         bundle = spec['targets'][name]['settings']['base']['PRODUCT_BUNDLE_IDENTIFIER']
         (output / (name + '.entitlements')).write_bytes(plistlib.dumps({
@@ -120,14 +156,24 @@ def execute(args, parser, compiler):
             '-destination', 'generic/platform=iOS', '-derivedDataPath', compiler / 'DerivedData',
             '-onlyUsePackageVersionsFromResolvedFile', '-skipPackagePluginValidation',
             '-archivePath', archive, 'archive', stdout=log, stderr=subprocess.STDOUT)
-    for relative, sha in report['inputs'].items():
+    for relative, sha in inputs.items():
         if digest(ROOT / relative) != sha:
             raise SystemExit('Sources changed during archive.')
     application = archive / 'Products/Applications/Mac Companion.app'
+    if transport:
+        if verify_inputs(report, compiler / 'DerivedData')[0] != hp_inputs:
+            raise SystemExit('Protected transport inputs changed during archive.')
+        verify_transport(transport, package, transport_digest, application, lock,
+                         archive_dsym=archive / 'dSYMs/Mac Companion.app.dSYM')
     if profiles:
         run('codesign', '--verify', '--deep', '--strict', application)
-        for bundle in (application, application / 'PlugIns/MacCompanionSessionActivity.appex'):
+        for name, bundle in (('MacCompanionIOS', application), ('MacCompanionSessionActivity',
+                              application / 'PlugIns/MacCompanionSessionActivity.appex')):
             info = plistlib.loads((bundle / 'Info.plist').read_bytes())
+            if (info['CFBundleIdentifier'] != spec['targets'][name]['settings']['base']['PRODUCT_BUNDLE_IDENTIFIER']
+                    or info['CFBundleShortVersionString'] != args.version
+                    or info['CFBundleVersion'] != str(args.build_number)):
+                raise SystemExit('Unexpected archive identity or version: ' + bundle.name)
             expected = args.distribution_team + '.' + info['CFBundleIdentifier']
             entitlement = plistlib.loads(subprocess.check_output(
                 ['codesign', '-d', '--entitlements', ':-', str(bundle)], stderr=subprocess.DEVNULL))
@@ -136,13 +182,19 @@ def execute(args, parser, compiler):
                     or entitlement.get('keychain-access-groups') != [expected]
                     or entitlement.get('get-task-allow', True)):
                 raise SystemExit('Unexpected distribution entitlements: ' + bundle.name)
+    if transport:
+        bundles = {spec['targets'][name]['settings']['base']['PRODUCT_BUNDLE_IDENTIFIER']: uuid
+                   for name, uuid in profiles.items()}
+        options = internal_export_options(args.distribution_team, args.distribution_certificate, bundles)
+        (output / 'InternalOnlyUpload.plist').write_bytes(plistlib.dumps(options))
     (output / 'archive-report.json').write_text(json.dumps({
         'profile': 'maccompanion.direct-client-internal-testflight-archive.v1',
         'internalTestingOnly': not args.external_beta, 'releaseAdmitted': False, 'signed': bool(profiles), 'uploaded': False,
         'sourceCommit': subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip(),
         'distributionProfileUUIDs': profiles,
         'archive': str(archive), 'version': args.version, 'build': args.build_number,
-        'sourceBuildReportSHA256': digest(base / 'build-report.json'), 'inputs': report['inputs'],
+        'sourceBuildReportSHA256': digest(base / 'build-report.json'), 'inputs': inputs,
+        'highPerformanceTransportSHA256': transport_digest,
         'normalApplicationBinarySHA256': digest(application / 'Mac Companion')
     }, indent=2))
     print(('External beta' if args.external_beta else 'Internal TestFlight') + ' archive prepared:', archive)

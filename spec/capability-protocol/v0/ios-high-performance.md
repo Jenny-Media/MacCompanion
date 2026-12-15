@@ -1000,7 +1000,12 @@ Release pending login material on success, failure, cancellation or handoff.
 
 ### iPhone and iPad development trial
 
-Require the signed Debug transport QA target and its separate build flag.
+Use either the signed Debug transport QA target or an explicitly authorized
+TestFlight Internal Only development archive. The latter must use its own
+device-only flag, the same pinned transport and the same per-attempt rules.
+Exclude Debug, console tracing, simulator hooks and the probe application.
+Require Internal Only export with no external beta or production promotion.
+The default archive and cloud project remain Standard.
 Never include a test address, hostname or address digest in its configuration.
 Every attempt belongs to the Mac the user selected. Require the app's
 normal SSH host validation for that Mac UUID, including first-use approval.

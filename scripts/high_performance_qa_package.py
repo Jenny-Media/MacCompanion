@@ -142,13 +142,24 @@ def add_transport(spec, app, candidate, output):
     return digest
 
 
-def verify_transport(candidate, output, digest, product, lock, *, simulator=False):
+def verify_transport(candidate, output, digest, product, lock, *, simulator=False, archive_dsym=None):
     if (transport_package(candidate, output, create=False) != digest
             or (product / NOTICE).read_bytes() != (output / NOTICE).read_bytes()
             or json.loads(lock.read_bytes())['pins'] != json.loads((ROOT / 'Native/Terminal/Package.resolved').read_bytes())['pins']):
         raise SystemExit('Unexpected QA package, license or dependency resolution.')
-    symbols = subprocess.check_output(['xcrun', 'nm', product / 'Mac Companion'])
-    commands = subprocess.check_output(['xcrun', 'vtool', '-show-build', product / 'Mac Companion'])
+    binary = product / 'Mac Companion'
+    symbol_file = binary
+    if archive_dsym is not None:
+        # Xcode strips the archive. Only accept its matching device symbols.
+        symbol_file = archive_dsym / 'Contents/Resources/DWARF/Mac Companion'
+        def uuids(path):
+            rows = subprocess.check_output(['xcrun', 'dwarfdump', '--uuid', path]).splitlines()
+            return [row.split()[1:3] for row in rows if row.startswith(b'UUID: ')]
+        ids = uuids(binary)
+        if simulator or not ids or ids != uuids(symbol_file):
+            raise SystemExit('Expected matching iOS archive and dSYM UUIDs.')
+    symbols = subprocess.check_output(['xcrun', 'nm', symbol_file])
+    commands = subprocess.check_output(['xcrun', 'vtool', '-show-build', binary])
     platforms = {line.split()[1] for line in commands.splitlines() if line.split()[:1] == [b'platform']}
     if (platforms != {b'IOSSIMULATOR' if simulator else b'IOS'}
             or (b'simulateFirstCreationFailure' in symbols) != simulator
@@ -156,6 +167,14 @@ def verify_transport(candidate, output, digest, product, lock, *, simulator=Fals
         raise SystemExit('The decoder failure injection must be confined to the simulator.')
     if not simulator and any(s in symbols for s in (b'prepareLoopbackTest', b'loopbackSocket', b'testLoopback')):
         raise SystemExit('The loopback route adapter must be confined to the simulator.')
+    if archive_dsym is not None:
+        required = (b'DesktopDeviceTrial', b'_OBJC_CLASS_$_DesktopVideoSurface',
+                    b'DirectDesktopSSHTunnel', b'CompanionVNCSession', b'CompanionVNCViewer')
+        diagnostics = (b'DesktopGate ', b'DesktopTrial ', b'DesktopKey parsed', b'DesktopControl ',
+                       b'DesktopDecode submitted', b'HP Route Test')
+        contents = binary.read_bytes()
+        if not all(s in symbols for s in required) or any(s in contents for s in diagnostics):
+            raise SystemExit('Missing beta engine, SSH or fallback, or found development diagnostics.')
     if (not all(s in symbols for s in (b'DesktopRFBControl', b'DesktopProtectedTransport', b'ProtectedDesktopDecoder',
                                       b'DesktopProtectedLaunch', b'DesktopLaunchMetrics', b'DesktopPresentationMetrics',
                                       b'DesktopProtectedRecovery',

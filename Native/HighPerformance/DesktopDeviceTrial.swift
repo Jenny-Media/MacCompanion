@@ -1,4 +1,4 @@
-#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_TRIAL_RULE_TESTS
+#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA || MACCOMPANION_TRIAL_RULE_TESTS
 import Foundation
 
 /// Scoped to this attempt. An observation is not necessarily a replacement.
@@ -57,9 +57,14 @@ struct DesktopTrialAdmission {
 }
 #endif
 
-#if MACCOMPANION_DEVICE_TRIAL
-#if !DEBUG || !os(iOS) || targetEnvironment(simulator) || !MACCOMPANION_PROTECTED_TRANSPORT_QA || !MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
-#error("The device trial is restricted to the iOS Debug transport QA build.")
+#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA
+#if !os(iOS) || targetEnvironment(simulator) || targetEnvironment(macCatalyst) || !MACCOMPANION_PROTECTED_TRANSPORT_QA || !MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT || !MACCOMPANION_VNC_DEVELOPMENT || !MACCOMPANION_HEVC_DECODER_QA
+#error("Automatic selection requires the protected iOS device transport and decoder.")
+#endif
+#if MACCOMPANION_INTERNAL_HP_BETA && (DEBUG || MACCOMPANION_DEVICE_TRIAL)
+#error("Internal TestFlight must exclude Debug and device trial diagnostics.")
+#elseif MACCOMPANION_DEVICE_TRIAL && !DEBUG
+#error("Device trial diagnostics require Debug.")
 #endif
 import UIKit
 import VideoToolbox
@@ -76,7 +81,12 @@ import Network
     private var observedPath = DesktopTrialPath<NWPath>()
 
     init?(viewer: CompanionVNCViewer?, macID: UUID, sshPort: Int, screenPort: Int) {
-        guard let viewer, !viewer.inputOnly else { print("DesktopGate viewer"); return nil }
+        guard let viewer, !viewer.inputOnly else {
+#if MACCOMPANION_DEVICE_TRIAL
+            print("DesktopGate viewer")
+#endif
+            return nil
+        }
         let preset = viewer.freshVideoPreset
         let hevc = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
         let device: DesktopTrialAdmission.Device = switch UIDevice.current.userInterfaceIdiom {
@@ -86,8 +96,10 @@ import Network
         }
         guard DesktopTrialAdmission.eligible(device: device,
                   preset: preset, hevc: hevc, ssh: sshPort, screen: screenPort, mirror: viewer.freshVideoMirror) else {
+#if MACCOMPANION_DEVICE_TRIAL
             if preset == 0 { print("DesktopGate noFreshDesktop") }
             else { print(hevc ? "DesktopGate profile" : "DesktopGate decoder") }
+#endif
             return nil
         }
         desktop = viewer.freshVideoMirror ? .mirror : .virtual
@@ -115,15 +127,19 @@ import Network
                            local: ports && local, changed: observedPath.changed) {
         case .stop: throw CancellationError()
         case .standard:
+#if MACCOMPANION_DEVICE_TRIAL
             if observedPath.changed { print("DesktopGate pathChanged") }
             else if source == nil || !ports { print("DesktopGate endpoint") }
             else if wifi == nil { print("DesktopGate noPath") }
             else if wifi != true { print("DesktopGate wifi") }
             else { print("DesktopGate subnet") }
+#endif
             return false
         case .attempt:
+#if MACCOMPANION_DEVICE_TRIAL
             if case .v6 = parent.peer { print("DesktopGate lan6") }
             else { print("DesktopGate lan4") }
+#endif
             return true
         }
     }
@@ -169,11 +185,13 @@ import Network
     }
 
     static func observe(_ sample: DesktopLaunchMetrics.Sample) {
+#if MACCOMPANION_DEVICE_TRIAL
         let times = DesktopLaunchMetrics.Stage.allCases.compactMap { stage in
             sample.offsetsMS[stage].map { "\(stage.rawValue)=\($0)" }
         }
         print("DesktopTrial \(sample.route) \(sample.outcome) \(sample.fallback?.rawValue ?? "none") " +
               times.joined(separator: " "))
+#endif
     }
 }
 #endif

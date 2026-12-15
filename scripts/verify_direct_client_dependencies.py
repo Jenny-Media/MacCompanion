@@ -20,7 +20,7 @@ def verify_standard_project(path):
     project = path.read_text()
     for marker in ('MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT', 'MACCOMPANION_HEVC_DECODER_QA',
                    'MACCOMPANION_PROTECTED_TRANSPORT_QA', 'MACCOMPANION_DEVICE_TRIAL',
-                   'DesktopDeviceTrial', 'Native/HighPerformance',
+                   'MACCOMPANION_INTERNAL_HP_BETA', 'DesktopDeviceTrial', 'Native/HighPerformance',
                    'HighPerformanceRouteProbe', 'HPTransportQA', 'HPVideoQA',
                    'RFBTransport', 'RFBRendering', 'rootshell-vnc'):
         if marker in project:

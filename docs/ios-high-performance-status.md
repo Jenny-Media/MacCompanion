@@ -36,7 +36,16 @@ Virtual Display can blank the Mac. The app has no automatic pointer
 movement, brightness threshold, run timer or stored probe login.
 
 The [device policy](../Native/HighPerformance/DesktopDeviceTrial.swift)
-exists only in the signed Debug transport trial. The
+is shared by the signed Debug trial and an opt-in internal TestFlight build.
+For the latter, give [the archive builder](../scripts/prepare_vnc_internal_testflight.py)
+the current managed device evidence, both distribution profiles, signing
+identity and `--high-performance-transport` pointing to the verified candidate.
+It checks the pinned library, license, matching app symbols and signatures.
+The app uses `MACCOMPANION_INTERNAL_HP_BETA` without Debug diagnostics.
+Only use the generated `InternalOnlyUpload.plist` for an authorized upload.
+The default archive, external beta and Xcode Cloud remain Standard.
+
+For local development the
 [device builder](../scripts/verify_high_performance_device.py) defaults
 to an unsigned QA target with a different identifier. For an authorized
 in-place test, add both `--transport` and `--device-trial` to the
