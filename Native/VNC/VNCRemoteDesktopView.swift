@@ -334,6 +334,7 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
             if backgroundTask != .invalid { UIApplication.shared.endBackgroundTask(backgroundTask); backgroundTask = .invalid }
         }
         func recordDiagnostics(_ counters: [AnyHashable: Any]) {
+#if !MACCOMPANION_PROTECTED_TRANSPORT_QA
             let ticket = UUID(); diagnosticTicket = ticket
             let generation = generation, owner = tunnel
             Task { [weak self] in
@@ -348,6 +349,7 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
                     try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
                 }
             }
+#endif
         }
         func saveSuccessfulLogin() {
             guard !removed else { return }

@@ -44,7 +44,8 @@ import RFBTransport
         didSet {
             if oldValue != nil && videoSurfaceHandler == nil {
                 pendingReturn?.cancel()
-                retire()
+                // An explicit exit may still owe releases on the original stream.
+                if stopDrain == nil { retire() }
             }
         }
     }
@@ -52,7 +53,7 @@ import RFBTransport
     var desktopFrameReady: Bool { running && startup.video.frameReady }
     var desktopFramebufferAvailable: Bool { running && videoSurface != nil }
     var running: Bool {
-        guard !retired, backgroundDrain == nil else { return false }
+        guard !retired, backgroundDrain == nil, stopDrain == nil else { return false }
         switch startup.phase {
         case .stopped, .recovering, .standard: return false
         default: return true
@@ -147,7 +148,7 @@ import RFBTransport
         presentationMetrics?.finish(.displayChange)
         returnRequested = true
         willPauseVideo()
-        let resizing = virtualSize && policy.replacement.stagesReplacement
+        let resizing = virtualSize && !startup.layout.mirror && policy.replacement.stagesReplacement
         pause(completion: nil, resizing: resizing)
         guard let drain = backgroundDrain else { return false }
         // The old stream has to finish even if the intent is cancelled.
@@ -444,7 +445,12 @@ import RFBTransport
             } catch {
                 // A latched decoder failure owns protected display release.
                 // A rejected queued event must not race it to close control.
-                if !retired && validEpoch() && !startup.decoderFailed { stop() }
+                if !retired && validEpoch() && !startup.decoderFailed {
+                    // No further writes are safe after an ambiguous write.
+                    if startup.committed, backgroundDrain == nil, stopDrain == nil {
+                        presentedSessionEnded()
+                    } else { stop(releaseInput: false) }
+                }
             }
             if let completion = batch.completion {
                 awaitingReplies -= 1
@@ -499,18 +505,16 @@ import RFBTransport
     /// After the first frame, an unexpected end goes to normal recovery.
     /// A deliberate pause, stop or owner change has its own completion.
     func observePresentedEnd() {
-        startup.returnEnded = { [weak self] in
-            guard let self, self.backgroundDrain == nil, self.stopDrain == nil,
-                  self.videoSurfaceHandler != nil, self.recoveryPolicy?.ownsConnection() == true else { return }
-            self.stop()
-            Task { [weak self] in
-                guard let self else { return }
-                await self.stopDrain?.value
-                guard self.videoSurfaceHandler != nil, self.recoveryPolicy?.ownsConnection() == true else { return }
-                // The retired surface has already lost its pixels. Preserve
-                // the confirmed presentation without keeping a stale frame.
-                self.stateHandler?("Disconnected", ["failureStage": 142])
-            }
+        startup.returnEnded = { [weak self] in self?.presentedSessionEnded() }
+    }
+    private func presentedSessionEnded() {
+        guard backgroundDrain == nil, stopDrain == nil else { return }
+        stop(releaseInput: false)
+        Task { [weak self] in
+            guard let self else { return }
+            await stopDrain?.value
+            guard videoSurfaceHandler != nil, recoveryPolicy?.ownsConnection() == true else { return }
+            stateHandler?("Disconnected", ["failureStage": 142])
         }
     }
     func retire() {
@@ -522,7 +526,9 @@ import RFBTransport
         invalidate()
         held = Held()
     }
-    func stop() {
+    func stop() { stop(releaseInput: true) }
+
+    private func stop(releaseInput: Bool) {
         guard stopDrain == nil else { return }
         releasedSelection = nil
         changeTimeout?.cancel()
@@ -531,8 +537,32 @@ import RFBTransport
         displayChange = nil
         if let pendingReturn { pendingReturn.cancel(); return }
         returnRequested = true
-        retire()
-        stopDrain = Task { [startup] in
+        if releaseInput && !retired && backgroundDrain == nil {
+            reserveDisplayRelease()
+            if startup.inputDisplay(for: self, releasing: true) != nil {
+                interrupted = true
+                invalidate()
+            } else {
+                retire()
+            }
+        } else if backgroundDrain == nil {
+            retire()
+        }
+        let deadline = ContinuousClock.now + .milliseconds(250)
+        stopDrain = Task { [self] in
+            if writer != nil {
+                let timeout = Task { [weak self] in
+                    do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                    guard let self, self.writer != nil else { return }
+                    self.writer?.cancel()
+                    self.startup.cancelStalledExit(from: self)
+                }
+                await joinInput()
+                timeout.cancel()
+            }
+            // A display switch may already own the protected wake and close.
+            _ = await backgroundDrain?.value
+            retire()
             await startup.joinControl()
             startup.fail(.cancelled)
             await startup.video.join()
@@ -543,7 +573,7 @@ import RFBTransport
         suspendInputForInterruption()
     }
     func pause(completion: (() -> Void)!) {
-        pause(completion: completion, resizing: recoveryPolicy?.replacement.stagesReplacement == true)
+        pause(completion: completion, resizing: !startup.layout.mirror && recoveryPolicy?.replacement.stagesReplacement == true)
     }
     private func pause(completion: (() -> Void)?, resizing: Bool) {
         if let pendingReturn {
@@ -566,7 +596,11 @@ import RFBTransport
         }
     }
     func replace(in viewer: CompanionVNCViewer, username: String, password: String) {
-        guard viewer.session === self, !returnRequested else { return }
+        guard viewer.session === self else { return }
+        guard !returnRequested else {
+            if pendingReturn == nil { viewer.showConnectionFailureStage(102) }
+            return
+        }
         returnRequested = true
         guard let recoveryPolicy, let backgroundDrain, username.utf8.elementsEqual(startup.owner.account.utf8),
               !password.isEmpty else {

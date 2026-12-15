@@ -5,6 +5,14 @@ import Foundation
 struct DirectConnectionEndpoint: Equatable, Sendable {
     let address: String
     let port: Int
+    /// Captured from the connected socket. A numeric address already identifies itself.
+    let peerIP: String?
+
+    init(address: String, port: Int, peerIP: String? = nil) {
+        self.address = address
+        self.port = port
+        self.peerIP = peerIP == address ? nil : peerIP
+    }
 
     var inUseLabel: String { String(localized: "In use · \(address)") }
     static func tryingLabel(_ address: String) -> String { String(localized: "Trying \(address)") }

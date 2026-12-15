@@ -840,7 +840,7 @@ struct DirectConnectionSummary {
               sshPort: Int?, screenPort: Int?) -> String {
         let active = status == .connected ? endpoint : nil
         var lines = Self.header(status: status.rawValue, macName: name, addresses: addresses,
-            activeAddress: active?.address, attemptedAddresses: attempted, routeReports: reports, username: username)
+            activeAddress: active?.address, attemptedAddresses: attempted, routeReports: reports, username: username, peerIP: active?.peerIP)
         lines.append("Service: " + service.rawValue)
         if let port = active?.port ?? sshPort { lines.append("SSH \(port)") }
         if let screenPort { lines.append("Screen Sharing \(screenPort)") }
@@ -1178,7 +1178,7 @@ struct DirectConnectionDetailsContent: View {
                     if let copyDesktop { return copyDesktop() }
                     guard DirectAppLockV1.shared.canAccess, DirectClientPlatformV1.sessionAvailable else { return false }
                     DirectClientPlatformV1.copy(summary.text(name: name, addresses: addresses,
-                        endpoint: active.flatMap { address in sshPort.map { .init(address: address, port: $0) } },
+                        endpoint: active.flatMap { address in sshPort.map { .init(address: address, port: $0, peerIP: peerIP) } },
                         sshPort: sshPort, screenPort: screenPort))
                     #if os(iOS) || os(visionOS)
                     UIAccessibility.post(notification: .announcement, argument: "Summary copied")
@@ -1211,7 +1211,7 @@ struct DirectConnectionDetailsRows: View {
         DirectConnectionDetailsContent(summary: context ?? .init(service: desktop ? .desktop : .terminal,
             status: activeEndpoint == nil ? .idle : .connected), name: mac.name, addresses: mac.addresses,
             activeAddress: activeEndpoint?.address, sshPort: loginPort, screenPort: desktop ? mac.port : nil,
-            inline: inline, notice: notice)
+            inline: inline, notice: notice, peerIP: activeEndpoint?.peerIP)
     }
 }
 

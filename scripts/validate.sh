@@ -21,6 +21,8 @@ python3 scripts/verify_build_cache.py
 python3 scripts/validate_ios_store_materials.py
 python3 scripts/verify_direct_app_naming.py
 python3 scripts/validate_fixtures.py
+python3 -B Experiments/HighPerformanceRouteProbe/prepare_candidate.py --check-inputs
+python3 -B scripts/test_high_performance_trial.py
 python3 scripts/verify_vnc_framebuffer_bounds.py
 python3 scripts/verify_vnc_keyboard.py
 python3 scripts/verify_vnc_viewport.py

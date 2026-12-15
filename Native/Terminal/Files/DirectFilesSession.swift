@@ -123,6 +123,7 @@ private final class DirectFilesBackgroundObservation: @unchecked Sendable {
     }
     private var connectionIsCurrent: Bool { connection?.parent?.isCurrent() != false }
     private(set) var attemptingAddress: String?
+    private var submittedAccount: String?
     private var attemptedAddresses: [String] = []
     private var routeReports: [String: DirectRouteReport] = [:]
     private var technicalDetails = DirectTechnicalDetailsState()
@@ -139,12 +140,13 @@ private final class DirectFilesBackgroundObservation: @unchecked Sendable {
         case .missingLogin: nil
         case nil: routeFailure
         }
-        return .init(service: .files, status: status, username: account,
+        return .init(service: .files, status: status, username: submittedAccount,
                      attempted: attemptedAddresses, reports: routeReports, failure: reason,
-                     trying: attemptingAddress, technicalDetails: technicalDetails)
+                     trying: attemptingAddress, encrypted: phase == .ready ? true : nil, technicalDetails: technicalDetails)
     }
     private var routeFailure: DirectRecoveryNotice.Reason?
-    private func clearRouteDetails() {
+    private func clearRouteDetails(account: String? = nil) {
+        submittedAccount = account
         technicalDetails = .init()
         attemptedAddresses = []
         routeReports = [:]
@@ -335,6 +337,9 @@ private final class DirectFilesBackgroundObservation: @unchecked Sendable {
         clearConnectionRecovery()
         guard !transferActive else { message = "A transfer is still running for " + account + ". Finish or cancel it first."; return }
         guard !hasPendingResults || resultsAccount.isEmpty || resultsAccount == context.account else {
+            // A blocked reconnect belongs to the new account. Leave any
+            // still-active connection and the owner of the files unchanged.
+            if phase != .ready { clearRouteDetails(account: context.account) }
             message = "Save or discard the files for " + resultsAccount + " before opening another account."; return
         }
         let previousPath = account == context.account ? directory?.path : nil
@@ -342,7 +347,7 @@ private final class DirectFilesBackgroundObservation: @unchecked Sendable {
         let parent = ParentConnection(ownerID: context.ownerID, generation: context.generation, isCurrent: context.isCurrent)
         let attempt = Connection(account: context.account, authority: .borrowed(parent), endpoint: context.endpoint)
         // A borrowed channel has an active endpoint, but no new address attempts.
-        clearRouteDetails()
+        clearRouteDetails(account: context.account)
         connectionState = .opening(attempt)
         #if os(iOS)
         connectionLease = DirectMacConnections.shared.begin(macID: mac.id, kind: "files", keyID: context.keyID, ownerID: context.ownerID,
@@ -381,7 +386,7 @@ private final class DirectFilesBackgroundObservation: @unchecked Sendable {
     func connect(username: String, password: String, key: TerminalSSHKey?, remember: Bool, keyFileID: UUID? = nil, useMacLogin: Bool = false) {
         guard !closed, !macRemoved, canAccess(), !busy, phase != .ready else { return }
         clearConnectionRecovery()
-        clearRouteDetails()
+        clearRouteDetails(account: username)
         guard !username.isEmpty, username.utf8.count <= 255, !username.contains("\0"),
               (key != nil || !password.isEmpty), password.utf8.count <= 4096, !password.contains("\0") else {
             message = "Enter a Mac account and password, or choose its SSH key."; return
@@ -527,7 +532,7 @@ private final class DirectFilesBackgroundObservation: @unchecked Sendable {
                 } catch { self.message = "Connected. The SSH login could not be saved on this device." }
                 loginDraft.authenticationSucceeded(attempt, retention: retention)
                 self.directory = directory; self.home = directory.path
-                let endpoint = DirectConnectionEndpoint(address: addresses[index], port: port)
+                let endpoint = DirectConnectionEndpoint(address: addresses[index], port: port, peerIP: channel.remoteAddress?.ipAddress)
                 deadline?.cancel(); busy = false
                 connectionState = .ready(.init(account: username, authority: connectionAttempt.authority, endpoint: endpoint))
                 status = "Ready"

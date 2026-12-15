@@ -64,7 +64,7 @@ def configure_trial(spec, evidence, path):
     if (not isinstance(data, dict) or set(data) != {'team', 'version', 'build'}
             or not all(isinstance(value, str) for value in data.values())
             or not re.fullmatch('[A-Z0-9]{10}', data['team'])
-            or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', data['version'])
+            or not re.fullmatch(r'[0-9]+\.[0-9]+(?:\.[0-9]+)?', data['version'])
             or not re.fullmatch('[1-9][0-9]{0,3}', data['build'])):
         raise ValueError('Invalid development trial configuration.')
     app = spec['targets']['MacCompanionIOS']

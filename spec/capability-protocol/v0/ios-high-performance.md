@@ -326,6 +326,13 @@ reuse a measurement across attempts. This timer can only request the existing
 verified silent-media handoff. Positive capture cancels that window. Preserve the separate ten-second display and decoder budget.
 Set production budgets from paired physical measurements.
 
+An interruption after the SSH reference query begins, including before
+a Standard fallback presents its first picture, must end that attempt.
+An interrupted display change or a second interruption during recovery
+must leave an explicit retry on return. Never replay a display change.
+Keep the verified address and encryption details during a replacement
+on the same SSH parent. A new parent must establish its own details.
+
 Reject changed, missing or malformed keys, substituted peers, rejected or
 ambiguous logins, malformed negotiation, denied forwarding, failed protection,
 revoked access, cancellation, backgrounding during startup and unsafe cleanup
@@ -942,7 +949,9 @@ source binding. A discarded packet under cover cannot authorize anything
 and need not veto a later change after verified presentation. Require
 the same count before release and through protected wake. Do not reset
 counters, accept old packets, ignore partial control records or continue
-after an integrity failure. Keep the zero-reject rule for other retirements.
+after an integrity failure. Keep the zero-reject rule for other retirements,
+including every Mirror pause and return. Both the caller and the retiring
+transport must enforce this distinction.
 
 During verified release of an authenticated replacement display,
 including a decoder or geometry failure and an explicit mode switch,

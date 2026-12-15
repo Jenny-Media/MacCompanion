@@ -51,6 +51,9 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
     NSUUID *_generation;
     NSMutableDictionary<NSNumber *, CIImage *> *_pending;
     CIImage *_coveredImage;
+    // At most two GPU submissions plus the newest unsent live update.
+    CIImage *_deferredImage;
+    uint64_t _deferredUpdate;
     uint64_t _drawEpoch;
     CIImage *_shown;
     uint64_t _lastSubmitted, _lastPresented;
@@ -118,7 +121,7 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
     return NO;
 #else
     if (!_display.superlayer || ![self enqueue:bands]) return NO;
-    [self scheduleLatest];
+    if (!_deferredImage) [self scheduleLatest];
     return YES;
 #endif
 }
@@ -138,9 +141,19 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
 
 - (BOOL)enqueue:(NSArray<DesktopVideoBand *> *)bands {
     uint64_t update = bands.firstObject.update;
-    if (_retired || _pending.count >= 2 || (_submitted && update <= _lastSubmitted)) return NO;
+    if (_retired || (_submitted && update <= _lastSubmitted)
+        || (_deferredImage && update <= _deferredUpdate)) return NO;
+    if (_pending.count >= 2 && !_shown) return NO;
     CIImage *image = [self compose:bands];
     if (!image) return NO;
+    if (_pending.count >= 2) {
+        _deferredImage = image;
+        _deferredUpdate = update;
+        return YES;
+    }
+    // A receipt can free a slot while the layer is detached. A new
+    // complete update supersedes any still-unscheduled image in that case.
+    _deferredImage = nil;
     _submitted = YES;
     _lastSubmitted = update;
     _pending[@(update)] = image;
@@ -223,6 +236,12 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
 - (void)presented:(uint64_t)update time:(CFTimeInterval)time {
     CIImage *image = _pending[@(update)];
     [_pending removeObjectForKey:@(update)];
+    if (image && _deferredImage && !_retired && _display.superlayer) {
+        _lastSubmitted = _deferredUpdate;
+        _pending[@(_lastSubmitted)] = _deferredImage;
+        _deferredImage = nil;
+        [self scheduleLatest];
+    }
     if (_retired || !_display.superlayer || !image || !isfinite(time) || time <= _lastTime
         || (_shown && update <= _lastPresented)) return;
     // A skipped drawable can report late. It must not occupy a slot after
@@ -266,6 +285,7 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
     self.didPresent = nil;
     self.didFail = nil;
     _coveredImage = nil;
+    _deferredImage = nil;
     _shown = nil;
     [_pending removeAllObjects];
     [_display removeFromSuperlayer];

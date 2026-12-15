@@ -453,7 +453,7 @@ final class DirectDesktopSSHTunnel: @unchecked Sendable {
         do { try Task.checkCancellation(); client = try await SSHClient.connect(on: parent, settings: settings); try Task.checkCancellation() }
         catch { try? await parent.close(); throw error }
         await progress("Opening encrypted connection…")
-        let endpoint = DirectConnectionEndpoint(address: addresses[index], port: sshPort)
+        let endpoint = DirectConnectionEndpoint(address: addresses[index], port: sshPort, peerIP: peer.ipAddress)
         let session = DesktopSSHSession(client: client, channel: parent, opening: opening, peer: peer,
                                         endpoint: endpoint, port: screenSharingPort, macID: macID,
                                         account: username, reusable: coordinatorOwnsParent)

@@ -495,6 +495,7 @@ private enum TerminalPTY {
                     #endif
                     self.activeEndpoint = endpoint
                     self.connectionSummary.status = .connected
+                    self.connectionSummary.encrypted = true
                     self.writer = writer; self.connected = true; self.connecting = false; self.status = "Connected"; self.phase = "Shell open"; self.recovery = nil
                     #if os(iOS) || os(macOS)
                     // The surface may have resized while the shell was opening.
@@ -561,7 +562,6 @@ private enum TerminalPTY {
             throw failure == 10 ? TerminalConnectionFailure.lookup : TerminalConnectionFailure.socket
         }
         if owner.isCancelled || generation != id { Darwin.close(fd); throw CancellationError() }
-        let endpoint = DirectConnectionEndpoint(address: addresses[index], port: port)
         phase = "SSH handshake"
         status = "Verifying SSH server…"
         #if os(iOS)
@@ -609,7 +609,7 @@ private enum TerminalPTY {
         settings.connectTimeout = .seconds(60)
         let client = try await SSHClient.connect(on: channel, settings: settings)
         guard generation == id, !Task.isCancelled else { try? await client.close(); throw CancellationError() }
-        return (client, endpoint)
+        return (client, DirectConnectionEndpoint(address: addresses[index], port: port, peerIP: channel.remoteAddress?.ipAddress))
     }
     func answerTrust(_ accepted: Bool) {
         let reply = trustReply; trustReply = nil; trust = nil; reply?.resume(returning: accepted)

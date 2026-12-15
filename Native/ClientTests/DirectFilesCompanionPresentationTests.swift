@@ -358,7 +358,17 @@ import NIOSSH
         try await wait { files.phase == .ready }
         files.download(.init(name: "sample.bin", kind: .file, size: 1))
         try await wait { files.hasUnsavedDownloads }
+        XCTAssertEqual(files.connectionSummary.encrypted, true)
         files.disconnectBorrowed(context.generation)
+        try await wait { !DirectMacConnections.shared.isActive(mac.id) }
+        files.connect(username: "second", password: "synthetic-only", key: nil, remember: false)
+        let summary = files.connectionSummary.text(name: mac.name, addresses: mac.addresses,
+            endpoint: files.activeEndpoint, sshPort: mac.sshPort, screenPort: nil)
+        XCTAssertTrue(files.message?.hasPrefix("Save or discard files") == true)
+        XCTAssertEqual(files.resultsAccount, "synthetic")
+        XCTAssertTrue(summary.contains("Username: second"))
+        XCTAssertFalse(summary.contains("Username: synthetic"))
+        XCTAssertFalse(summary.contains("synthetic-only"))
 
         for reason in [DirectFilesSession.ConnectionRecovery.Reason.identityChanged, .rejectedLogin] {
             let message = "Synthetic connection recovery explanation"

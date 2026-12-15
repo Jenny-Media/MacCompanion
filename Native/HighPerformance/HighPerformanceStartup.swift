@@ -195,8 +195,17 @@ import RFBTransport
 #endif
     }
 
+    // Receiver retirement precedes the asynchronous disconnect callback.
+    // A Metal receipt already queued on the main actor must lose authority too.
+    private var presentationAllowed: Bool {
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA
+        if transport?.pictureRevoked == true { return false }
+#endif
+        return !decoderFailed
+    }
+
     var policyAllowsInput: Bool {
-        guard phase == .active, !decoderFailed else { return false }
+        guard phase == .active, presentationAllowed else { return false }
         guard authorized, stream != nil else { stop(); return false }
         return true
     }
@@ -205,7 +214,7 @@ import RFBTransport
 
     func acceptsVideo(_ source: HighPerformanceVideo.Source) -> Bool {
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
-        guard !coveredCapture, !decoderFailed else { return false }
+        guard !coveredCapture, presentationAllowed else { return false }
 #endif
         guard phase == .waiting || phase == .active, source.attempt == owner.attempt,
               source.generation == generation, source.layout == layout else { return false }
@@ -325,6 +334,8 @@ import RFBTransport
         returnRelease = display
     }
 
+    private var exitRelease: DesktopProtectedTransport.Display?
+
     /// A coordinator can invalidate the connection before the async close
     /// starts. Preserve permission only to release its own confirmed display.
     func reserveDisplayRelease(from session: DesktopProtectedSession) {
@@ -332,13 +343,28 @@ import RFBTransport
               let display = confirmedDisplay, display.layout == layout,
               verifiedParent?.isActive == true else { return }
         returnRelease = display
+        if phase == .active, committed, authorized, receiverInstalled, presentationAllowed,
+           video.ownsPresentedSurface(session, enteringBackground: true) {
+            exitRelease = display
+        }
+    }
+    func cancelStalledExit(from session: DesktopProtectedSession) {
+        guard inputOwner === session, session.stopDrain != nil else { return }
+        exitRelease = nil
+        control?.cancel()
     }
     let cursorClock = DesktopCursorClock()
     private var inputDrain: Task<Void, Never>?
 
     func inputDisplay(for session: DesktopProtectedSession, releasing: Bool = false) -> DesktopProtectedTransport.Display? {
         guard inputOwner === session, receiverInstalled, let display = confirmedDisplay,
-              display.layout == layout, transport != nil, policyAllowsInput,
+              display.layout == layout, transport != nil, phase == .active, presentationAllowed else { return nil }
+        // An exit can outlive the coordinator generation. Only the original
+        // display's release barrier may finish on the still-live SSH parent.
+        if let exitRelease {
+            return releasing && exitRelease == display && verifiedParent?.isActive == true ? display : nil
+        }
+        guard policyAllowsInput,
               releasing ? (releaseOwner === session || video.ownsPresentedSurface(session)) : video.isVisible
         else { return nil }
         return display
@@ -429,7 +455,8 @@ import RFBTransport
         guard let engine = transport, inputDisplay(for: session, releasing: releasing) == display
         else { throw CancellationError() }
         let epoch = generation
-        try await engine.write(events, for: display, validEpoch: validEpoch) { [weak self, weak session] in
+        try await engine.write(events, for: display, exitRelease: releasing && exitRelease == display,
+                               validEpoch: validEpoch) { [weak self, weak session] in
             guard let self, let session, self.generation == epoch, self.transport === engine,
                   self.inputDisplay(for: session, releasing: releasing) == display else { return false }
             return admitted()
@@ -437,6 +464,7 @@ import RFBTransport
     }
 
     private func retireInput() {
+        exitRelease = nil
         releaseOwner = nil
         guard let previous = inputOwner else { return }
         inputOwner = nil
@@ -929,7 +957,7 @@ import RFBTransport
 #endif
 
     private func commit(_ frame: Presentation, now: ContinuousClock.Instant, reveal: () -> Bool, first: () -> Void) {
-        guard phase == .waiting, !decoderFailed, receivedVideo, frame.attempt == owner.attempt, frame.generation == generation,
+        guard phase == .waiting, presentationAllowed, receivedVideo, frame.attempt == owner.attempt, frame.generation == generation,
               frame.layout == layout, frame.attached, frame.complete, frame.displayed else { return }
         guard authorized, stream != nil else { return stop() }
         guard let deadline = presentationDeadline, now < deadline else { return fail(.unknown) }
@@ -938,7 +966,7 @@ import RFBTransport
         // the surface. Never revive the old phase or commit a requested save.
         guard phase == .waiting, frame.generation == generation, frame.layout == layout else { return }
         guard authorized, stream != nil else { return stop() }
-        guard visible, !decoderFailed else { return }
+        guard visible, presentationAllowed else { return }
         presentationDeadline = nil
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
         pendingHandoff = nil

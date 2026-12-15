@@ -179,6 +179,28 @@
     XCTAssertEqual(surface.presentedCount, 0u);
     [surface retire];
 }
+- (void)testLiveBackpressureDeliversLatestUpdateWithoutMoreInput {
+    CGRect full = CGRectMake(0, 0, 64, 48);
+    DesktopVideoSurface *surface = [[DesktopVideoSurface alloc] initWithPixelSize:full.size generation:self.generation];
+    CALayer *parent = [CALayer layer];
+    [parent addSublayer:surface.layer];
+    XCTAssertTrue([surface enqueue:@[[self band:full red:NO update:1]]]);
+    [surface presented:1 time:1];
+    for (uint64_t n = 2; n <= 5; ++n)
+        XCTAssertTrue([surface enqueue:@[[self band:full red:n == 5 update:n]]]);
+    XCTAssertFalse([surface enqueue:@[[self band:full red:NO update:4]]]);
+    XCTAssertEqual(surface.pendingCount, 2u);
+    [surface presented:2 time:2];
+    XCTAssertEqual(surface.pendingCount, 2u);
+    [surface presented:3 time:3];
+    [surface presented:4 time:4];
+    XCTAssertEqual(surface.presentedCount, 3u);
+    [surface presented:5 time:5];
+    XCTAssertEqual(surface.presentedCount, 4u);
+    XCTAssertEqual(surface.pendingCount, 0u);
+    [self assertImage:[surface snapshotForCrop:full maximumDimension:0] red:YES];
+    [surface retire];
+}
 - (void)testBoundedPresentationCropOrientationAndImmutableReview {
     CGSize size = CGSizeMake(64, 48);
     CGRect full = (CGRect){CGPointZero, size}, top = CGRectMake(0, 0, 64, 24), bottom = CGRectMake(0, 24, 64, 24);

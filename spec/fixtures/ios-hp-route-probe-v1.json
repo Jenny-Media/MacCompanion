@@ -11,7 +11,7 @@
     "DesktopRSAEnvelope.swift": "dac9928f0dce68bcc7486570b164cfc0867632727d9f96e7e15424d1ce05a17c",
     "DesktopReplayWindow.swift": "c49d091647ab3f79574dbdfea675f95dc16c95a347c59f7f35bb406fd813d47c",
     "Sources": "abd48c0507f6ce93434d1541662b542dde86f91874d8e57628650b490d23aca3",
-    "Tests": "12f2af57cac1ab50c0fefc1448c615fd6cd3db1272174aa61d59a85c2cb477b7",
+    "Tests": "81044c772de60212b3e33c93739c2be85eccae8857b2378c8f3846c4500da0d0",
     "video.patch": "dc7e62ad13b95ddfa30e58b85d39ef364ed2f52e1c2897b156cb0afb480f72ca",
     "TaggedVideoTests.swift": "d9f548d6a1150ed365405d81adc6489ec5e73a389219a9624875387d43cf3f48",
     "DesktopVideoUpdates.swift": "24a45199c1b5523c75f701849564a68a114e73793e66701d79d92e1af9cf58e9",
@@ -21,8 +21,8 @@
     "privacy.patch": "04233c45f7785e673a252e002ab3a7def98fccbb4e0e83e9a4263b822e615208",
     "control.patch": "f4826d49403e8574c05d9a3ad93c1d334169a1d016e68d32105f0265675da209",
     "ControlSocketTests.swift": "667220938a96ab8df08c96554baa6f7f9f15c645a2d2f6808a58c154041ce2e5",
-    "DesktopControlStream.swift": "f719fa3e2bf3e6aa8b9454cb48bb735769e12a4d61ab4dc59eb014ecba9af7f3",
-    "DesktopRFBControl.swift": "b10ea000d9cf8cf7fca8213184fac94d3a2fd7a6b956e241f8628b50310bc251",
+    "DesktopControlStream.swift": "7afe5f376808ec96579db763853723333c29b953820e4c541e7f7f5d81f0c1e7",
+    "DesktopRFBControl.swift": "22381e6a68712cad106de953a1e92470715044ea9f370cf4ee69f6ab906b0b46",
     "ScreenSharingKeyQuery.swift": "3545aeceb589813a15e5a2c911a34a517e27ab6b5e5842fb71944b81ef8b5868"
   },
   "opticalObservation": {
@@ -1353,7 +1353,7 @@
         "outcome": "peer"
       }
     },
-    "packageSHA256": "8c92d740f1c57458d8292eccb362d87cff699c4a8345c45b1f390d016aa0315d",
+    "packageSHA256": "3a699901545945f952ad3c1dda1a81630024d2cda85ec1dc3f92b49fd8e69cc3",
     "initialProtection": "120000010001000100000001",
     "initialViewer": "2100003e0001000000020000000600000002000000000000001a0000000300000001b0000c03b0000000004000000000000000000000000000000000000000000000",
     "initialUpdate": "0a000001",
@@ -1411,7 +1411,7 @@
         ]
       }
     },
-    "patchSHA256": "d986b7dbfc63780c025154314a07184e3483caf5e61874c1a451b3c160c79efa",
+    "patchSHA256": "3093b09c6f197debd989d76d2a7e0919269df7bc8f64ace66c7bb970985aed1b",
     "picture": {
       "width": 2560,
       "height": 1600,

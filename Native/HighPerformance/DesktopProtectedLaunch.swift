@@ -127,11 +127,13 @@ import UIKit
         let network: DesktopLaunchMetrics.Route = eligibility.network == .validatedVPN ? .vpn : .lan
         var referenceStart: ContinuousClock.Instant?
         func beforeQuery() {
+            viewer.videoStartupCheck = live
             referenceStart = .now
             metrics?.selecting(network)
         }
 #if targetEnvironment(simulator)
         if let socket = policy.loopbackSocket {
+            viewer.videoStartupCheck = live
             metrics?.selecting(.loopback)
             launch = .highPerformance(try await HighPerformanceStartup.prepareLoopbackTest(
                 child: child, owner: owner, layout: request.layout, make: socket, isCurrent: live))
@@ -218,6 +220,13 @@ import UIKit
         }
         session.startup.returnEnded = nil
         pendingLogin = nil
+        // The coordinator releases this launch at handoff. Retain only
+        // its admission criteria until the first usable Standard picture.
+        viewer.videoStartupCheck = { [weak viewer, weak standard, weak parent = child.session, ownsConnection, request] in
+            guard let viewer, let standard, viewer.session === standard, ownsConnection(), parent?.isActive == true,
+                  DirectAppLockV1.shared.canAccess, DirectClientPlatformV1.sessionAvailable else { return false }
+            return request.policy.eligibility() == request.selection
+        }
         phase = .ended
         takeStandard(child)
         metrics?.mark(.standardStarted)

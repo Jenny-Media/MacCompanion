@@ -74,6 +74,7 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--output', type=Path)
     mode.add_argument('--verify', type=Path)
+    mode.add_argument('--check-inputs', action='store_true', help='Verify repository inputs without fetching or building upstream.')
     parser.add_argument('--upstream', type=Path)
     args = parser.parse_args()
     fixture = profile()
@@ -81,11 +82,6 @@ def main():
     if args.verify:
         verify_package(args.verify, expected)
         return
-    if not args.upstream:
-        parser.error('Generation requires --upstream.')
-    out = args.output.resolve()
-    if out == ROOT or ROOT in out.parents:
-        parser.error('Use a fresh directory outside the worktree.')
     revision = fixture['engineRevision']
     patches = [HERE / 'protection.patch', HERE / 'Candidate/transport.patch',
                HERE / 'Candidate/video.patch', HERE / 'Candidate/delivery.patch',
@@ -100,6 +96,15 @@ def main():
         'DesktopRFBControl.swift', 'ScreenSharingKeyQuery.swift')]
     for path in patches + additions + integration_tests:
         verify(regular_bytes(path), expected[path.name], path.name)
+    verify(regular_bytes(HERE / 'Candidate/ios.patch'), fixture['iosTransportQA']['patchSHA256'], 'iOS transport changes')
+    if args.check_inputs:
+        print('Verified local High Performance candidate inputs.')
+        return
+    if not args.upstream:
+        parser.error('Generation requires --upstream.')
+    out = args.output.resolve()
+    if out == ROOT or ROOT in out.parents:
+        parser.error('Use a fresh directory outside the worktree.')
     out.mkdir(parents=True, exist_ok=False, mode=0o700)
     with subprocess.Popen(['git', '-C', args.upstream, 'archive', revision,
                            'Package.swift', 'Sources', 'Tests', 'LICENSE'], stdout=subprocess.PIPE) as archive:

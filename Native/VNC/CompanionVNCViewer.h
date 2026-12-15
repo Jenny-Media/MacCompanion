@@ -169,6 +169,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCRecoveryPhase) {
 /// Positive only during the connection handler for a fresh virtual request.
 @property(nonatomic, readonly) NSInteger freshVideoPreset;
 @property(nonatomic, readonly) BOOL freshVideoMirror;
+/// The SSH query has consumed the original child. Keep the path check
+/// through first presentation even if Standard now owns the viewer.
+@property(nonatomic, copy, nullable) BOOL (^videoStartupCheck)(void);
 - (BOOL)canReplacePendingSession:(id<CompanionDesktopSession>)session preset:(NSInteger)preset
     NS_SWIFT_NAME(canReplacePending(_:preset:));
 /// Use the original launch geometry across engine selection and fallback.

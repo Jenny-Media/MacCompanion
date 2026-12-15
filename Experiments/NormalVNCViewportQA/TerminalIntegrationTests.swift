@@ -1540,6 +1540,7 @@ private final class HeldParentWrite: ChannelOutboundHandler, Sendable {
             endpoint: session.activeEndpoint, sshPort: mac.sshPort, screenPort: nil)
         XCTAssertTrue(summary.contains("Status: Connected"))
         XCTAssertTrue(summary.contains("In use: 127.0.0.1\n  TCP connected"))
+        XCTAssertTrue(summary.contains("Encryption: Enabled"))
         XCTAssertTrue(summary.contains("127.0.0.2 (tried)"))
         XCTAssertTrue(summary.contains("Username: synthetic\n"))
         XCTAssertFalse(summary.contains("synthetic-only"))

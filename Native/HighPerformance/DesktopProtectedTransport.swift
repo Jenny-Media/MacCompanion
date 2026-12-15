@@ -41,6 +41,7 @@ import RFBTransport
     // Revoking a failed picture must not reopen input while its display
     // is still being released on the original control stream.
     private var retiredFailedPicture = false
+    var pictureRevoked: Bool { retirement != nil || picture?.active == false }
     var terminalFailure: Bool { retiredFailedPicture || picture?.terminalFailure == true }
     private var unavailableDecoder: Display?
     var initialAudio: (packets: UInt64, wireBytes: UInt64)? {
@@ -368,7 +369,7 @@ import RFBTransport
         return await retire(check: reason)
     }
 
-    func write(_ events: [PresentedInputEvent], for display: Display,
+    func write(_ events: [PresentedInputEvent], for display: Display, exitRelease: Bool = false,
                validEpoch: @escaping @Sendable () -> Bool,
                admitted: @escaping Current) async throws {
         guard let picture, !picture.terminalFailure else { throw Failure.retired }
@@ -377,7 +378,7 @@ import RFBTransport
         }
         try await session.sendPresentedInput(events, stream: display.stream,
             source: display.source, generation: display.generation, validEpoch: valid) { [weak self] in
-                guard let self, self.retirement == nil, self.current(), self.picture === picture, valid(),
+                guard let self, self.retirement == nil, (exitRelease || self.current()), self.picture === picture, valid(),
                       self.configuration.display == display else { return false }
                 return admitted()
             }

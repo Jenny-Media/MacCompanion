@@ -41,8 +41,9 @@ exists only in the signed Debug transport trial. The
 to an unsigned QA target with a different identifier. For an authorized
 in-place test, add both `--transport` and `--device-trial` to the
 managed device check. The latter takes a private, external JSON file.
-Supply only `team`, `version` and `build` as strings. The builder rejects
-address, name and key lists. Keep the file and generated project outside
+Supply only `team`, `version` and `build` as strings. The marketing version
+accepts two or three numeric components, including `1.2` and `1.2.0`.
+The builder rejects address, name and key lists. Keep the file and generated project outside
 Git. Neither command installs an app. Verify signatures, extension,
 provisioning, app identifiers, Keychain groups and pinned package inputs
 before any authorized installation.
@@ -596,7 +597,9 @@ The [layout check](../Experiments/HighPerformanceRouteProbe/Tests/check_display_
 compiles the generated iOS parser with synthetic session state. It passed
 36 combinations of missing, changed, reused and conflicting IDs, including
 changed repeat reports. All ten invalid geometry, phase and session
-cases stopped. Run against the verified iOS QA package directory.
+cases stopped. The same check covers repeated port announcements during
+Mirror and Virtual Display sessions, 440 valid media answers and 195
+rejected exchanges. Run against the verified iOS QA package directory.
 
 ```sh
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
@@ -1769,15 +1772,15 @@ the same replay window and RSA encoding validator as hosted QA.
 | Candidate/privacy.patch | `04233c45f7785e673a252e002ab3a7def98fccbb4e0e83e9a4263b822e615208` |
 | Candidate/control.patch | `f4826d49403e8574c05d9a3ad93c1d334169a1d016e68d32105f0265675da209` |
 | Tests/ControlSocketTests.swift | `667220938a96ab8df08c96554baa6f7f9f15c645a2d2f6808a58c154041ce2e5` |
-| Native/HighPerformance/DesktopControlStream.swift | `f719fa3e2bf3e6aa8b9454cb48bb735769e12a4d61ab4dc59eb014ecba9af7f3` |
-| Native/HighPerformance/DesktopRFBControl.swift | `b10ea000d9cf8cf7fca8213184fac94d3a2fd7a6b956e241f8628b50310bc251` |
+| Native/HighPerformance/DesktopControlStream.swift | `7afe5f376808ec96579db763853723333c29b953820e4c541e7f7f5d81f0c1e7` |
+| Native/HighPerformance/DesktopRFBControl.swift | `22381e6a68712cad106de953a1e92470715044ea9f370cf4ee69f6ab906b0b46` |
 | Native/HighPerformance/ScreenSharingKeyQuery.swift | `3545aeceb589813a15e5a2c911a34a517e27ab6b5e5842fb71944b81ef8b5868` |
 | Tests/ProtectedTransportTests.swift | `6aa5e79d4ca8aec64935a6379d885837e27faca14c9bb57793cde8b2c9c32935` |
 | Tests/TaggedVideoTests.swift | `d9f548d6a1150ed365405d81adc6489ec5e73a389219a9624875387d43cf3f48` |
 | Native/HighPerformance/DesktopVideoUpdates.swift | `24a45199c1b5523c75f701849564a68a114e73793e66701d79d92e1af9cf58e9` |
 | Native/HighPerformance/DesktopHEVCDecoder.swift | `84c08062234aa2b50050b715c95343517773ce26b5a68ff189d8fab420f7c5a4` |
-| Candidate/ios.patch | `514d301acd184acb0ac3b44cbefc38ee374c020aab7ebf13aaab690e6d81d0af` |
-| Restricted iOS QA package | `1d2ed86d48d9184156f917673d4384d8bd1ffb2dde074622c6670ac3323d3f8c` |
+| Candidate/ios.patch | `3093b09c6f197debd989d76d2a7e0919269df7bc8f64ace66c7bb970985aed1b` |
+| Restricted iOS QA package | `3a699901545945f952ad3c1dda1a81630024d2cda85ec1dc3f92b49fd8e69cc3` |
 | Unsigned device decoder package | `26e1446389b8085b9c331f0fc0e55b8c6c6a282729d7d03c66fc8b1ac4d6881d` |
 | Candidate/ProtectedTransport.swift | `db45655f5d90a8e69efcb2421f7b85962a64c8e1249e362d5cb65c077fa3e0de` |
 | Native/HighPerformance/DesktopRSAEnvelope.swift | `dac9928f0dce68bcc7486570b164cfc0867632727d9f96e7e15424d1ce05a17c` |

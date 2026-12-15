@@ -236,6 +236,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 @property(nonatomic, readwrite) NSInteger freshVideoPreset;
 @property(nonatomic, readwrite) BOOL freshVideoMirror;
 @property BOOL replacingPendingSession;
+@property NSInteger interruptedVideoStage;
 #endif
 @property BOOL restoringStreamViewport;
 @property BOOL immersiveChrome;
@@ -890,6 +891,13 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self prepareConnectionWithSession:[CompanionVNCSession new]];
 }
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+- (BOOL)validateVideoStartup {
+    if (!self.videoStartupCheck || self.videoStartupCheck()) return YES;
+    self.videoStartupCheck = nil;
+    [self retireDisplayModeOwner];
+    [self showConnectionFailureStage:113];
+    return NO;
+}
 - (BOOL)canReplacePendingSession:(id<CompanionDesktopSession>)session preset:(NSInteger)preset {
     return self.connectionForegroundAvailable && !self.inputOnly && self.starting && self.session == session
         && self.displayHandoff.active && self.displayHandoff.targetPreset == preset && preset >= 0
@@ -930,6 +938,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     BOOL newAttempt = YES;
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
     newAttempt = !self.replacingPendingSession;
+    self.videoStartupCheck = nil;
+    self.interruptedVideoStage = 0;
 #endif
     if (newAttempt) [self.displayHandoff prepareReplacement];
     self.backgroundRetiredVirtualSource = nil;
@@ -1016,6 +1026,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         if (strong.exited || strong.displayHandoff.failedPreset || strong.backgroundRetiredVirtualSource == owner) return;
         if (strong.displayHandoff.resizeRequested && !strong.connectionForegroundAvailable
             && [strong.session.diagnosticCounters[@"probeInterrupted"] boolValue]) return;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+        if (![strong validateVideoStartup]) return;
+#endif
         if (!strong.session.running) [strong retireSessionMenu];
         [strong.connectionProgress recordNativeState:state];
         if (strong.displayHandoff.active && strong.foreground && !strong.inputInactive) [strong updateDisplayModeRestoration];
@@ -1086,6 +1099,10 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
             strong.session.inputOnly = strong.inputOnly;
             if (strong.textSendInterrupted) [strong showTextSendWarning];
             else if (!strong.macSaveFailureVisible) { [strong clearRecovery]; strong.image.alpha = 1; }
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+            if (![strong validateVideoStartup]) return;
+            strong.videoStartupCheck = nil;
+#endif
             BOOL firstReady = !deliveredReadiness;
             deliveredReadiness = YES;
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
@@ -1192,7 +1209,11 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     // The form can be cleared or repopulated before the user asks to copy.
     // Keep only the submitted account name alongside this attempt's route.
     self.attemptUsername = login[@"username"];
-    [self.connectionProgress beginWaitingForDisplays:self.mirrorRetirementDelay > 0];
+    BOOL sameParent = NO;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    sameParent = resuming && !retryingStoppedVideo && self.protectedVideo && self.approvedVideoChange.owner != self.session;
+#endif
+    if (!sameParent) [self.connectionProgress beginWaitingForDisplays:self.mirrorRetirementDelay > 0];
     self.connectionProgress.submittedUsername = self.attemptUsername;
     if (self.hasDesktopContent) [self scheduleResumeIndicator:self.displayHandoff.active && self.displayHandoff.fullRestart
         ? [self connectionProgressMessage] : @"Reconnecting…"];
@@ -1200,7 +1221,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self.view endEditing:YES]; [self.loginScroll endEditing:YES]; self.status.text = [self connectionProgressMessage];
     self.connect.enabled = NO; self.progressLabel.text = @"Contacting Mac…"; self.status.hidden = YES; [self updateConnectionChrome];
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
-    if (resuming && !retryingStoppedVideo && self.protectedVideo && self.approvedVideoChange.owner != self.session) {
+    if (sameParent) {
         [self scheduleResumeIndicator:@"Reconnecting…"];
         [(id<CompanionDesktopVideoRecovery>)self.session replaceInViewer:self
             username:login[@"username"] password:login[@"password"]];
@@ -1278,6 +1299,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self.loginDetailsModel reset:nil];
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
     self.closingVideo = self.approvedVideoChange = nil;
+    self.videoStartupCheck = nil;
+    self.interruptedVideoStage = 0;
 #endif
     [self retireSessionMenu];
     [self cancelDisplayModeConfirmation];
@@ -1424,6 +1447,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (void)showConnectionFailure { [self showConnectionFailureStage:0]; }
 - (void)showConnectionFailureStage:(NSInteger)stage {
     if (self.exited) return;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    self.videoStartupCheck = nil;
+#endif
     [self detachVideoOwner];
     if (self.displayHandoff.active) {
         NSMutableDictionary *failure = [self.session.diagnosticCounters mutableCopy] ?: [NSMutableDictionary new];
@@ -1514,11 +1540,14 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (void)backgroundWithCompletion:(void (^)(void))completion {
     [self closeConnectionSheet];
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
-    if (self.protectedVideo) [self cancelDisplayModeConfirmation];
+    // Capture intent before cancelling any owned confirmation. A change
+    // already draining its old session cannot be resumed or replayed.
     if (self.closingVideo) {
+        self.interruptedVideoStage = 123;
         self.closingVideo = nil;
         self.starting = NO;
     }
+    if (self.protectedVideo) [self cancelDisplayModeConfirmation];
 #endif
     [self retireSessionMenu];
     if (self.displayConfirmation.kind == CompanionVNCDisplayConfirmationResize) [self cancelDisplayModeConfirmation];
@@ -1547,12 +1576,18 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (self.reconnectWhenReady && self.sessionPhaseHandler) self.sessionPhaseHandler(@"paused");
     if (self.deferredDisplayFailure) { if (completion) completion(); return; }
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
-    // The transport may have authenticated, but a pending layout has
-    // never authorized input or an automatic return.
-    if (self.protectedVideo && self.displayHandoff.active && [self retireVirtualSourceForBackgroundPause:self.session]) {
+    // The placeholder may still own a key query, or a Standard child may
+    // have taken over. Neither can cross an interruption before admission.
+    if (self.interruptedVideoStage || self.videoStartupCheck || (self.protectedVideo && self.displayHandoff.active)) {
+        if (!self.interruptedVideoStage) self.interruptedVideoStage = 102;
+        self.videoStartupCheck = nil;
+        self.backgroundRetiredVirtualSource = self.session;
+        [self retireDisplayModeOwner];
         if (completion) completion();
         return;
     }
+    if (self.protectedVideo && self.recoveryPhase == CompanionVNCRecoveryPhaseBackgroundResumable && self.starting)
+        self.interruptedVideoStage = 102;
 #endif
     if (self.session.established) { [self.session pauseWithCompletion:completion]; [self.session resumeInputAfterReview]; }
     else {
@@ -1582,9 +1617,11 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.foreground = YES; self.inputInactive = NO;
     [self.credentialState resumeWithActive:YES allowed:self.credentialState.accessAllowed]; [self renderCredentialForm];
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
-    if (self.protectedVideo && self.backgroundRetiredVirtualSource == self.session) {
+    if (self.interruptedVideoStage) {
+        NSInteger stage = self.interruptedVideoStage;
+        self.interruptedVideoStage = 0;
         self.backgroundRetiredVirtualSource = nil;
-        [self showConnectionFailureStage:102];
+        [self showConnectionFailureStage:stage];
         return;
     }
 #endif
@@ -1792,6 +1829,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     return snapshot;
 }
 - (void)frame:(UIImage *)frame {
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    if (![self validateVideoStartup]) return;
+#endif
     if (self.awaitingReplacementLayout) { self.pendingRestorationFrame = frame; return; }
     BOOL restoring = self.restoreViewportPending;
     CGSize pixels = CGSizeMake(CGImageGetWidth(frame.CGImage), CGImageGetHeight(frame.CGImage));
@@ -3924,6 +3964,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 }
 - (void)completeDisplayModeVerified:(BOOL)verified {
     if (!self.displayHandoff.active) return;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    if (![self validateVideoStartup]) return;
+#endif
     NSInteger target = self.displayHandoff.targetPreset;
     [self.displayHandoff finishWithOutcome:verified ? 2 : 1];
     self.desktopSizeRestored = YES;

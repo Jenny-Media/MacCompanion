@@ -213,7 +213,14 @@ import UIKit
             return
         }
         if startup.phase == .active {
-            if isVisible { session.videoSurfaceHandler?(surface) }
+            if isVisible {
+                session.videoSurfaceHandler?(surface)
+                // The activity controller throttles publication. Do not repeat
+                // the viewer’s first-frame or credential callbacks.
+                if self.binding == binding, viewer.session === session, isVisible, startup.acceptsVideo(source) {
+                    viewer.sessionPhaseHandler?("connected")
+                }
+            }
         } else {
             // The surface only forwards a complete attached update with
             // a positive drawable presentation time.

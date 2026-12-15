@@ -439,9 +439,10 @@ import Citadel
         XCTAssertFalse(idle.contains("Username:"))
         XCTAssertFalse(idle.contains("tried"))
         let files = DirectConnectionSummary(service: .files, status: .connected, username: "reader")
-            .text(name: "Studio", addresses: addresses, endpoint: .init(address: addresses[0], port: 2222),
+            .text(name: "Studio", addresses: addresses, endpoint: .init(address: addresses[0], port: 2222, peerIP: "192.0.2.5"),
                   sshPort: 22, screenPort: nil)
         XCTAssertTrue(files.contains("In use: studio.local"))
+        XCTAssertTrue(files.contains("IP: 192.0.2.5"))
         XCTAssertTrue(files.contains("Service: Files\nSSH 2222"))
         XCTAssertTrue(files.contains("Username: reader"))
         XCTAssertFalse(files.contains("Screen Sharing"))

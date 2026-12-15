@@ -60,6 +60,15 @@ final class Session {
     var acceptedAnswer = 1, activeAppleMediaTilesPerFrame = 1
     let fbWidth: UInt16 = 2560, fbHeight: UInt16 = 1600
     var sentAppleVirtualDisplay = false, hasVirtualLayout = false, hasPhysicalLayout = false
+    var mirroring = false, reportedAlternateSize = false
+    var mirrorScale: UInt16?
+    var appleMediaDisplayCount = 1
+    struct Receiver { let sources: [UInt32] }
+    var activeDisplayReady = false, hasEncryptedAppleMediaControl = false, acceptedAppleMediaStream = false
+    var handshakeComplete = false, virtualDisplayReleaseRequested = false
+    var replacementSource: UInt32?
+    var videoReceiver: Receiver?
+    var lastPortAnnouncement: Data?
     var appleDisplayReconfigurationGeneration: Int?
     var alternateSize: AlternateSize?
     let lastSentRemoteDisplaySize: Size? = Size()
@@ -136,7 +145,27 @@ final class Session {
         case "": break
         default: fatalError(mutation)
         }
-        try validateMediaExchange(packet)
+        guard try shouldProcessMediaExchange(packet) else { throw ProtectedControlEpoch.invalid }
+    }
+    func checkRepeatedOffer(_ packet: Data, mirror: Bool) throws {
+        mirroring = mirror
+        appleMediaGenerationTracker.generation = mirror ? 1 : 2
+        acceptedAnswer = appleMediaGenerationTracker.generation
+        activeDisplayReady = true
+        hasEncryptedAppleMediaControl = true
+        acceptedAppleMediaStream = true
+        handshakeComplete = true
+        registeredVideo = true
+        replacementSource = 1
+        videoReceiver = Receiver(sources: [1])
+        lastPortAnnouncement = try protectedRectangle(packet, encoding: 1010)
+        let process = try shouldProcessMediaExchange(packet)
+        precondition(!process, "A matching live offer must not restart the stream")
+        lastPortAnnouncement = nil
+        do {
+            _ = try shouldProcessMediaExchange(packet)
+            fatalError("Accepted a repeat without an earlier announcement")
+        } catch ProtectedControlEpoch.invalid {}
     }
     func request() {
         sentAppleVirtualDisplay = true
@@ -200,6 +229,20 @@ for mutation in rules.invalid {
 print("36 display ID combinations with changed repeat reports and 10 invalid layout cases passed.")
 let offer = CommandLine.arguments[2], answer = CommandLine.arguments[3]
 try Session().exchange(offer, number: 0, prefix: 1)
+for mirror in [false, true] {
+    let session = Session()
+    session.mirroring = mirror
+    try session.accept(rules.physical[0], virtual: false)
+    if mirror {
+        try session.accept(rules.physical[1], virtual: false)
+        precondition(session.mirrorScale == 2 && !session.hasVirtualLayout)
+    } else {
+        session.request()
+        try session.accept(rules.virtual[0], virtual: true)
+    }
+    try session.checkRepeatedOffer(Data(contentsOf: URL(fileURLWithPath: offer)), mirror: mirror)
+}
+print("Repeated Mirror and Virtual Display port announcements passed.")
 precondition(fixture.mediaExchange.answerHeaderBytes == [18, 20, 22])
 var accepted = 0, rejected = 0
 for prefix in fixture.mediaExchange.answerPrefix {

@@ -738,7 +738,7 @@
 +        let matched = alternateSize == nil && (hasVirtualLayout || physicalExchangeReady) &&
 +            protectedStreamID == stream && replacementSource == source &&
 +            registeredVideo && videoReceiver?.sources == [source]
-+        let baseline = resizing ? dropsBeforeReplacement : 0
++        let baseline = resizing && hasVirtualLayout && !mirroring ? dropsBeforeReplacement : 0
 +        return await retireReplacement(matched: matched && baseline != nil, baseline: baseline ?? 0)
 +    }
 +
