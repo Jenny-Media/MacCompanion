@@ -65,6 +65,7 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
 - (CGRect)canvasViewportBounds;
 - (CGRect)canvasViewportFrame;
 - (NSInteger)devicePresetForSceneOrientation;
+- (CGRect)activeDivision;
 - (void)keyboard;
 - (void)keyboardFrame:(NSNotification *)notification;
 - (CGSize)deviceDesktopViewportPixelsForPreset:(NSInteger)preset;
@@ -145,11 +146,15 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
 @property NSUInteger startCount;
 @property NSInteger simulatedOrientationPreset;
 @property BOOL useSceneOrientation;
+@property CGRect simulatedDivision;
 @property CGSize simulatedLandscapePixels;
 @property BOOL captureRotationSheet;
 @property UIAlertController *rotationSheet;
 @end
 @implementation DesktopSizeViewer
+- (CGRect)activeDivision {
+    return CGRectEqualToRect(self.simulatedDivision, CGRectZero) ? [super activeDivision] : self.simulatedDivision;
+}
 - (void)presentMenu:(NSString *)title sections:(NSArray *)sections { self.menuTitle=title; self.menuSections=sections; }
 - (void)startResuming:(BOOL)resuming { self.startCount++; self.requestedResume=resuming; [self setValue:@YES forKey:@"starting"]; }
 - (NSInteger)devicePresetForSceneOrientation {
@@ -663,6 +668,94 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
         @"layoutHeight": @(pixels.height), @"framebufferWidth": @(pixels.width), @"framebufferHeight": @(pixels.height)};
     viewer.verifiedVirtualDesktopSizePreset = preset;
     viewer.verifiedVirtualDesktopPixels = pixels;
+}
+- (void)layoutWorkspace:(DesktopSizeViewer *)viewer division:(CGRect)division {
+    viewer.simulatedDivision = division;
+    viewer.view.frame = CGRectMake(0, 0, 960, 820);
+    [viewer.view setNeedsLayout];
+    [viewer.view layoutIfNeeded];
+}
+- (void)testUnfoldOffersResizeWithoutTurningAndOnlyChangesSizeAfterConfirmation {
+    if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone) return;
+    DesktopSizeSession *session = [DesktopSizeSession new];
+    DesktopSizeViewer *viewer = [self viewerWithDeviceLandscape:session];
+    viewer.captureRotationSheet = YES;
+    viewer.connectHandler = ^(NSString *user, NSString *password, BOOL remember) {};
+    viewer.simulatedLandscapePixels = session.deviceLandscapeViewportPixels;
+    [self layoutViewer:viewer inDeviceOrientation:CompanionVNCDesktopMatchDevice];
+    UIButton *button = [viewer valueForKey:@"desktopRotationButton"];
+    viewer.simulatedLandscapePixels = CGSizeMake(2304, 1888);
+    [self layoutWorkspace:viewer division:CGRectNull];
+    XCTAssertTrue(button.hidden);
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.65]];
+    XCTAssertFalse(button.hidden);
+    XCTAssertEqualObjects(button.configuration.title, @"Resize Desktop");
+    XCTAssertEqual(session.requests, 0);
+    [button sendActionsForControlEvents:UIControlEventTouchUpInside];
+    XCTAssertEqualObjects(viewer.rotationSheet.title, @"Resize Desktop?");
+    XCTAssertTrue([viewer acceptCurrentDisplayModeConfirmation]);
+    XCTAssertEqual(session.requests, 1);
+    XCTAssertEqual(session.lastPreset, CompanionVNCDesktopMatchDevice);
+    XCTAssertEqual(viewer.session, session);
+}
+- (void)testFoldUsesDesktopPaneAndCancelsAStaleResize {
+    if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone) return;
+    DesktopSizeSession *session = [DesktopSizeSession new];
+    DesktopSizeViewer *viewer = [self viewerWithDeviceLandscape:session];
+    viewer.captureRotationSheet = YES;
+    viewer.connectHandler = ^(NSString *user, NSString *password, BOOL remember) {};
+    viewer.simulatedOrientationPreset = CompanionVNCDesktopMatchDevice;
+    viewer.simulatedLandscapePixels = session.deviceLandscapeViewportPixels;
+    [self layoutWorkspace:viewer division:CGRectNull];
+    UIButton *button = [viewer valueForKey:@"desktopRotationButton"];
+    UIButton *dismiss = [viewer valueForKey:@"dismissRotationButton"];
+    CGRect book = CGRectMake(465, 0, 30, 820);
+    [self layoutWorkspace:viewer division:book];
+    [self layoutWorkspace:viewer division:CGRectNull];
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.65]];
+    XCTAssertTrue(button.hidden);
+    [self layoutWorkspace:viewer division:book];
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.65]];
+    XCTAssertFalse(button.hidden);
+    XCTAssertEqual([[viewer valueForKey:@"desktopRotationPreset"] integerValue], CompanionVNCDesktopPortrait);
+    [button sendActionsForControlEvents:UIControlEventTouchUpInside];
+    XCTAssertNotNil(viewer.rotationSheet);
+    viewer.simulatedLandscapePixels = CGSizeMake(2352, 1168);
+    CGRect tabletop = CGRectMake(0, 390, 960, 30);
+    [self layoutWorkspace:viewer division:tabletop];
+    XCTAssertFalse([viewer acceptCurrentDisplayModeConfirmation]);
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.65]];
+    XCTAssertFalse(button.hidden);
+    XCTAssertEqual([[viewer valueForKey:@"desktopRotationPreset"] integerValue], CompanionVNCDesktopMatchDevice);
+    [dismiss sendActionsForControlEvents:UIControlEventTouchUpInside];
+    [self layoutWorkspace:viewer division:tabletop];
+    XCTAssertTrue(button.hidden);
+    XCTAssertEqual(session.requests, 0);
+    XCTAssertEqual(viewer.session, session);
+}
+- (void)testFoldIgnoresTransientChangesFixedPresetsAndMirror {
+    if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone) return;
+    NSMutableArray<DesktopSizeViewer *> *viewers = [NSMutableArray array];
+    for (NSString *mode in @[@"transient", @"unchanged", @"fixed", @"mirror"]) {
+        DesktopSizeSession *session = [DesktopSizeSession new];
+        DesktopSizeViewer *viewer = [self viewerWithDeviceLandscape:session];
+        [viewers addObject:viewer];
+        viewer.simulatedLandscapePixels = session.deviceLandscapeViewportPixels;
+        if ([mode isEqual:@"fixed"]) viewer.verifiedVirtualDesktopSizePreset = CompanionVNCDesktopBalanced;
+        if ([mode isEqual:@"mirror"]) session.snapshot = [self physicalSnapshot];
+        [self layoutViewer:viewer inDeviceOrientation:CompanionVNCDesktopMatchDevice];
+        if (![mode isEqual:@"unchanged"]) viewer.simulatedLandscapePixels = CGSizeMake(2304, 1888);
+        [self layoutWorkspace:viewer division:CGRectNull];
+        // A cancelled unfold must not offer a different size even if the original
+        // viewport and verified desktop no longer match exactly.
+        if ([mode isEqual:@"transient"]) [self layoutViewer:viewer inDeviceOrientation:CompanionVNCDesktopMatchDevice];
+    }
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.65]];
+    for (DesktopSizeViewer *viewer in viewers) {
+        XCTAssertTrue([[viewer valueForKey:@"desktopRotationButton"] isHidden]);
+        XCTAssertEqual(((DesktopSizeSession *)viewer.session).requests, 0);
+        [viewer stopViewer];
+    }
 }
 - (void)testNativeKeyboardRotationSuggestion {
     if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone) return;

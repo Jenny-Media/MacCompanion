@@ -8,6 +8,29 @@ The Screen Sharing host leaves keyboard avoidance to its UIKit controller; Swift
 
 Without an active usable division, the ordinary iPhone/iPad layout remains in use. Existing Tabletop Terminal behavior is retained: a closed or hardware-only keyboard leaves the whole terminal usable; an onscreen keyboard reserves the upper content region. New UIKit class resolution stays dynamic and availability guarded so the iOS 26 deployment target and iOS 27.0 launch remain supported.
 
+## Virtual desktop sizing
+
+With a verified Device Landscape or Device Portrait desktop, a change of
+pane or a change of at least 12% in either the long or short edge can offer
+**Resize Desktop**. The viewer waits 500 ms for geometry to settle, uses
+the orientation of the desktop pane and compares the resulting pixel size
+with the verified desktop. An ordinary quarter turn keeps its immediate
+orientation shortcut. Fixed sizes and Mirror keep their existing behavior.
+
+Use Device Hub to open a closed Duo, partially fold it, rotate between Book
+and Tabletop, then unfold and close it. Verify that the action and dismissal
+fit in the desktop pane. Leave the offer alone for three seconds or dismiss
+it. The viewer should keep its session without requesting a resize. Confirm
+a change separately and check that changing the pane while the confirmation
+is open invalidates that request.
+
+On the iOS 27.3 Duo simulator, a hosted local viewer observed 13 offers
+across six layouts during this sequence. Both full-screen orientations on
+each screen, Book and Tabletop retained one owner with zero resize requests.
+The close button dismissed the offer after both opening and closing the
+device. The viewer used a synthetic session. Remote delivery and physical
+device acceptance remain separate checks.
+
 ## Safe local sample
 
 A Debug build can launch with `--duo-workspace-sample`. This opens a labelled local synthetic workspace and never loads or connects a saved Mac. Its session subclass opens no transport, discards all input locally, and stores no input contents. Release builds exclude this entry point. It uses real system regions; it does not fabricate physical posture.

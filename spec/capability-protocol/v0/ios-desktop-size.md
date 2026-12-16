@@ -36,7 +36,9 @@ Desktop Size is shown directly in Display only for Virtual Display and offers La
 (1440 × 900), all landscape 16:10 at density 2. Device Landscape and, on iPhone,
 Device Portrait size the virtual desktop for the scene’s usable viewing area in
 the chosen orientation. Include safe areas and space reserved for the shortcut
-rows. For the opposite orientation, project the current safe area and reserve the
+rows. In a divided workspace, size the desktop from its own pane and exclude
+the separate input pane. For the opposite orientation on a flat screen,
+project the current safe area and reserve the
 rows below the projected desktop. The docked software keyboard does not contribute
 to the requested size. Measure at connection time or when explicitly choosing a
 preset. Convert the viewing area to pixels using the scene’s screen, then use the
@@ -83,6 +85,14 @@ the scene rotates. Allow up to three seconds for space above the keyboard
 and toolbar to fit both 44-point targets. Recheck eligibility before showing
 the suggestion. Start the display timer when both controls first fit.
 Further layout changes must not extend it or revive a dismissed suggestion.
+On iPhone, a change between flat, Book and Tabletop layouts or a substantial
+change in the viewing area can offer **Resize Desktop** even without a turn.
+Use the desktop pane's orientation in a divided workspace. Wait for 500 ms
+of stable geometry. Ignore keyboard, toolbar, zoom and transient changes.
+Require a verified device preset and a different target. Recheck the owner,
+dimensions and workspace before acting. Keep the same dismissal behavior
+and confirmation as a rotation. Never resize or reconnect just because the
+user folds or unfolds the phone.
 Dismissal never resizes or consumes the next
 desktop gesture. A tap on the switch action opens a confirmation
 sheet explaining that screen sharing may pause or reconnect and open windows may move. Cancel

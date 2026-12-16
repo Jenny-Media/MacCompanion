@@ -25,6 +25,21 @@ typedef NS_ENUM(NSInteger, DesktopRotationPhase) {
     DesktopRotationOffered,
 };
 
+typedef NS_ENUM(NSInteger, DesktopPane) { DesktopFlat, DesktopBook, DesktopTabletop };
+typedef struct {
+    CGSize size;
+    DesktopPane pane;
+    NSInteger preset;
+} DesktopWorkspace;
+
+static BOOL DesktopWorkspaceResized(DesktopWorkspace from, DesktopWorkspace to) {
+    // A quarter turn only swaps the axes. Ignore small safe-area adjustments.
+    CGFloat shorter = MIN(from.size.width, from.size.height), longer = MAX(from.size.width, from.size.height);
+    return from.pane != to.pane
+        || fabs(MIN(to.size.width, to.size.height) - shorter) >= shorter * .12
+        || fabs(MAX(to.size.width, to.size.height) - longer) >= longer * .12;
+}
+
 static CGRect CompanionVNCNormalizedDisplayRect(NSDictionary *display) {
     return CGRectMake([display[@"x"] doubleValue], [display[@"y"] doubleValue],
         [display[@"width"] doubleValue], [display[@"height"] doubleValue]);
@@ -318,7 +333,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 @property BOOL desktopVisibilityZooming;
 @property UIButton *desktopRotationButton;
 @property UIButton *dismissRotationButton;
-@property NSInteger lastDeviceOrientationPreset, desktopRotationPreset;
+@property NSInteger desktopRotationPreset;
+@property DesktopWorkspace lastDesktopWorkspace, resizeOrigin;
+@property BOOL desktopWorkspaceResize;
 @property NSUInteger desktopRotationGeneration;
 @property DesktopRotationPhase desktopRotationPhase;
 @property UIVisualEffectView *statusBackdrop;
@@ -934,7 +951,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.lastVisibilityDesktopCrop = CGRectNull;
     self.lastVisibilityViewportSize = CGSizeZero;
     self.lastVisibilityMonitorRectsByID = nil;
-    self.lastDeviceOrientationPreset = 0;
+    self.lastDesktopWorkspace = (DesktopWorkspace){0};
     BOOL newAttempt = YES;
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
     newAttempt = !self.replacingPendingSession;
@@ -1526,7 +1543,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self retireTrackpadVolume];
     [self retireSessionMenu];
     [self hideDesktopRotationShortcut];
-    self.lastDeviceOrientationPreset = 0;
+    self.lastDesktopWorkspace = (DesktopWorkspace){0};
     self.controlsCustomization = NO; self.restoresControlsKeyboard = NO;
     self.inputInactive = YES; [self.displayHandoff retireVerification];
     [self discardPendingDisplayPreferences];
@@ -2048,10 +2065,28 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (UIInterfaceOrientationIsLandscape(orientation)) return CompanionVNCDesktopMatchDevice;
     return UIInterfaceOrientationIsPortrait(orientation) ? CompanionVNCDesktopPortrait : 0;
 }
+// Observe the screen or the usable side of a division. The canvas also
+// changes with keyboard, toolbar and zoom, none of which is a fold.
+- (DesktopWorkspace)desktopWorkspace {
+    NSInteger orientation = [self devicePresetForSceneOrientation];
+    if (!orientation) return (DesktopWorkspace){0};
+    CGRect safe = UIEdgeInsetsInsetRect(self.view.bounds, self.view.safeAreaInsets);
+    CGRect region = [self activeDivision], content, input;
+    DesktopPane pane;
+    if (CompanionVNCBookRegions(safe, region, &content, &input)) pane = DesktopBook;
+    else if (CompanionVNCTabletopRegions(safe, region, &content, &input)) pane = DesktopTabletop;
+    else return (DesktopWorkspace){self.view.bounds.size, DesktopFlat, orientation};
+    NSInteger preset = content.size.height > content.size.width ? CompanionVNCDesktopPortrait : CompanionVNCDesktopMatchDevice;
+    return (DesktopWorkspace){content.size, pane, preset};
+}
 - (BOOL)canOfferDesktopRotationToPreset:(NSInteger)preset {
     NSInteger current = self.verifiedVirtualDesktopSizePreset;
     CompanionVNCDesktopSize size;
-    return preset && preset != current && CompanionVNCDesktopUsesDeviceSize((int)current)
+    if (preset && preset == current) {
+        if (![self resolveDesktopSizePreset:preset viewportPixels:[self deviceDesktopViewportPixelsForPreset:preset] size:&size]
+            || CGSizeEqualToSize(self.verifiedVirtualDesktopPixels, CGSizeMake(size.width * 2, size.height * 2))) return NO;
+    }
+    return preset && CompanionVNCDesktopUsesDeviceSize((int)current)
         && [self displayChangeAllowed] && [self canShowDesktopVisibility]
         && [self resolveDesktopSizePreset:current viewportPixels:self.verifiedVirtualDesktopPixels size:&size]
         && [self desktopSizeMatchesPreset:current size:size];
@@ -2060,6 +2095,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (!self.desktopRotationPreset) return;
     self.desktopRotationGeneration++;
     self.desktopRotationPreset = 0;
+    self.desktopWorkspaceResize = NO;
     self.desktopRotationPhase = DesktopRotationInactive;
     self.desktopRotationButton.hidden = YES;
     self.dismissRotationButton.hidden = YES;
@@ -2103,10 +2139,11 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (void)showDesktopRotationShortcutForGeneration:(NSUInteger)generation {
     if (self.desktopRotationGeneration != generation) return;
     NSInteger preset = self.desktopRotationPreset;
-    if ([self devicePresetForSceneOrientation] != preset || ![self canOfferDesktopRotationToPreset:preset]) {
+    if (self.desktopWorkspace.preset != preset || ![self canOfferDesktopRotationToPreset:preset]) {
         [self hideDesktopRotationShortcut]; return;
     }
     NSString *title = preset == CompanionVNCDesktopPortrait ? @"Switch to Portrait" : @"Switch to Landscape";
+    if (self.desktopWorkspaceResize) title = @"Resize Desktop";
     UIButtonConfiguration *style = self.desktopRotationButton.configuration;
     style.title = title;
     style.image = [UIImage systemImageNamed:[DirectDesktopSizeOption optionForPreset:preset].symbol];
@@ -2118,19 +2155,34 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (self.desktopRotationPhase == DesktopRotationAwaitingSpace) [self scheduleDesktopRotationHide];
 }
 - (void)updateDesktopRotationShortcut {
-    NSInteger preset = [self devicePresetForSceneOrientation];
-    if (!preset) return; // An intermediate unknown scene orientation is not a turn.
-    NSInteger previous = self.lastDeviceOrientationPreset;
-    if (preset == previous) { [self layoutDesktopRotationShortcut]; return; }
-    self.lastDeviceOrientationPreset = preset;
-    if (self.displayConfirmation.kind == CompanionVNCDisplayConfirmationResize
-        && self.displayConfirmation.targetPreset != preset) [self cancelDisplayModeConfirmation];
+    DesktopWorkspace workspace = self.desktopWorkspace, last = self.lastDesktopWorkspace;
+    NSInteger preset = workspace.preset;
+    if (!preset || workspace.size.width <= 0 || workspace.size.height <= 0) return;
+    BOOL settling = self.desktopWorkspaceResize && self.desktopRotationPhase == DesktopRotationInactive;
+    if (preset == last.preset && !DesktopWorkspaceResized(last, workspace)
+        && !(settling && !CGSizeEqualToSize(workspace.size, last.size))) {
+        [self layoutDesktopRotationShortcut]; return;
+    }
+    self.lastDesktopWorkspace = workspace;
+    if (self.displayConfirmation.kind == CompanionVNCDisplayConfirmationResize) [self cancelDisplayModeConfirmation];
     [self hideDesktopRotationShortcut];
-    if (!previous || ![self canOfferDesktopRotationToPreset:preset]) return;
+    if (!last.preset) return;
+    DesktopWorkspace origin = settling ? self.resizeOrigin : last;
+    BOOL resize = DesktopWorkspaceResized(origin, workspace);
+    if (!resize && (preset == origin.preset || preset == self.verifiedVirtualDesktopSizePreset)) return;
+    if (![self canOfferDesktopRotationToPreset:preset]) return;
 
     self.desktopRotationPreset = preset;
     NSUInteger generation = ++self.desktopRotationGeneration;
     __weak typeof(self) weak = self;
+    if (resize) {
+        self.resizeOrigin = origin;
+        self.desktopWorkspaceResize = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            [weak showDesktopRotationShortcutForGeneration:generation];
+        });
+        return;
+    }
     if (![self.transitionCoordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
         CompanionVNCViewer *viewer = weak;
         if (context.isCancelled && viewer.desktopRotationGeneration == generation) [viewer hideDesktopRotationShortcut];
@@ -2140,7 +2192,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (void)confirmDesktopRotationShortcut {
     if (self.desktopRotationButton.hidden || self.presentedViewController) return;
     NSInteger preset = self.desktopRotationPreset;
-    if ([self devicePresetForSceneOrientation] != preset || ![self canOfferDesktopRotationToPreset:preset]) return;
+    if (self.desktopWorkspace.preset != preset || ![self canOfferDesktopRotationToPreset:preset]) return;
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
     if (self.protectedVideo) {
         CompanionVNCDesktopSize size;
@@ -2153,6 +2205,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     CompanionVNCDesktopSize size;
     if (![self resolveDesktopSizePreset:preset viewportPixels:[self deviceDesktopViewportPixelsForPreset:preset] size:&size]) return;
     NSString *title = preset == CompanionVNCDesktopPortrait ? @"Switch to Portrait?" : @"Switch to Landscape?";
+    if (self.desktopWorkspaceResize) title = @"Resize Desktop?";
     UIAlertController *sheet = [self displayConfirmation:CompanionVNCDisplayConfirmationResize preset:preset title:title
         message:@"Screen sharing may pause while your Mac resizes. Open windows may move." action:@"Switch Display"];
     self.displayConfirmation.targetPixels = CGSizeMake(size.width * 2, size.height * 2);
@@ -3642,7 +3695,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         return change.targetPreset == 0 || CompanionVNCDesktopPresetValid((int)change.targetPreset);
     }
     NSInteger preset = change.targetPreset;
-    if (change.kind == CompanionVNCDisplayConfirmationResize && [self devicePresetForSceneOrientation] != preset) return NO;
+    if (change.kind == CompanionVNCDisplayConfirmationResize && self.desktopWorkspace.preset != preset) return NO;
     CompanionVNCDesktopSize size;
     CGSize viewport = CompanionVNCDesktopUsesDeviceSize((int)preset) ? [self deviceDesktopViewportPixelsForPreset:preset] : CGSizeZero;
     return [self resolveDesktopSizePreset:preset viewportPixels:viewport size:&size]
@@ -3758,7 +3811,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     }
     NSInteger target = confirmation.targetPreset;
     if (confirmation.kind == CompanionVNCDisplayConfirmationResize) {
-        if ([self devicePresetForSceneOrientation] != target || ![self canOfferDesktopRotationToPreset:target]) return NO;
+        if (self.desktopWorkspace.preset != target || ![self canOfferDesktopRotationToPreset:target]) return NO;
         CompanionVNCDesktopSize size;
         if (![self resolveDesktopSizePreset:target viewportPixels:[self deviceDesktopViewportPixelsForPreset:target] size:&size]
             || !CGSizeEqualToSize(confirmation.targetPixels, CGSizeMake(size.width * 2, size.height * 2))) return NO;
@@ -4122,14 +4175,14 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     CGFloat toolbarSpace = self.fullscreen ? 0
         : MAX(self.toolbar.bounds.size.height, self.toolbar.intrinsicContentSize.height) + DesktopCanvasMargin + DesktopToolbarBottomMargin;
     CGSize usable;
-    if (project) {
+    CGRect content, input;
+    CGRect division = [self activeDivision];
+    BOOL book = CompanionVNCBookRegions(safe, division, &content, &input);
+    BOOL divided = book || CompanionVNCTabletopRegions(safe, division, &content, &input);
+    if (project && !divided) {
         // Rotate the current safe area. The shortcut rows stay below the desktop.
         usable = CGSizeMake(safe.size.height, safe.size.width - DesktopCanvasMargin - toolbarSpace);
     } else {
-        CGRect content, input;
-        CGRect division = [self activeDivision];
-        BOOL book = CompanionVNCBookRegions(safe, division, &content, &input);
-        BOOL divided = book || CompanionVNCTabletopRegions(safe, division, &content, &input);
         CGFloat bottom = CGRectGetMaxY(safe) - (book ? 0 : toolbarSpace);
         if (divided) bottom = MIN(bottom, CGRectGetMaxY(content) - DesktopCanvasMargin);
         usable = CGSizeMake(divided ? content.size.width : safe.size.width, bottom - [self immersiveCanvasTopInset]);
