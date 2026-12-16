@@ -16,6 +16,7 @@ static _Atomic(BOOL) cancelled;
 static _Atomic(double) elapsed;
 static NSArray<NSString *> *lookups;
 static NSUInteger lookupIndex;
+static int pendingMilliseconds;
 
 @interface DialClock : NSObject
 + (instancetype)processInfo;
@@ -48,6 +49,11 @@ static int resolveTestHost(const char *host, const char *port, const struct addr
     first = (struct sockaddr_in6){.sin6_family = AF_INET6, .sin6_len = sizeof(first)};
     inet_pton(AF_INET6, [lookup isEqual:@"public"] ? "2001:db8::1" : "fd00::1", &first.sin6_addr);
     answers[0] = (struct addrinfo){.ai_family = AF_INET6, .ai_addr = (void *)&first, .ai_addrlen = sizeof(first)};
+    if ([lookup isEqual:@"delayedTCP"]) {
+        siblings[0] = (struct sockaddr_in){.sin_family = AF_INET, .sin_len = sizeof(struct sockaddr_in)};
+        inet_pton(AF_INET, "100.64.0.42", &siblings[0].sin_addr);
+        answers[0] = (struct addrinfo){.ai_family = AF_INET, .ai_addr = (void *)&siblings[0], .ai_addrlen = sizeof(siblings[0])};
+    }
     for (NSUInteger i = 1; i < responses.count; i++) {
         siblings[i - 1] = (struct sockaddr_in){.sin_family = AF_INET, .sin_len = sizeof(struct sockaddr_in),
                                               .sin_addr.s_addr = htonl(0x0a000000u + (uint32_t)i)};
@@ -62,9 +68,16 @@ static void freeTestAnswers(struct addrinfo *result) { (void)result; }
 
 static int connectTestSocket(int fd, const struct sockaddr *address, socklen_t length) {
     assert(fd >= 0 && length >= sizeof(struct sockaddr));
+    pendingMilliseconds = 0;
     if (lookups) {
         NSString *response = lookups[lookupIndex - 1];
         if ([response isEqual:@"answer"] || [response isEqual:@"slowAnswer"]) return 0;
+        if ([response isEqual:@"delayedTCP"]) {
+            assert(address->sa_family == AF_INET);
+            pendingMilliseconds = 2700;
+            errno = EINPROGRESS;
+            return -1;
+        }
         if ([response isEqual:@"dualStack"]) {
             if (address->sa_family == AF_INET6) { errno = EINPROGRESS; return -1; }
             elapsed += 1.5;
@@ -86,14 +99,34 @@ static int connectTestSocket(int fd, const struct sockaddr *address, socklen_t l
 
 static int waitForTestSocket(struct pollfd *fds, nfds_t count, int timeout) {
     assert(count == 1 && fds->events == POLLOUT && timeout > 0 && timeout <= 100);
+    if (pendingMilliseconds > 0) {
+        int step = MIN(timeout, pendingMilliseconds);
+        elapsed += step / 1000.0;
+        pendingMilliseconds -= step;
+        return pendingMilliseconds == 0;
+    }
     elapsed += timeout / 1000.0;
     return 0;
 }
 
+static int testSocketError(int fd, int level, int option, void *value, socklen_t *length) {
+    assert(fd >= 0 && level == SOL_SOCKET && option == SO_ERROR && *length == sizeof(int));
+    assert([lookups[lookupIndex - 1] isEqual:@"delayedTCP"] && pendingMilliseconds == 0);
+    *(int *)value = 0;
+    return 0;
+}
+
+static int advanceTestClock(useconds_t delay) {
+    elapsed += delay / 1000000.0;
+    return 0;
+}
+
+#define usleep advanceTestClock
 #define getaddrinfo resolveTestHost
 #define freeaddrinfo freeTestAnswers
 #define connect connectTestSocket
 #define poll waitForTestSocket
+#define getsockopt testSocketError
 #define NSProcessInfo DialClock
 #import "CompanionVNCDirectConnection.m"
 

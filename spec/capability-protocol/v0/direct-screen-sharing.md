@@ -34,12 +34,16 @@ routes such as Tailscale. This range is not proof of a Tailscale tunnel. IPv6 pe
 unicast (requiring an interface scope for link-local). IPv4-mapped IPv6 follows
 the IPv4 rules. Reject unspecified, multicast, limited broadcast and public addresses.
 For one address, resolver wait and TCP connection each have at most eight seconds.
-For multiple addresses each phase has at most two seconds, except for a
-preferred `.local` hostname (case-insensitive, optional trailing dot).
-Give that name up to five seconds for lookup including any retry, then up
-to four seconds total for its TCP candidates. Reserve at least two seconds
-for each remaining saved address within the sixteen-second total connection
-budget. Limit other addresses to their share of the remaining time. Return
+For multiple addresses, keep a sixteen-second total connection budget.
+Give a preferred `.local` hostname (case-insensitive, optional trailing dot)
+up to five seconds for lookup including any retry, then up to four seconds
+total for its TCP candidates. Reserve at least two seconds for each remaining
+saved address. Other non-final addresses have at most two seconds per phase
+within their share of the remaining time.
+The final address can use the remaining time, up to eight seconds per phase.
+Cap its lookup at half the remaining time or two seconds, whichever is greater,
+within those limits. This leaves time for TCP on a slow private route without
+shortening an already tight lookup window. Return
 immediately on success and do not pad a definitive failure to the deadline.
 Report each address entered in order, including
 quick failures. If any validated endpoint was tried, a later lookup miss

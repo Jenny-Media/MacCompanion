@@ -132,7 +132,6 @@ int CompanionVNCConnectAddressesReporting(NSArray<NSString *> *hosts, NSInteger 
     CompanionVNCRouteReport report, NSInteger *failure, NSInteger *connectedIndex) {
     if (!hosts.count || hosts.count > 8 || port < 1 || port > 65535) { *failure = 10; return -1; }
     double deadline = NSProcessInfo.processInfo.systemUptime + 16;
-    double budget = hosts.count == 1 ? 8 : 2;
     *failure = 10;
     for (NSUInteger i = 0; i < hosts.count; i++) {
         double now = NSProcessInfo.processInfo.systemUptime;
@@ -144,9 +143,15 @@ int CompanionVNCConnectAddressesReporting(NSArray<NSString *> *hosts, NSInteger 
         BOOL extended = preferredLocal && hosts.count > 1;
         double hostDeadline = extended ? deadline - 2 * (hosts.count - 1)
                                        : now + (deadline - now) / (hosts.count - i);
+        // Once there is no later address to protect, let a slow private
+        // route use the single-address limits. Share the remaining time
+        // with TCP, without shrinking the previous two-second lookup.
+        BOOL last = i + 1 == hosts.count;
+        double lookupBudget = last ? MIN(8, MAX(2, (deadline - now) / 2)) : (extended ? 5 : 2);
+        double tcpBudget = last ? 8 : (extended ? 4 : 2);
         if (progress) progress(i + 1, hosts.count);
         CompanionVNCRouteResult result = CompanionVNCRouteResultSocketFailed;
-        int socket = ConnectAddress(hosts[i], port, extended ? 5 : budget, extended ? 4 : budget,
+        int socket = ConnectAddress(hosts[i], port, lookupBudget, tcpBudget,
                                     hostDeadline, preferredLocal, cancelled, registerSocket, failure, &result);
         if (report) report(i + 1, socket < 0 && cancelled() ? CompanionVNCRouteResultCancelled : result,
                            lround((NSProcessInfo.processInfo.systemUptime - now) * 1000));
