@@ -609,6 +609,14 @@ the last virtual size separately from mirroring. Gesture display overrides
 stay on the device. Shared Mac records use the Screen Sharing fallback, and
 local backups carry the overrides and virtual size as optional preferences.
 
+Each swipe direction on a saved Mac has one shortcut by default. In Tap &
+Swipe Shortcuts, add a second shortcut to reveal two buttons with a partial
+swipe. A full swipe always runs the first shortcut. Selecting the second
+action as the first swaps them. Choosing None for the first disables that
+direction and clears its second shortcut. The preview follows the same
+rules without connecting. Second shortcuts stay on this device and travel
+with local backups.
+
 Virtual creation allows twenty seconds for layout, then up to thirty seconds for
 the first complete image while it continues to make progress. The image wait
 expires after eight seconds without progress. A first-image timeout allows one

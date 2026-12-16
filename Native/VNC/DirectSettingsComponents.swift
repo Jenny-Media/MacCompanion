@@ -71,20 +71,10 @@ struct DirectMacLibraryRow: View {
                     .accessibilityIdentifier("mac-manage-" + mac.id.uuidString)
             }
         }.padding(.vertical, 4)
-            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                let action = DirectMacLaunchAction(mac.swipeLeft, displayMode: shortcuts.left)
-                if !reordering, action != .disabled {
-                    Button(action.title, systemImage: action.symbol) { open(action) }
-                        .tint(action.shortcutColor).accessibilityIdentifier("mac-swipe-left-" + mac.id.uuidString)
-                }
-            }
-            .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                let action = DirectMacLaunchAction(mac.swipeRight, displayMode: shortcuts.right)
-                if !reordering, action != .disabled {
-                    Button(action.title, systemImage: action.symbol) { open(action) }
-                        .tint(action.shortcutColor).accessibilityIdentifier("mac-swipe-right-" + mac.id.uuidString)
-                }
-            }
+            .macSwipeActions(reordering ? nil : shortcuts.leftActions(mac.swipeLeft), edge: .trailing,
+                             id: "mac-swipe-left-" + mac.id.uuidString, perform: open)
+            .macSwipeActions(reordering ? nil : shortcuts.rightActions(mac.swipeRight), edge: .leading,
+                             id: "mac-swipe-right-" + mac.id.uuidString, perform: open)
     }
 }
 
@@ -195,6 +185,23 @@ private extension DirectMacLaunchAction {
     var shortcutColor: Color { fallback.connection?.shortcutColor ?? .secondary }
 }
 
+private extension View {
+    // SwiftUI gives the first button the full swipe on either edge.
+    func macSwipeActions(_ actions: DirectMacSwipeShortcuts?, edge: HorizontalEdge, id: String,
+                         perform: @escaping (DirectMacLaunchAction) -> Void) -> some View {
+        swipeActions(edge: edge, allowsFullSwipe: true) {
+            if let actions, actions.first != .disabled {
+                Button(actions.first.title, systemImage: actions.first.symbol) { perform(actions.first) }
+                    .tint(actions.first.shortcutColor).accessibilityIdentifier(id)
+                if let second = actions.second {
+                    Button(second.title, systemImage: second.symbol) { perform(second) }
+                        .tint(second.shortcutColor).accessibilityIdentifier(id + "-second")
+                }
+            }
+        }
+    }
+}
+
 /// All three mappings are edited together; changes remain the editor's draft
 /// until Save. Practice has no connection callback or library/session reference.
 struct DirectMacShortcutsSection: View {
@@ -229,80 +236,89 @@ struct DirectMacShortcutsSheet: View {
     let macName: String
     let family: DirectMacFamily
     @Binding var tap: DirectMacLaunchAction
-    @Binding var swipeLeft: DirectMacLaunchAction
-    @Binding var swipeRight: DirectMacLaunchAction
-    @State private var tried: DirectMacShortcutGesture?
+    @Binding var swipeLeft: DirectMacSwipeShortcuts
+    @Binding var swipeRight: DirectMacSwipeShortcuts
+    @State private var tried: (gesture: DirectMacShortcutGesture, action: DirectMacLaunchAction)?
     @State private var highlighted: DirectMacShortcutGesture?
     @State private var attempt = 0
     @ScaledMetric(relativeTo: .body) private var iconWidth = 24.0
     private var name: String { macName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "This Mac" : macName }
     private func action(_ gesture: DirectMacShortcutGesture) -> DirectMacLaunchAction {
-        switch gesture { case .tap: tap; case .left: swipeLeft; case .right: swipeRight }
+        switch gesture { case .tap: tap; case .left: swipeLeft.first; case .right: swipeRight.first }
     }
-    private func choose(_ value: DirectMacLaunchAction, for gesture: DirectMacShortcutGesture) {
-        guard value != action(gesture) else { return }
-        switch gesture { case .tap: tap = value; case .left: swipeLeft = value; case .right: swipeRight = value }
+    private func second(_ gesture: DirectMacShortcutGesture) -> DirectMacLaunchAction? {
+        switch gesture { case .tap: nil; case .left: swipeLeft.second; case .right: swipeRight.second }
+    }
+    private func choose(_ value: DirectMacLaunchAction, for gesture: DirectMacShortcutGesture, asSecond: Bool = false) {
+        guard value != (asSecond ? second(gesture) : action(gesture)) else { return }
+        switch gesture {
+        case .tap: tap = value
+        case .left: swipeLeft = asSecond ? .init(swipeLeft.first, second: value) : swipeLeft.choosingFirst(value)
+        case .right: swipeRight = asSecond ? .init(swipeRight.first, second: value) : swipeRight.choosingFirst(value)
+        }
         tried = nil; highlighted = nil; attempt += 1
         CompanionVNCPlayInterfaceFeedback("selection")
     }
-    private func practice(_ gesture: DirectMacShortcutGesture) {
-        guard action(gesture) != .disabled else { return }
-        tried = gesture; highlighted = gesture; attempt += 1
+    private func practice(_ gesture: DirectMacShortcutGesture, _ choice: DirectMacLaunchAction) {
+        guard choice != .disabled else { return }
+        tried = (gesture, choice); highlighted = gesture; attempt += 1
         CompanionVNCPlayInterfaceFeedback("open")
         UIAccessibility.post(notification: .announcement, argument: result)
     }
     private var result: String {
         guard let tried else { return "Tap or swipe this row to try your shortcuts." }
-        return tried.title + " → " + action(tried).title
+        return tried.gesture.title + " → " + tried.action.title
     }
+    private var previewID: [DirectMacLaunchAction?] {
+        [tap, swipeLeft.first, swipeLeft.second, swipeRight.first, swipeRight.second]
+    }
+
+    private var previewRow: some View {
+        Button { practice(.tap, tap) } label: {
+            HStack(spacing: 12) {
+                Image(systemName: family.symbol).font(.title2).foregroundStyle(.blue).accessibilityHidden(true)
+                Text(name).fontWeight(.semibold).foregroundStyle(Color.primary).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+            }.padding(.vertical, 12).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityLabel(name + ", gesture preview")
+            .accessibilityHint("Tap to preview " + tap.title + ". Swipe actions preview your other shortcuts without connecting.")
+            .accessibilityIdentifier("mac-swipe-preview")
+            .accessibilityActions {
+                previews(.left, swipeLeft)
+                previews(.right, swipeRight)
+            }
+            .macSwipeActions(swipeLeft, edge: .trailing, id: "mac-preview-left") { practice(.left, $0) }
+            .macSwipeActions(swipeRight, edge: .leading, id: "mac-preview-right") { practice(.right, $0) }
+            // A changed assignment closes any revealed old action.
+            .id(previewID)
+    }
+
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    Button { practice(.tap) } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: family.symbol).font(.title2).foregroundStyle(.blue).accessibilityHidden(true)
-                            Text(name).fontWeight(.semibold).foregroundStyle(Color.primary).fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 8)
-                        }.padding(.vertical, 12).contentShape(Rectangle())
-                    }.buttonStyle(.plain)
-                        .accessibilityLabel(name + ", gesture preview")
-                        .accessibilityHint("Tap to preview " + tap.title + ". Swipe actions preview your other shortcuts without connecting.")
-                        .accessibilityIdentifier("mac-swipe-preview")
-                        .accessibilityActions {
-                            if swipeLeft != .disabled { Button("Preview Swipe Left") { practice(.left) } }
-                            if swipeRight != .disabled { Button("Preview Swipe Right") { practice(.right) } }
-                        }
-                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                            if swipeLeft != .disabled {
-                                Button(swipeLeft.title, systemImage: swipeLeft.symbol) { practice(.left) }
-                                    .tint(swipeLeft.shortcutColor).accessibilityIdentifier("mac-preview-left")
-                            }
-                        }
-                        .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                            if swipeRight != .disabled {
-                                Button(swipeRight.title, systemImage: swipeRight.symbol) { practice(.right) }
-                                    .tint(swipeRight.shortcutColor).accessibilityIdentifier("mac-preview-right")
-                            }
-                        }
-                        // A changed assignment closes any revealed old action.
-                        .id("\(tap.rawValue)-\(swipeLeft.rawValue)-\(swipeRight.rawValue)")
+                    previewRow
                 } header: { Text("Try It Here") } footer: {
                     VStack(alignment: .leading, spacing: 5) {
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Image(systemName: tried?.symbol ?? "hand.draw").accessibilityHidden(true)
+                            Image(systemName: tried?.gesture.symbol ?? "hand.draw").accessibilityHidden(true)
                             Text(result).accessibilityIdentifier("mac-preview-status")
-                        }.foregroundStyle(tried.map { action($0).shortcutColor } ?? .secondary)
-                        Text("Preview only. No connection will open. Swipe fully, or swipe partway and tap.")
+                        }.foregroundStyle(tried?.action.shortcutColor ?? .secondary)
+                        Text("Preview only. Swipe partway to choose, or swipe fully to run the first shortcut.")
                     }
                 }
                 Section {
                     ForEach(DirectMacShortcutGesture.allCases) { gesture in
                         shortcut(gesture)
-                            .listRowBackground(highlighted == gesture ? action(gesture).shortcutColor.opacity(0.12) : Color(uiColor: .secondarySystemGroupedBackground))
+                            .listRowBackground(background(gesture, choice: action(gesture)))
+                        if gesture != .tap, action(gesture) != .disabled {
+                            secondShortcut(gesture)
+                                .listRowBackground(background(gesture, choice: second(gesture)))
+                        }
                     }
                 } header: { Text("Open This Mac With") } footer: {
-                    Text("Changes are saved when you tap Save in Edit Mac.")
+                    Text("Second shortcuts stay on this device. Tap Save in Edit Mac to keep your changes.")
                 }
             }.navigationTitle("My Macs Shortcuts").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) {
@@ -315,6 +331,52 @@ struct DirectMacShortcutsSheet: View {
                 }
         }
     }
+    private func background(_ gesture: DirectMacShortcutGesture, choice: DirectMacLaunchAction?) -> Color {
+        if let choice, highlighted == gesture, tried?.action == choice { return choice.shortcutColor.opacity(0.12) }
+        return Color(uiColor: .secondarySystemGroupedBackground)
+    }
+
+    @ViewBuilder private func previews(_ gesture: DirectMacShortcutGesture, _ actions: DirectMacSwipeShortcuts) -> some View {
+        if actions.first != .disabled {
+            Button("Preview \(gesture.title), \(actions.first.title)") { practice(gesture, actions.first) }
+        }
+        if let second = actions.second {
+            Button("Preview \(gesture.title), \(second.title)") { practice(gesture, second) }
+        }
+    }
+
+    private func secondShortcut(_ gesture: DirectMacShortcutGesture) -> some View {
+        let selected = second(gesture)
+        return Menu {
+            ForEach(DirectMacLaunchAction.allCases.filter { $0 != .disabled && $0 != action(gesture) }) { value in
+                Button { choose(value, for: gesture, asSecond: true) } label: {
+                    Label(value.title, systemImage: selected == value ? "checkmark" : value.symbol)
+                }.accessibilityIdentifier("mac-shortcut-option-" + value.rawValue)
+            }
+            if selected != nil {
+                Divider()
+                Button("Remove Second Shortcut", systemImage: "minus.circle") {
+                    choose(.disabled, for: gesture, asSecond: true)
+                }.accessibilityIdentifier("mac-shortcut-remove-second")
+            }
+        } label: {
+            HStack(spacing: 12) {
+                if let selected {
+                    Label(selected.title, systemImage: selected.symbol).foregroundStyle(selected.shortcutColor)
+                    Spacer()
+                    Image(systemName: "chevron.up.chevron.down").font(.footnote).foregroundStyle(.secondary)
+                } else {
+                    Label("Add Second Shortcut", systemImage: "plus.circle")
+                }
+            }.font(.subheadline).padding(.leading, iconWidth + 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(gesture.title + ", second shortcut")
+        .accessibilityValue(selected?.title ?? "None")
+        .accessibilityIdentifier(gesture.identifier + "-second")
+    }
+
     private func shortcut(_ gesture: DirectMacShortcutGesture) -> some View {
         Menu {
             ForEach(DirectMacLaunchAction.allCases.filter { gesture != .tap || $0 != .disabled }) { value in

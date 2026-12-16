@@ -895,8 +895,8 @@ struct DirectMacEditorV1: View {
     @State private var name: String
     @State private var usesAutomaticName: Bool
     @State private var tapAction: DirectMacLaunchAction
-    @State private var swipeLeft: DirectMacLaunchAction
-    @State private var swipeRight: DirectMacLaunchAction
+    @State private var swipeLeft: DirectMacSwipeShortcuts
+    @State private var swipeRight: DirectMacSwipeShortcuts
     @State private var desktopSize: Int
     @State private var virtualDesktopSize: Int
     @State private var credentialAction: CredentialAction?
@@ -935,8 +935,8 @@ struct DirectMacEditorV1: View {
         _usesAutomaticName = State(initialValue: mac?.usesAutomaticName ?? true)
         let shortcuts = mac.map { VNCSessionPreferences.displayShortcuts($0.id) } ?? .init()
         _tapAction = State(initialValue: .init(.init(connection: mac?.preferredConnection ?? .desktop), displayMode: shortcuts.tap))
-        _swipeLeft = State(initialValue: .init(mac?.swipeLeft ?? .terminal, displayMode: shortcuts.left))
-        _swipeRight = State(initialValue: .init(mac?.swipeRight ?? .trackpad, displayMode: shortcuts.right))
+        _swipeLeft = State(initialValue: shortcuts.leftActions(mac?.swipeLeft ?? .terminal))
+        _swipeRight = State(initialValue: shortcuts.rightActions(mac?.swipeRight ?? .trackpad))
         let display = DirectDesktopDisplayDraft(macID: mac?.id)
         _desktopSize = State(initialValue: display.selection)
         _virtualDesktopSize = State(initialValue: display.virtualSize)
@@ -1104,12 +1104,13 @@ struct DirectMacEditorV1: View {
                         if mac == nil && !DirectProAccess.shared.canAddMac(count: library.macs.count) { sshSheet = .pro; return }
                         if let resolvedPort, library.save(id: mac?.id, name: name, addresses: addresses.map(\.address),
                             port: resolvedPort, sshPort: resolvedSSHPort, usesAutomaticName: usesAutomaticName,
-                            preferredConnection: tapAction.fallback.connection, swipeLeft: swipeLeft.fallback,
-                            swipeRight: swipeRight.fallback, requiresExisting: mac != nil) {
+                            preferredConnection: tapAction.fallback.connection, swipeLeft: swipeLeft.first.fallback,
+                            swipeRight: swipeRight.first.fallback, requiresExisting: mac != nil) {
                             if let id = mac?.id ?? library.macs.last?.id {
                                 VNCSessionPreferences.saveEditedDesktopSize(desktopSize, virtualSize: virtualDesktopSize, mac: id)
                                 VNCSessionPreferences.setDisplayShortcuts(
-                                    .init(tap: tapAction.displayMode, left: swipeLeft.displayMode, right: swipeRight.displayMode), mac: id)
+                                    .init(tap: tapAction.displayMode, left: swipeLeft.first.displayMode, right: swipeRight.first.displayMode,
+                                          secondLeft: swipeLeft.second, secondRight: swipeRight.second), mac: id)
                             }
                             CompanionVNCPlayInterfaceFeedback("success"); startAutomaticDiscovery(); dismiss()
                         }

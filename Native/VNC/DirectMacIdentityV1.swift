@@ -54,7 +54,7 @@ enum DirectDesktopLaunchMode: String, Codable, Equatable {
 
 /// A local launch choice. The shared library continues to encode only the
 /// existing action, with an optional display override stored on this device.
-enum DirectMacLaunchAction: String, CaseIterable, Identifiable {
+enum DirectMacLaunchAction: String, Codable, CaseIterable, Identifiable {
     case desktop, mirror, virtual, terminal, trackpad
     case disabled = "none"
 
@@ -100,15 +100,44 @@ enum DirectMacLaunchAction: String, CaseIterable, Identifiable {
     }
 }
 
+/// The first action is always the full-swipe destination. An optional
+/// second action is local to the device, like an explicit display mode.
+struct DirectMacSwipeShortcuts: Equatable {
+    let first: DirectMacLaunchAction
+    let second: DirectMacLaunchAction?
+
+    init(_ first: DirectMacLaunchAction, second: DirectMacLaunchAction? = nil) {
+        self.first = first
+        self.second = first == .disabled || second == .disabled || second == first ? nil : second
+    }
+
+    func choosingFirst(_ action: DirectMacLaunchAction) -> Self {
+        // Choosing the existing second action swaps the pair.
+        Self(action, second: action == second ? first : second)
+    }
+}
+
 struct DirectMacDisplayShortcuts: Codable, Equatable {
     var tap: DirectDesktopLaunchMode?
     var left: DirectDesktopLaunchMode?
     var right: DirectDesktopLaunchMode?
+    var secondLeft: DirectMacLaunchAction?
+    var secondRight: DirectMacLaunchAction?
+
+    func leftActions(_ action: DirectMacSwipeAction) -> DirectMacSwipeShortcuts {
+        .init(.init(action, displayMode: left), second: secondLeft)
+    }
+
+    func rightActions(_ action: DirectMacSwipeAction) -> DirectMacSwipeShortcuts {
+        .init(.init(action, displayMode: right), second: secondRight)
+    }
 
     func matching(_ mac: DirectMacRecordV1) -> Self {
         .init(tap: mac.preferredConnection == .desktop ? tap : nil,
-              left: mac.swipeLeft == .desktop ? left : nil,
-              right: mac.swipeRight == .desktop ? right : nil)
+              left: leftActions(mac.swipeLeft).first.displayMode,
+              right: rightActions(mac.swipeRight).first.displayMode,
+              secondLeft: leftActions(mac.swipeLeft).second,
+              secondRight: rightActions(mac.swipeRight).second)
     }
 }
 #endif

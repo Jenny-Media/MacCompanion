@@ -609,7 +609,7 @@ import Security
         mac.pointerSpeed = 2.25; mac.display = 9; mac.fullscreen = true
         mac.trackpad = true; mac.followCursor = false; mac.desktopSize = 1
         mac.swipeRight = .desktop
-        mac.displayShortcuts = .init(tap: .mirror, right: .virtual)
+        mac.displayShortcuts = .init(tap: .mirror, right: .virtual, secondLeft: .trackpad, secondRight: .mirror)
         mac.virtualDesktopSize = 3
         mac = try JSONDecoder().decode(DirectLocalBackup.Mac.self, from: JSONEncoder().encode(mac))
         XCTAssertEqual(try mac.record(id: id).swipeRight, .desktop)
@@ -622,7 +622,8 @@ import Security
         XCTAssertTrue(VNCSessionPreferences.fullscreen(id)); XCTAssertTrue(VNCSessionPreferences.trackpad(id))
         XCTAssertFalse(VNCSessionPreferences.followCursor(id)); XCTAssertEqual(VNCSessionPreferences.desktopSize(id), 1)
         XCTAssertEqual(VNCSessionPreferences.virtualDesktopSize(id), 3)
-        XCTAssertEqual(VNCSessionPreferences.displayShortcuts(id), .init(tap: .mirror, right: .virtual))
+        XCTAssertEqual(VNCSessionPreferences.displayShortcuts(id),
+                       .init(tap: .mirror, right: .virtual, secondLeft: .trackpad, secondRight: .mirror))
 
         mac.displayShortcuts = nil; mac.virtualDesktopSize = nil
         mac = try JSONDecoder().decode(DirectLocalBackup.Mac.self, from: JSONEncoder().encode(mac))

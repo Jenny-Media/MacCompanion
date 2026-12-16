@@ -176,6 +176,67 @@ import UIKit
         XCTAssertFalse(app.buttons["mac-swipe-left-" + first].exists)
         XCTAssertFalse(app.buttons["mac-manage-" + first].exists)
     }
+    func testTwoChoicesPreviewAndRealRowsKeepFullSwipeOnTheFirstAction() {
+        let app = launch(); defer { app.terminate() }
+        edit(app, first); openSheet(app)
+        choose("mac-swipe-left-second", "mirror", app: app)
+        choose("mac-swipe-right-second", "virtual", app: app)
+        capture("paired-shortcuts", app: app)
+        let preview = previewRow(app)
+        fullSwipe(preview, left: true, app: app); status(app, contains: "Swipe Left → Terminal")
+        preview.swipeRight()
+        let secondary = app.buttons["mac-preview-right-second"]
+        XCTAssertTrue(secondary.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["mac-preview-right"].exists)
+        secondary.tap(); status(app, contains: "Swipe Right → Virtual Display")
+        done(app); app.buttons["Save"].tap()
+        let opened = app.staticTexts["qa-shortcut-route"]
+        XCTAssertEqual(opened.label, "No connection opened")
+        app.terminate(); app.launchArguments = []; app.launch()
+        let row = app.buttons["mac-connect-" + first]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        for (left, direction, primary, extra) in [
+            (true, "left", "Terminal", "Mirror Mac Screen"),
+            (false, "right", "Trackpad & Keyboard", "Virtual Display")
+        ] {
+            if left { row.swipeLeft() } else { row.swipeRight() }
+            let prefix = "mac-swipe-" + direction + "-" + first
+            let other = app.buttons[prefix + "-second"]
+            XCTAssertTrue(other.waitForExistence(timeout: 4), app.debugDescription)
+            XCTAssertEqual(app.buttons[prefix].label, primary)
+            XCTAssertEqual(other.label, extra)
+            capture("paired-list-" + direction, app: app)
+            other.tap()
+            XCTAssertEqual(opened.label, "First Mac · " + extra)
+            fullSwipe(row, left: left, app: app)
+            XCTAssertTrue(opened.wait(for: \.label, toEqual: "First Mac · " + primary, timeout: 4))
+        }
+    }
+
+    func testSecondShortcutSwapsRemovesAndCancelsPerDirection() {
+        let app = launch(); defer { app.terminate() }
+        edit(app, first); openSheet(app)
+        let left = app.buttons["mac-swipe-left-second"]
+        let right = app.buttons["mac-swipe-right-second"]
+        XCTAssertEqual(left.value as? String, "None")
+        choose("mac-swipe-left-second", "virtual", app: app)
+        choose("mac-swipe-left", "virtual", app: app)
+        XCTAssertEqual(left.value as? String, "Terminal")
+        XCTAssertEqual(right.value as? String, "None")
+        reveal(left, in: app); left.tap()
+        XCTAssertFalse(app.buttons["mac-shortcut-option-virtual"].exists)
+        app.buttons["mac-shortcut-remove-second"].tap()
+        XCTAssertEqual(left.value as? String, "None")
+        choose("mac-swipe-left-second", "mirror", app: app)
+        choose("mac-swipe-left", "none", app: app)
+        XCTAssertFalse(left.exists)
+        choose("mac-swipe-left", "terminal", app: app)
+        XCTAssertEqual(left.value as? String, "None")
+        choose("mac-swipe-right-second", "terminal", app: app)
+        done(app); app.buttons["Cancel"].tap()
+        edit(app, first); openSheet(app)
+        XCTAssertEqual(right.value as? String, "None")
+    }
     func testMirrorAndVirtualLaunchIndependentlyFromTheSameMac() {
         let app = launch(); defer { app.terminate() }
         edit(app, first); openSheet(app)
