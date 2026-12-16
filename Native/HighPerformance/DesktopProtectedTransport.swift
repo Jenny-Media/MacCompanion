@@ -13,6 +13,7 @@ import RFBTransport
         let generation: UInt64
         let preciseScroll: Bool
         let layout: HighPerformanceLayout
+        var monitors: [TransportSession.MirrorMonitor] = []
 
         var regions: [UInt32: CGRect] {
             [source: CGRect(x: 0, y: 0, width: layout.width, height: layout.height)]
@@ -148,7 +149,7 @@ import RFBTransport
                 case .requestingDisplay:
                     // Revalidate ownership on the main actor after the coalescing delay.
                     guard configuration.ready else { throw Failure.retired }
-                case let .physicalDisplay(width, height, scale, stream, source, preciseScroll):
+                case let .physicalDisplay(width, height, scale, stream, source, preciseScroll, monitors):
                     let native = HighPerformanceLayout(id: UUID(), width: Int(width), height: Int(height),
                         scale: Int(scale), landscape: width >= height, mirror: true)
                     guard layout.isPendingMirror, native.fitsMirror, source != 0, configuration.ready,
@@ -157,7 +158,7 @@ import RFBTransport
                     try await report(.initialCapture)
                     guard live() else { throw Failure.retired }
                     let display = Display(stream: stream, source: source, generation: 1,
-                                          preciseScroll: preciseScroll, layout: native)
+                                          preciseScroll: preciseScroll, layout: native, monitors: monitors)
                     configuration.display = display
                     try await report(.display(display))
                 case let .virtualDisplay(width, height, generation, stream, source, preciseScroll):

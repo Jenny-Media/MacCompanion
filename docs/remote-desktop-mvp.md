@@ -212,7 +212,11 @@ The floating iOS session menu groups Display, Input and Session. Display keeps
 Fit and Copy Text. With multiple physical monitors, a Monitor picker below
 Mirror Mac Screen shows the active choice and previews the screen arrangement.
 Use the retained host catalogue so streaming one monitor keeps other monitors
-and All Displays reachable. Display
+and All Displays reachable. In High Performance Mirror, Main Display is the
+only protected video source. Choosing Secondary Display or All Displays asks
+to reconnect with Standard. Once connected, switching between those views
+uses the same full desktop. Choosing Main Display offers to reconnect and
+try High Performance again, with the normal Standard fallback. Display
 offers Virtual Display/Mirror Mac Screen directly, with Desktop Size
 only while using Virtual Display. Unsupported hosts omit desktop sizing. A Mirror
 handoff verifies physical metadata and fresh pixels before reopening remote input.
@@ -615,9 +619,17 @@ quiet allowance and at most one further unexpected-virtual recovery. The
 replacement must confirm the target layout and
 fresh pixels; a virtual layout alone does not identify another viewer. Failed
 changes keep the saved mode, retain their specific error and allow explicit retry.
-The Monitor picker requests a host-selected stream using validated IDs. It retains the
+On a connection opened directly in Standard, the Monitor picker requests a
+host-selected stream using validated IDs. It retains the
 monitor catalogue, requires fresh matching layout/pixels, and never saves a failed
 selection. Standard retains its existing transport and codec negotiation.
+
+After a confirmed switch from High Performance, the viewer instead uses
+the full Standard framebuffer and crops it locally. Keep the monitor choice
+within this viewer. On reconnect resolve a secondary screen against the new
+layout by signed point origin and pixel dimensions. A missing or ambiguous
+match returns to All Displays with a notice. Never apply the physical layout's
+aggregate coordinates to the High Performance image or its input mapping.
 
 ### iOS unlock and connection presentation
 

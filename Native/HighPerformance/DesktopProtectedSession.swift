@@ -114,12 +114,26 @@ import RFBTransport
     var desktopDisplayLayout: [AnyHashable: Any]! {
         guard let display = presentedDisplay else { return nil }
         let layout = display.layout
-        // A local UI slot only. This session cannot select another monitor.
+        // Only the primary is present in the video. Never give the renderer or
+        // input mapping the aggregate bounds of the menu's physical catalogue.
         let view: [String: Any] = ["id": 1, "title": "Display 1",
             "pixelWidth": layout.width, "pixelHeight": layout.height,
             "x": 0, "y": 0, "width": 1, "height": 1]
-        return ["virtual": !layout.mirror, "aspectRatio": Double(layout.width) / Double(layout.height),
-                "backingScale": layout.scale, "views": [view]]
+        var result: [AnyHashable: Any] = ["virtual": !layout.mirror,
+            "aspectRatio": Double(layout.width) / Double(layout.height),
+            "backingScale": layout.scale, "views": [view]]
+        if layout.mirror, display.monitors.count > 1 {
+            let w = Double(display.monitors.map { $0.x + $0.width }.max() ?? 1)
+            let h = Double(display.monitors.map { $0.y + $0.height }.max() ?? 1)
+            result["monitorAspect"] = w / h
+            result["monitors"] = display.monitors.enumerated().map { index, screen -> [String: Any] in
+                ["id": index + 1, "pointX": screen.pointX, "pointY": screen.pointY,
+                 "pixelWidth": Int(screen.width), "pixelHeight": Int(screen.height),
+                 "x": Double(screen.x) / w, "y": Double(screen.y) / h,
+                 "width": Double(screen.width) / w, "height": Double(screen.height) / h]
+            }
+        }
+        return result
     }
     func requestDesktopSizePreset(_ preset: Int) -> Bool { false }
     func requestDesktopSizePreset(forHandoff preset: Int) -> Bool { false }

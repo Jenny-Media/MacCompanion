@@ -3,6 +3,8 @@
 #import "CompanionVNCDesktopSize.h"
 #import "CompanionVNCControls.h"
 #import "CompanionVNCMenu.h"
+#import "CompanionVNCDisplayPicker.h"
+#import "CompanionVNCViewport.h"
 #import <rfb/rfbclient.h>
 #import <arpa/inet.h>
 #import <errno.h>
@@ -1094,6 +1096,25 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     NSMutableArray *kinds=[NSMutableArray new];
     for (NSDictionary *section in sections) [kinds addObjectsFromArray:[section[@"items"] valueForKey:@"kind"]];
     return kinds;
+}
+- (void)testMonitorChoiceFollowsGeometryAcrossConnections {
+    NSDictionary *main = @{@"id":@8, @"pointX":@0, @"pointY":@0, @"pixelWidth":@5120, @"pixelHeight":@2880};
+    NSDictionary *left = @{@"id":@2, @"pointX":@(-1280), @"pointY":@80, @"pixelWidth":@1280, @"pixelHeight":@800};
+    NSArray *rows = [CompanionVNCDisplayPicker choicesForDisplays:@[left, main] layoutAspect:2 selectedID:nil streaming:NO
+        monitorOwner:@"attempt" primaryVideo:YES];
+    XCTAssertEqualObjects([rows valueForKey:@"title"], (@[@"Main Display", @"Secondary Display", @"All Displays"]));
+    XCTAssertEqualObjects([rows valueForKey:@"selected"], (@[@YES, @NO, @NO]));
+    XCTAssertEqualObjects(rows[0][@"subtitle"], @"High Performance · 5120 × 2880 px");
+    XCTAssertEqualObjects(rows[1][@"subtitle"], @"Standard · 1280 × 800 px");
+    XCTAssertEqualObjects(rows[2][@"monitorTarget"], (@{@"all":@YES}));
+    NSDictionary *target = rows[1][@"monitorTarget"];
+    XCTAssertNil(target[@"id"]);
+    NSMutableDictionary *changed = [left mutableCopy]; changed[@"id"] = @3;
+    XCTAssertEqualObjects([CompanionVNCDisplayPicker displayForTarget:target inDisplays:(@[main, changed])], changed);
+    XCTAssertNil([CompanionVNCDisplayPicker displayForTarget:target inDisplays:@[main]]);
+    XCTAssertNil([CompanionVNCDisplayPicker displayForTarget:target inDisplays:(@[changed, left])]);
+    changed[@"pointX"] = @2560;
+    XCTAssertNil([CompanionVNCDisplayPicker displayForTarget:target inDisplays:(@[main, changed])]);
 }
 - (void)testDisplayMenusOnlyOfferRelevantMonitorAndSizeChoices {
     DesktopSizeSession *session=[DesktopSizeSession new]; DesktopSizeViewer *viewer=[self viewerWithSession:session];
@@ -2257,6 +2278,41 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     XCTAssertEqualObjects(last[@"lastConnectionFailure"],retained,@"An intentional clean exit must not erase the last failure");
     [viewer stopViewer];
 }
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+- (void)testMirrorMonitorHandoffCropsOnlyTheVerifiedAggregateAndRejectsStaleChoices {
+    [self withDisplayMenuViewer:^(CompanionVNCViewer *viewer, CompanionVNCSession *session) {
+        viewer.displayLayout = session.desktopDisplayLayout;
+        NSArray *views = viewer.displayLayout[@"views"];
+        XCTAssertEqualObjects([views valueForKey:@"pointX"], (@[@0, @800]));
+        id handoff = [viewer valueForKey:@"displayHandoff"];
+        [handoff setValue:@{@"all":@YES} forKey:@"monitorTarget"];
+        NSArray *items = [viewer displayMenuSections][0][@"items"];
+        NSArray *choices = [items lastObject][@"choices"];
+        XCTAssertEqualObjects([choices valueForKey:@"title"], (@[@"Main Display", @"Secondary Display", @"All Displays"]));
+        NSMutableDictionary *stale = [choices[1] mutableCopy];
+        stale[@"monitorOwner"] = @"retired";
+        [viewer performControlAction:stale];
+        XCTAssertNil([viewer valueForKey:@"selectedDisplay"]);
+        [viewer performControlAction:choices[1]];
+        XCTAssertEqualObjects([viewer valueForKey:@"selectedDisplay"], views[1]);
+        CGRect right = [[viewer valueForKey:@"activeCrop"] CGRectValue];
+        XCTAssertEqual(right.origin.x, right.size.width);
+        XCTAssertGreaterThan(right.size.width, 0);
+        CGPoint pointer = CGPointZero;
+        XCTAssertTrue(CompanionVNCPointerPoint(right, CGPointMake(12, 16), false, &pointer));
+        XCTAssertEqual(pointer.x, right.origin.x + 12);
+        XCTAssertFalse(CompanionVNCPointerPoint(right, CGPointMake(-1, 16), false, &pointer));
+        [viewer performControlAction:choices[2]];
+        XCTAssertNil([viewer valueForKey:@"selectedDisplay"]);
+        XCTAssertEqual([[viewer valueForKey:@"activeCrop"] CGRectValue].size.width, 2 * right.size.width);
+        XCTAssertNil([viewer valueForKey:@"pendingStreamDisplayID"]);
+        [viewer performControlAction:choices[1]];
+        viewer.displayLayout = @{@"views":@[views[0]], @"aspectRatio":viewer.displayLayout[@"aspectRatio"]};
+        XCTAssertNil([viewer valueForKey:@"selectedDisplay"]);
+        XCTAssertEqualObjects([handoff valueForKey:@"monitorTarget"], (@{@"all":@YES}));
+    }];
+}
+#endif
 - (void)testSingleMonitorStreamKeepsOtherMonitorAndAllDisplaysReachable {
     for (NSNumber *target in @[@9,@0]) {
         [self withDisplayMenuViewer:^(CompanionVNCViewer *viewer, CompanionVNCSession *session) {

@@ -2052,7 +2052,12 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
         aspect = (CGFloat)decoded.width / decoded.height;
         for (NSUInteger i = 0; i < decoded.count; i++) {
             CompanionVNCDisplay d = decoded.displays[i];
+            // The full parser preserves record order. Point coordinates are
+            // signed and relative to the primary, unlike framebuffer pixels.
+            const uint8_t *record = p + 20 + i * 56;
             [views addObject:@{@"id": @(d.id), @"title": [NSString stringWithFormat:@"Display %lu", (unsigned long)i + 1],
+                @"pointX": @(selectedCatalogue ? 0 : (int16_t)CompanionVNCBE16(record + 22)),
+                @"pointY": @(selectedCatalogue ? 0 : (int16_t)CompanionVNCBE16(record + 20)),
                 @"pixelWidth": @(d.width), @"pixelHeight": @(d.height),
                 @"x": @((double)d.x / decoded.width), @"y": @((double)d.y / decoded.height),
                 @"width": @((double)d.width / decoded.width), @"height": @((double)d.height / decoded.height)}];

@@ -637,7 +637,20 @@ non-global SetDisplay for that monitor, with no resize or virtual request.
 Keep the aggregate geometry for catalogue validation. Discard media until
 a protected reply confirms the same catalogue, primary and native extent.
 Only the selected extent supplies the receiver, renderer and input bounds.
-No secondary monitor selection or live display switching is authorized.
+A High Performance stream cannot select a secondary monitor or switch
+displays live. Only after confirmation may the viewer expose the physical
+catalogue's geometry (without selectors) in the Mirror monitor menu. The
+active image and pointer space remain the single native primary. Selecting
+another screen or All Displays requires confirmation, clean retirement and
+a fresh Standard Mirror connection. After local retirement allow the same
+one-second viewer release window as Mirror geometry fallback. Switch only
+the local crop between secondary screens and the whole Standard desktop.
+Resolve the choice against that
+connection's physical layout by point origin and dimensions. Never replay
+a selector across connections. If no unique secondary matches, show the
+whole desktop and tell the user. Returning to the main display may offer
+a confirmed fresh High Performance attempt with normal startup fallback.
+Monitor choices are scoped to this viewer and are not route preferences.
 The initial global selector is 0xffffffff with physical catalogue flags 4.
 After the first answer at a clean control boundary send 0d 00 00 00 and
 the current selector in big endian order. Allow 500 ms after writing it.

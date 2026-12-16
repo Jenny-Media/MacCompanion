@@ -103,6 +103,7 @@ static CGRect CompanionVNCNormalizedDisplayRect(NSDictionary *display) {
 @property NSInteger targetPreset, previousPreset, fallbackFromPreset;
 @property CGSize fallbackPixels;
 @property BOOL fullRestart;
+@property(nonatomic, copy) NSDictionary *monitorTarget;
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
 @property BOOL requiresVerifiedVirtualLayout;
 #endif
@@ -177,6 +178,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 @property CGSize targetPixels;
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
 @property BOOL warnedFiles, interrupted, confirmingPhysicalScreen;
+@property(nonatomic, copy) NSDictionary *monitorTarget;
 #endif
 @end
 
@@ -424,6 +426,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     }
     [self restoreSavedDisplay];
     if (self.selectedDisplay) {
+        if (self.displayHandoff.monitorTarget) { [self applyMonitorTarget]; return; }
         NSDictionary *replacement = nil;
         for (NSDictionary *display in self.displayViews) {
             if ([display[@"id"] isEqual:self.selectedDisplay[@"id"]]) { replacement = display; break; }
@@ -879,7 +882,12 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     return self.inputOnly ? @"Connecting to Trackpad & Keyboard…" : @"Connecting to Screen Sharing…";
 }
 + (NSTimeInterval)virtualDisplayReleaseDelay { return 16; }
-- (NSTimeInterval)mirrorRetirementDelay { return self.displayHandoff.requiresCleanup ? CompanionVNCViewer.virtualDisplayReleaseDelay : 0; }
+- (NSTimeInterval)mirrorRetirementDelay {
+    if (!self.displayHandoff.requiresCleanup) return 0;
+    // A physical monitor switch only needs the Mirror viewer release window.
+    // Virtual displays still need the full no-viewer cleanup interval.
+    return self.displayHandoff.monitorTarget ? 1 : CompanionVNCViewer.virtualDisplayReleaseDelay;
+}
 - (BOOL)beginPendingDisplayCleanupIfNeeded:(BOOL)needsPhysicalLayout {
     if (!self.starting || self.inputOnly || !self.displayHandoff.active
         || self.displayHandoff.phase != CompanionVNCDisplayHandoffPhaseConnecting
@@ -963,7 +971,11 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.desktopSizeRestored = self.displayHandoff.active || self.inputOnly; self.pendingDesktopSizePreset = 0; self.pendingStreamDisplayID = nil;
     self.lateDesktopSizePreset = 0;
     self.displaySelectionRejections = self.displaySelectionRejectMask = 0;
-    self.initialDisplayApplied = NO; self.restoringStreamViewport = NO;
+    // The coordinator may have reloaded a saved Standard ID. The explicit
+    // monitor intent always wins, including on a fallback or resume.
+    self.initialDisplayApplied = self.displayHandoff.monitorTarget != nil;
+    if (self.initialDisplayApplied) self.restoredDisplayID = nil;
+    self.restoringStreamViewport = NO;
     self.deferredTextReviewFailure = self.deferredDisplayFailure = nil;
     self.deferredDeviceResizePreset = 0;
     self.diagnosticGeneration++; self.diagnosticScheduled = NO; self.diagnosticFlags = nil;
@@ -1248,7 +1260,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     BOOL eligible = fresh && !self.inputOnly && self.displayHandoff.active
         && !self.displayHandoff.fallbackFromPreset && !self.displayHandoff.recoveryAttempts
         && !self.reconnectWhenReady;
-    self.freshVideoMirror = eligible && self.displayHandoff.targetPreset == 0;
+    NSDictionary *monitor = self.displayHandoff.monitorTarget;
+    self.freshVideoMirror = eligible && self.displayHandoff.targetPreset == 0 && (!monitor || [monitor[@"main"] boolValue]);
     self.freshVideoPreset = eligible ? self.displayHandoff.targetPreset : 0;
 #endif
     // A protected resume above reuses the same SSH parent. A new opener must
@@ -1679,23 +1692,37 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     NSDictionary *display = nil;
     for (NSDictionary *candidate in self.displayViews) if ([candidate[@"id"] isEqual:self.resumeDisplayID]) { display = candidate; break; }
     BOOL missing = self.resumeDisplayID && !display;
-    [self selectDisplay:display];
+    if (self.displayHandoff.monitorTarget && !self.displayHandoff.active) {
+        [self applyMonitorTarget];
+        missing = self.resumeDisplayID && !self.selectedDisplay;
+    } else [self selectDisplay:display];
     BOOL selectionValid = !self.resumeDisplayID || [self.selectedDisplay[@"id"] isEqual:self.resumeDisplayID];
-    if (display && self.restoredDesktopSizePreset == 0 && [self.session.desktopDisplayLayout[@"views"] count]) {
+    if (display && !self.displayHandoff.monitorTarget && self.restoredDesktopSizePreset == 0 && [self.session.desktopDisplayLayout[@"views"] count]) {
         self.restoredDisplayID = display[@"id"]; self.initialDisplayApplied = NO; self.restoringStreamViewport = YES;
     }
     self.resumeDisplayID = nil;
-    if (missing) {
-        self.displayNoticeUntil = NSProcessInfo.processInfo.systemUptime + 3;
-        self.status.text = @"Selected display is unavailable. Showing all displays."; self.status.hidden = NO; [self updateStatusPresentation];
-        __weak CompanionVNCViewer *weak = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-            if (NSProcessInfo.processInfo.systemUptime >= weak.displayNoticeUntil && !weak.checkingResume && !weak.starting) { weak.status.hidden = YES; [weak updateStatusPresentation]; }
-        });
-    }
+    if (missing && !self.displayHandoff.monitorTarget) [self showMissingDisplayNotice];
     if (missing || !selectionValid || CGRectIsNull(self.activeCrop) || CGRectIsEmpty(self.activeCrop)
         || !CGSizeEqualToSize(self.activeCrop.size, self.resumeCropSize)) return;
     [self applyViewportRatio:self.resumeZoomRatio center:self.resumeCenter];
+}
+- (void)applyMonitorTarget {
+    NSDictionary *target = self.displayHandoff.monitorTarget;
+    NSDictionary *display = [self localMonitorLayoutAvailable]
+        ? [CompanionVNCDisplayPicker displayForTarget:target inDisplays:self.displayViews] : nil;
+    [self selectDisplay:display];
+    if (!self.selectedDisplay && ![target[@"all"] boolValue]) {
+        self.displayHandoff.monitorTarget = @{@"all": @YES};
+        [self showMissingDisplayNotice];
+    }
+}
+- (void)showMissingDisplayNotice {
+    self.displayNoticeUntil = NSProcessInfo.processInfo.systemUptime + 3;
+    self.status.text = @"Selected display is unavailable. Showing all displays."; self.status.hidden = NO; [self updateStatusPresentation];
+    __weak CompanionVNCViewer *weak = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (NSProcessInfo.processInfo.systemUptime >= weak.displayNoticeUntil && !weak.checkingResume && !weak.starting) { weak.status.hidden = YES; [weak updateStatusPresentation]; }
+    });
 }
 - (void)resetModifiers {
     [self.remoteControls reset];
@@ -2515,10 +2542,48 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     CGFloat aspect = self.framebufferSize.width / self.framebufferSize.height;
     return fabs(aspect - self.displayAspect) / self.displayAspect < .03;
 }
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+// A protected mirror always carries just the main image. After switching to
+// Standard, keep the aggregate stream so choosing another crop is immediate.
+- (void)selectMirrorMonitor:(NSDictionary *)action {
+    if (![self displayChangeAllowed] || !self.currentFrameReady || self.presentedViewController
+        || ![action[@"monitorOwner"] isEqual:self.session.connectionIdentifier]) return;
+    NSDictionary *target = action[@"monitorTarget"];
+    BOOL main = [target[@"main"] boolValue], all = [target[@"all"] boolValue];
+    BOOL video = self.protectedVideo != nil;
+    NSArray *views = video ? self.session.desktopDisplayLayout[@"monitors"] : self.displayViews;
+    NSDictionary *display = [CompanionVNCDisplayPicker displayForTarget:target inDisplays:views];
+    if (views.count < 2 || (!all && !display) || (video && main)
+        || (!video && (!self.displayHandoff.monitorTarget || ![self localMonitorLayoutAvailable]))) return;
+    if (!video && [self.selectedDisplay[@"id"] unsignedIntValue] == [display[@"id"] unsignedIntValue]) return;
+    if (!video && !main) {
+        [self retirePointerForMenu];
+        self.displayHandoff.monitorTarget = target;
+        [self selectDisplay:display];
+        [self.keyFeedback feedback:@"selection"];
+        return;
+    }
+    if (!self.connectHandler || ![self.credentialState loginForResume]) return;
+    [self retirePointerForMenu];
+    BOOL files = self.filesTransferActiveHandler && self.filesTransferActiveHandler();
+    NSString *message = main ? @"Mac Companion will reconnect and try High Performance. If unavailable, it will use Standard."
+        : @"Mac Companion will reconnect using Standard to show this view.";
+    if (files) message = [message stringByAppendingString:@" File transfers using this connection will stop."];
+    UIAlertController *alert = [self displayConfirmation:CompanionVNCDisplayConfirmationSwitchMode preset:0
+        title:[NSString stringWithFormat:@"Switch to %@?", action[@"title"]] message:message action:@"Switch & Reconnect"];
+    self.displayConfirmation.monitorTarget = target;
+    self.displayConfirmation.warnedFiles = files;
+    [self presentViewController:alert animated:YES completion:nil];
+}
+#endif
 - (void)selectMonitor:(NSDictionary *)action {
     // The menu is a snapshot. Never apply a stale stream choice as a local crop.
     if (self.inputOnly || self.restoreViewportPending || self.displayHandoff.active
         || [self.session.diagnosticCounters[@"layoutVirtual"] boolValue]) return;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    if (action[@"monitorTarget"]) { [self selectMirrorMonitor:action]; return; }
+    if (self.protectedVideo || self.displayHandoff.monitorTarget) return;
+#endif
     NSArray *displays = self.session.desktopDisplayLayout[@"views"];
     BOOL streaming = displays.count > 0;
     if (streaming != [action[@"streaming"] boolValue] || (!streaming && ![self localMonitorLayoutAvailable])) return;
@@ -3690,7 +3755,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         || !self.connectHandler || ![self.credentialState loginForResume]) return NO;
     if (!change.warnedFiles && self.filesTransferActiveHandler && self.filesTransferActiveHandler()) return NO;
     if (change.kind == CompanionVNCDisplayConfirmationInputOnly) return YES;
-    // The confirmation was created for the opposite mode on this owner.
+    // A monitor handoff can stay in Mirror while changing engines.
     if (change.kind == CompanionVNCDisplayConfirmationSwitchMode) {
         return change.targetPreset == 0 || CompanionVNCDesktopPresetValid((int)change.targetPreset);
     }
@@ -3802,6 +3867,15 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         BOOL valid = self.closingVideo == confirmation && [self.protectedVideo consumeTrackpadRelease];
         [self finishVideoChange:confirmation released:valid];
         return valid;
+    }
+    if (confirmation.monitorTarget) {
+        BOOL video = self.protectedVideo != nil;
+        NSArray *views = video ? self.session.desktopDisplayLayout[@"monitors"] : self.displayViews;
+        if (views.count < 2 || !self.currentFrameReady || [self.session.diagnosticCounters[@"layoutVirtual"] boolValue]
+            || (!confirmation.warnedFiles && self.filesTransferActiveHandler && self.filesTransferActiveHandler())
+            || (![confirmation.monitorTarget[@"all"] boolValue]
+                && ![CompanionVNCDisplayPicker displayForTarget:confirmation.monitorTarget inDisplays:views])) return NO;
+        if (!video) return [self restartDisplayModePreset:0 monitor:confirmation.monitorTarget];
     }
     if (self.protectedVideo) return [self beginVideoChange:confirmation];
 #endif
@@ -3955,6 +4029,13 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self startResuming:YES];
 }
 - (BOOL)restartDisplayModePreset:(NSInteger)preset {
+    NSDictionary *monitor = self.displayHandoff.failedPreset ? self.displayHandoff.monitorTarget : nil;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    if (self.approvedVideoChange) monitor = self.approvedVideoChange.monitorTarget;
+#endif
+    return [self restartDisplayModePreset:preset monitor:preset == 0 ? monitor : nil];
+}
+- (BOOL)restartDisplayModePreset:(NSInteger)preset monitor:(NSDictionary *)monitor {
     if (preset < 0 || preset > CompanionVNCDesktopPortrait || !self.connectionForegroundAvailable
         || self.inputOnly || self.textReview || self.deferredDisplayFailure) return NO;
     BOOL approvedVideo = NO, retryingStoppedVideo = NO;
@@ -3969,7 +4050,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     }
 #endif
     if (!approvedVideo && !self.displayHandoff.failedPreset && ![self displayChangeAllowed]) return NO;
-    if (!approvedVideo && !self.displayHandoff.failedPreset && [self.session.diagnosticCounters[@"layoutVirtual"] boolValue] == (preset > 0)) return YES;
+    if (!monitor && !approvedVideo && !self.displayHandoff.failedPreset && [self.session.diagnosticCounters[@"layoutVirtual"] boolValue] == (preset > 0)) return YES;
     BOOL wasVirtual = approvedVideo || [self.session.diagnosticCounters[@"layoutVirtual"] boolValue]
         || (preset == 0 && self.displayHandoff.failedPreset != nil);
     if (![self.credentialState loginForResume]) {
@@ -3980,6 +4061,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     NSInteger fallbackFrom = self.displayHandoff.failedPreset ? self.displayHandoff.fallbackFromPreset : 0;
     CGSize fallbackPixels = fallbackFrom ? self.displayHandoff.fallbackPixels : CGSizeZero;
     self.displayHandoff = [CompanionVNCDisplayHandoff new];
+    self.displayHandoff.monitorTarget = monitor;
     self.displayHandoff.fallbackFromPreset = fallbackFrom;
     self.displayHandoff.fallbackPixels = fallbackPixels;
     self.displayHandoff.previousPreset = self.restoredDesktopSizePreset;
@@ -4023,6 +4105,12 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     NSInteger target = self.displayHandoff.targetPreset;
     [self.displayHandoff finishWithOutcome:verified ? 2 : 1];
     self.desktopSizeRestored = YES;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    if (target == 0 && self.displayHandoff.monitorTarget) {
+        if (self.protectedVideo) self.displayHandoff.monitorTarget = nil;
+        else [self applyMonitorTarget];
+    }
+#endif
     self.session.displayHandoffInputBlocked = NO; self.statusGeneration++;
     if (verified && !self.displayHandoff.fallbackFromPreset) [self retainDesktopSizePreset:target];
     else if (CompanionVNCDesktopUsesDeviceSize((int)target) || self.displayHandoff.fallbackFromPreset) {
@@ -4384,6 +4472,16 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         // The active stream can contain one monitor while the retained host
         // catalogue still offers multiple monitors and All Displays.
         NSArray *availableDisplays = sizingSupported ? catalogue[@"views"] : self.displayViews;
+        BOOL monitorHandoff = NO;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+        if (self.protectedVideo) {
+            availableDisplays = catalogue[@"monitors"];
+            monitorHandoff = YES;
+        } else if (self.displayHandoff.monitorTarget) {
+            availableDisplays = self.displayViews;
+            monitorHandoff = YES;
+        }
+#endif
         BOOL busy = !self.foreground || self.inputInactive || self.displayHandoff.active || self.restoreViewportPending || self.checkingResume
             || self.pendingDesktopSizePreset || self.pendingStreamDisplayID || !self.currentFrameReady;
         BOOL unavailable = busy || ![self displayChangeAllowed];
@@ -4398,8 +4496,11 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         }
         if (!virtualDisplay && availableDisplays.count > 1) {
             CGFloat aspect = sizingSupported ? [catalogue[@"aspectRatio"] doubleValue] : self.displayAspect;
+            BOOL primaryVideo = monitorHandoff && catalogue[@"monitors"] != nil;
+            if (primaryVideo) aspect = [catalogue[@"monitorAspect"] doubleValue];
             NSArray *choices = [CompanionVNCDisplayPicker choicesForDisplays:availableDisplays layoutAspect:aspect
-                selectedID:self.selectedDisplay[@"id"] streaming:sizingSupported];
+                selectedID:self.selectedDisplay[@"id"] streaming:sizingSupported
+                monitorOwner:monitorHandoff ? self.session.connectionIdentifier : nil primaryVideo:primaryVideo];
             [modeItems addObject:@{@"kind": @"displays", @"title": @"Monitor", @"choices": choices,
                 @"disabled": @(sizingSupported ? unavailable : busy || ![self localMonitorLayoutAvailable])}];
         }

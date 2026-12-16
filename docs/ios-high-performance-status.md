@@ -1175,8 +1175,40 @@ expected a metrics summary before it was available and was excluded.
 These are short startup and reconnect checks. The read-only simulator
 preview does not authorize input. Physical acceptance still needs sustained
 5K playback, hardware decode and memory checks, pointer alignment at the
-edges of the primary, and recovery after disconnect. Arbitrary secondary
-selection and server-side downscaling remain unsupported.
+edges of the primary, and recovery after disconnect. High Performance
+still has one physical source and no server-side downscaling.
+
+### Monitor selection in Mirror
+
+Display → Monitor shows the confirmed physical arrangement. The main display
+can use High Performance. Secondary and All Displays require a confirmed
+reconnect to Standard. Standard keeps the entire desktop available so the
+viewer can change the crop without reconnecting. This can use more bandwidth
+than requesting a single Standard monitor. A confirmed return to Main tries
+High Performance again, with the usual startup fallback. A Standard session
+opened independently keeps its existing monitor streaming controls.
+
+The hosted simulator tests used a macOS 26.6.2 guest with a bright main
+display and dark secondary, each with a moving contrasting rectangle. They
+checked the displayed choice, engine, connection count, crop and image
+samples across repeated switches. The secondary was 1280 × 800 at 1×.
+
+| 2× main display | Secondary position | iPhone 18 Pro Max | 13-inch iPad Pro M5 |
+| --- | --- | ---: | ---: |
+| 2560 × 1600 | Right | 20/20 | 20/20 |
+| 5120 × 2880 | Left | 20/20 | 20/20 |
+
+Each set included 12 changes of local crop, four switches to Standard,
+three returns to High Performance and one return to Main with High
+Performance deliberately unavailable. The latter selected the main region
+of the new Standard framebuffer. Each run also cancelled the first switch
+and checked that a stale action could not reopen it on a new connection.
+
+The test bundle supplied a synthetic presentation callback for complete
+decoded frames on an attached simulator surface. These checks exercise
+session transitions and image contents. Physical testing still needs to
+confirm Metal presentation, touch and trackpad alignment, sustained 5K
+playback and the Mac's display and audio state after disconnect.
 
 ## Isolated probe repeatability
 

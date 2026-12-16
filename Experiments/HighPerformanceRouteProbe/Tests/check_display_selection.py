@@ -204,6 +204,7 @@ final class Session {
     }
     func checkPendingPrimary() {
         precondition(primaryMirror?.selector == 5 && primaryMirror?.width == 5120 && primaryMirror?.height == 2134)
+        precondition(confirmedMonitors.isEmpty)
         precondition(mirrorScale == nil && alternateSize == nil)
     }
     func checkSelection(_ reply: Data, accepted: Bool) throws {
@@ -216,6 +217,11 @@ final class Session {
             do {
                 try acceptProtectedDisplay(reply)
                 precondition(valid && mirrorScale == 2 && alternateSize == nil)
+                let screens = confirmedMonitors.sorted { $0.x < $1.x }
+                precondition(screens == [
+                    MirrorMonitor(pointX: -1512, pointY: 85, x: 0, y: 85, width: 3024, height: 1964),
+                    MirrorMonitor(pointX: 0, pointY: 0, x: 3024, y: 0, width: 5120, height: 2134)
+                ])
             } catch ProtectedControlEpoch.invalid {
                 precondition(!valid)
                 checkPendingPrimary()

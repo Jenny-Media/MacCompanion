@@ -5346,6 +5346,16 @@ extension DesktopSSHTransportTests {
                     default: pixels = [2560, 1600]
                     }
                     XCTAssertEqual([startup.layout.width, startup.layout.height], pixels, name)
+                    let display = try XCTUnwrap(startup.confirmedDisplay)
+                    XCTAssertEqual(display.regions.count, 1)
+                    if name == "primary" || name == "primaryReordered" {
+                        let screens = display.monitors.sorted { $0.x < $1.x }
+                        XCTAssertEqual(screens.map(\.pointX), [-1512, 0])
+                        XCTAssertEqual(screens.map(\.width), [3024, 5120])
+                        XCTAssertEqual(display.regions[display.source], CGRect(x: 0, y: 0, width: 5120, height: 2134))
+                    } else {
+                        XCTAssertTrue(display.monitors.isEmpty)
+                    }
                     XCTAssertFalse(startup.admitsInput)
                     let announcement = try vectors.bytes(XCTUnwrap(records.last).frame)
                     try await channel.writeAndFlush(ByteBuffer(bytes: announcement)).get()
