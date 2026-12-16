@@ -2681,7 +2681,8 @@ extension DesktopSSHTransportTests {
     private func coordinatorLaunch(_ name: String, vectors: PictureVectors, navigation: Bool = false,
                                    retryAfterClose: Bool = false, phoneTrial: Bool = false,
                                    wake: WakeReply = .silent, liveOffer: LiveOffer? = nil, invalidateFallback: Bool = false,
-                                   interruption: StartupInterruption? = nil, mirrorHandoff: MirrorHandoff? = nil) async throws {
+                                   interruption: StartupInterruption? = nil, mirrorHandoff: MirrorHandoff? = nil,
+                                   foldAfterConfirmation: Bool = false) async throws {
         let priorAttempts = retryAfterClose ? 2 : 0
         let interruptedSockets = (0..<priorAttempts).map { _ in PictureDatagrams() }
         let profile = vectors.iosTransportQA.coordinator
@@ -3167,7 +3168,8 @@ extension DesktopSSHTransportTests {
                                                                   changed: false, cornerClick: reconnect.cornerClick)
                                 try await virtualReconnect(name, reconnect, vectors: vectors, state: state, window: window,
                                     viewer: viewer, original: video, first: peer, second: next, tcp: tcp, ssh: ssh,
-                                    phoneTrial: phoneTrial, fixture: fixture, wake: wake, liveOffer: liveOffer)
+                                    phoneTrial: phoneTrial, fixture: fixture, wake: wake, liveOffer: liveOffer,
+                                    foldAfterConfirmation: foldAfterConfirmation)
                                 try await finish()
                                 return
                             } else if let feedback {
@@ -3535,6 +3537,16 @@ extension DesktopSSHTransportTests {
         try await coordinatorLaunch("protectedLandscape", vectors: vectors, phoneTrial: true, wake: .oldPacket)
     }
 
+    func testConfirmedDeviceSizeSurvivesFoldDuringRelease() async throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("Phone rotation shortcut") }
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
+        let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
+        try await coordinatorLaunch("protectedLandscape", vectors: vectors, phoneTrial: true, foldAfterConfirmation: true)
+        // The size menu follows the same path. The fallback must inherit
+        // the original viewport (2040 px), not the encoder's 2048 px.
+        try await coordinatorLaunch("capabilityLandscape", vectors: vectors, foldAfterConfirmation: true)
+    }
+
     private enum LiveOffer: String, CaseIterable {
         case repeated, fragmented, layoutAndRepeat, differentPort, differentBody, answer, corrupted, replay
     }
@@ -3606,7 +3618,8 @@ extension DesktopSSHTransportTests {
                                   viewer: HostedVideoViewer, original: DesktopProtectedSession,
                                   first: PictureControlPeer, second: PictureControlPeer,
                                   tcp: DesktopControlPeer, ssh: DesktopSSHServer, phoneTrial: Bool,
-                                  fixture: PictureWindow, wake: WakeReply, liveOffer: LiveOffer?) async throws {
+                                  fixture: PictureWindow, wake: WakeReply, liveOffer: LiveOffer?,
+                                  foldAfterConfirmation: Bool) async throws {
         let prior = viewer.verifiedVirtualDesktopSizePreset
         let old = try XCTUnwrap(original.startup.video.surface)
         let delayedReceipt = try XCTUnwrap(old.didPresent)
@@ -3648,6 +3661,17 @@ extension DesktopSSHTransportTests {
             XCTAssertEqual(state.starts, 1)
             XCTAssertFalse(old.isRetired)
         } else {
+            if foldAfterConfirmation {
+                // A screen change *before* acceptance still invalidates the prompt.
+                XCTAssertFalse(viewer.testSize(trial.preset, pixels: pixels))
+                let stale = try XCTUnwrap(viewer.value(forKey: "displayConfirmation"))
+                let originalViewport = viewer.testLandscapeViewport
+                viewer.testLandscapeViewport = CGSize(width: 1600, height: 800)
+                XCTAssertFalse(viewer.testAccept(stale))
+                XCTAssertFalse(old.isRetired)
+                XCTAssertEqual(state.starts, 1)
+                viewer.testLandscapeViewport = originalViewport
+            }
             XCTAssertFalse(viewer.testSize(trial.preset, pixels: pixels))
         }
         let confirmation = try XCTUnwrap(viewer.capturedAlert?.message)
@@ -3655,6 +3679,13 @@ extension DesktopSSHTransportTests {
         XCTAssertTrue(confirmation.contains(" px)"))
         XCTAssertEqual(viewer.capturedAlert?.actions.last?.title, "Switch & Reconnect")
         XCTAssertTrue(viewer.testAccept(try XCTUnwrap(viewer.value(forKey: "displayConfirmation"))))
+        if foldAfterConfirmation {
+            // The outer screen takes over while the Mac is releasing the old desktop.
+            XCTAssertEqual(state.starts, 1)
+            viewer.testLandscapeViewport = CGSize(width: 1600, height: 800)
+            viewer.testOrientationPreset = Int(CompanionVNCDesktopPortrait)
+            viewer.testRefreshRotation()
+        }
         if wake != .silent {
             try await wait("Waiting for the protected wake") { first.receivedWake || first.ended }
             XCTAssertTrue(first.receivedWake)
@@ -3703,7 +3734,8 @@ extension DesktopSSHTransportTests {
             XCTAssertEqual(first.displayRequests, 1)
             XCTAssertEqual(first.configurations, 2)
             guard state.starts == 2 else {
-                return XCTFail("Wake \(wake.rawValue) stopped at stage \(original.videoChangeFailureStage) in " + name)
+                let snapshot = viewer.value(forKey: "connectionSnapshot") as? DesktopConnectionSnapshot
+                return XCTFail("Wake \(wake.rawValue) stopped at stage \(snapshot?.stage ?? original.videoChangeFailureStage) in " + name)
             }
         } else {
             try await wait("Protected display released in " + name) { state.checking && first.ended }

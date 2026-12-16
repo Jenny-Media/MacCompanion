@@ -992,6 +992,12 @@ Switching to Mirror, Trackpad & Keyboard or another virtual size requires
 explicit confirmation. Warn about a transfer that will stop. Reject
 confirmation after owner replacement, inactivity, access loss, a change
 in the target geometry or a newly active transfer without a warning.
+For a device-size change, validate the current workspace and advertised
+pixels at confirmation. Keep that viewport for this replacement, including
+Standard fallback. Once release begins, a local fold or turn may refit the
+viewer. It cannot cancel or retarget the accepted size. Revalidate the
+target against the confirmed viewport and verify the new Mac layout and
+picture before saving anything. Discard the viewport on a new user attempt.
 Before releasing the SSH parent, fence input, retire the picture, finish
 protected display release and join the old stream. Require separate host
 cleanup confirmation or the scoped device evidence described above.

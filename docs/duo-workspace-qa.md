@@ -31,6 +31,30 @@ The close button dismissed the offer after both opening and closing the
 device. The viewer used a synthetic session. Remote delivery and physical
 device acceptance remain separate checks.
 
+### Confirmed High Performance resize
+
+On the build 249 source, the iOS 27.3 Duo simulator completed both
+directions with a stable viewport. Changing the viewport immediately
+after confirming landscape reproduced stage 123 with both a controlled
+peer and a macOS guest. The old desktop had closed when the viewer
+compared the confirmed pixels with the new screen dimensions.
+
+Run `DesktopSSHTransportTests/testConfirmedDeviceSizeSurvivesFoldDuringRelease`
+with the protected transport. A stale prompt must leave the old desktop
+running. After confirmation, the approved viewport must survive release
+and startup. Check both the rotation shortcut and the size menu. The same
+2040-pixel viewport produces 2048 pixels in High Performance and 2040
+pixels with Standard fallback. Verify the fresh picture before saving.
+
+With the fix, all 24 switches on the live guest delivered the requested
+High Performance size and enabled input. Twelve used controlled viewport
+changes or stable controls. Twelve used Device Hub with the actual scene
+and pane geometry, including closed, open, Book and Tabletop. On three
+of these, the screen changed again while the replacement was connecting.
+The hosted test used live SSH, control, UDP, decoding and frame composition
+with simulated presentation callbacks. Physical display timing and the
+reported intermittent failure of the local UI to rotate remain unverified.
+
 ## Safe local sample
 
 A Debug build can launch with `--duo-workspace-sample`. This opens a labelled local synthetic workspace and never loads or connects a saved Mac. Its session subclass opens no transport, discards all input locally, and stores no input contents. Release builds exclude this entry point. It uses real system regions; it does not fabricate physical posture.

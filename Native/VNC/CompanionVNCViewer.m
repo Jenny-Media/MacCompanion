@@ -177,6 +177,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 @property(nonatomic, weak) UIAlertController *alert;
 @property CGSize targetPixels;
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+@property CGSize confirmedViewport;
 @property BOOL warnedFiles, interrupted, confirmingPhysicalScreen;
 @property(nonatomic, copy) NSDictionary *monitorTarget;
 #endif
@@ -950,6 +951,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 #endif
 - (void)prepareConnectionWithSession:(id<CompanionDesktopSession>)session {
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    CompanionVNCDisplayConfirmation *approved = self.approvedVideoChange;
     self.closingVideo = self.approvedVideoChange = nil;
 #endif
     [self retireSessionMenu];
@@ -989,6 +991,13 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         self.session.deviceLandscapeViewportPixels = [self deviceDesktopViewportPixelsForPreset:CompanionVNCDesktopMatchDevice];
         self.session.devicePortraitViewportPixels = [self deviceDesktopViewportPixelsForPreset:CompanionVNCDesktopPortrait];
     }
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    // The initial owner passes these raw pixels to both engines. Standard
+    // must resolve its own layout, without High Performance alignment.
+    if (newAttempt && approved && !CGSizeEqualToSize(approved.confirmedViewport, CGSizeZero)) {
+        [self captureDesktopViewportPixels:approved.confirmedViewport forPreset:approved.targetPreset];
+    }
+#endif
     CompanionVNCDisplayHandoff *handoff = self.displayHandoff;
     CompanionVNCDesktopSize requestedSize;
     if (handoff.active && CompanionVNCDesktopUsesDeviceSize((int)handoff.targetPreset)
@@ -3760,10 +3769,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         return change.targetPreset == 0 || CompanionVNCDesktopPresetValid((int)change.targetPreset);
     }
     NSInteger preset = change.targetPreset;
-    if (change.kind == CompanionVNCDisplayConfirmationResize && self.desktopWorkspace.preset != preset) return NO;
     CompanionVNCDesktopSize size;
-    CGSize viewport = CompanionVNCDesktopUsesDeviceSize((int)preset) ? [self deviceDesktopViewportPixelsForPreset:preset] : CGSizeZero;
-    return [self resolveDesktopSizePreset:preset viewportPixels:viewport size:&size]
+    return [self resolveDesktopSizePreset:preset viewportPixels:change.confirmedViewport size:&size]
         && CGSizeEqualToSize(change.targetPixels, CGSizeMake(size.width * 2, size.height * 2));
 }
 - (void)finishVideoChange:(CompanionVNCDisplayConfirmation *)change released:(BOOL)released {
@@ -3781,13 +3788,19 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.approvedVideoChange = nil;
 }
 - (BOOL)beginVideoChange:(CompanionVNCDisplayConfirmation *)change {
-    if (self.closingVideo || ![self displayChangeAllowed] || ![self videoChangeIsCurrent:change]) return NO;
-    if (change.kind == CompanionVNCDisplayConfirmationResize && ![self canOfferDesktopRotationToPreset:change.targetPreset]) return NO;
-    self.closingVideo = change;
-    __weak CompanionVNCViewer *weak = self;
+    if (self.closingVideo || ![self displayChangeAllowed]) return NO;
+    if (change.kind == CompanionVNCDisplayConfirmationResize
+        && (self.desktopWorkspace.preset != change.targetPreset || ![self canOfferDesktopRotationToPreset:change.targetPreset])) return NO;
     BOOL virtualSize = (change.kind == CompanionVNCDisplayConfirmationVideoSize ||
                         change.kind == CompanionVNCDisplayConfirmationResize)
         && CompanionVNCDesktopPresetValid((int)change.targetPreset);
+    // Validate against the live viewport now. After release starts a fold
+    // can refit the viewer, but cannot change the accepted desktop size.
+    if (virtualSize && CompanionVNCDesktopUsesDeviceSize((int)change.targetPreset))
+        change.confirmedViewport = [self deviceDesktopViewportPixelsForPreset:change.targetPreset];
+    if (![self videoChangeIsCurrent:change]) return NO;
+    self.closingVideo = change;
+    __weak CompanionVNCViewer *weak = self;
     BOOL accepted = [self.protectedVideo retireForVideoChangeToVirtualSize:virtualSize completion:^(BOOL clean) {
         CompanionVNCViewer *viewer = weak;
         if (!viewer || viewer.closingVideo != change || viewer.session != change.owner) return;
