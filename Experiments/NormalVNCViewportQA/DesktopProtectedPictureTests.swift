@@ -241,6 +241,12 @@ struct PictureVectors: Decodable {
             let initialVideo: InitialVideo
             let wakeReplies, liveOfferReplies: [String: [String]]
             let mirror: [String: [Record]]
+            struct NativeMirror: Decodable {
+                struct Trial: Decodable { let reply: String; let records: [Record] }
+                let cases: [String: Trial]
+                let request: String
+            }
+            let nativeMirror: NativeMirror
             let wideMirrorReply: String
             let wideVirtualFrames: [String: [String]]
             let mirrorBusyMS, mirrorReleaseMS: Int
@@ -372,6 +378,8 @@ final class PictureControlPeer: ChannelInboundHandler, @unchecked Sendable {
     private var audio: Data?
     private var protectedWake = false
     private var protectedDisplays = 0
+    private var selections = [Data]()
+    var monitorRequests: [Data] { lock.withLock { selections } }
     private let expectedInput: [Data]
     var expectedInputs: Int { expectedInput.count }
     private var inputCount = 0
@@ -392,7 +400,8 @@ final class PictureControlPeer: ChannelInboundHandler, @unchecked Sendable {
     var ended: Bool { endedAt != nil }
 
     init(query: [UInt8], reply: [UInt8], key: SecKey, vectors: PictureVectors, changed: Bool,
-         largeDesktop: Bool = false, wideDesktop: Bool = false, partialControl: Bool = false, gestureCase: String? = nil,
+         largeDesktop: Bool = false, wideDesktop: Bool = false, mirrorReply: String? = nil,
+         partialControl: Bool = false, gestureCase: String? = nil,
          backgroundInput: Bool = false, cornerClick: String? = nil, checksFeedback: Bool = false) throws {
         self.checksFeedback = checksFeedback
         expected = Array("RFB 003.889\n".utf8) + query
@@ -423,6 +432,7 @@ final class PictureControlPeer: ChannelInboundHandler, @unchecked Sendable {
         }
         switch gestureCase {
         case "gestureCommand16": success = try vectors.bytes(profile.viewerGestures.encryptedServer)
+        case nil where mirrorReply != nil: success = try vectors.bytes(XCTUnwrap(mirrorReply))
         case nil where wideDesktop: success = try vectors.bytes(profile.displayTransition.wideMirrorReply)
         case nil, "gestureWheel":
             success = try vectors.bytes(largeDesktop ? profile.initialCapture.largeDesktopReply
@@ -513,6 +523,7 @@ final class PictureControlPeer: ChannelInboundHandler, @unchecked Sendable {
                                 inputCount += 1
                             }
                         }
+                        if type == 13 { lock.withLock { selections.append(body) } }
                         if type == AppleDisplayConfiguration.messageType { lock.withLock { protectedDisplays += 1 } }
                         if type == 2 {
                             // SetEncodings must not turn client cursor rendering

@@ -619,15 +619,35 @@ SSH peer, key comparison, encrypted control and authenticated media
 requirements as Virtual Display. Never request a new layout, resize,
 wake or persist a virtual size for Mirror. Rotate the local viewport only.
 
-Require a complete protected v5 physical layout matching ServerInit, one
-full-frame monitor at integral scale 1 or 2, positive even pixel dimensions
-up to 5120 per side and at most 3840 × 2160 pixels. Require the completed
-first offer and answer, one video tile and one authenticated nonzero source.
+Require a complete protected v5 physical layout matching ServerInit. Request
+one video tile for Mirror irrespective of the aggregate framebuffer size.
+Admit one native monitor at integral scale 1 or 2 with positive even pixel
+dimensions up to 5120 per side and at most 5120 × 2880 pixels. The Virtual
+Display and multi-tile budgets remain unchanged. Require the completed
+first offer and answer and one authenticated nonzero source.
 Bind the renderer and input to these exact native pixels and this generation.
 The first complete presentation and normal foreground checks gate input.
 Identical port announcements for the live generation are idempotent.
 
-A well-formed unsupported initial physical geometry or multiple monitors
+For a physical catalogue, use the unique monitor at point origin (0, 0).
+Coordinates are signed in points. Neither array order nor the leftmost
+pixel identifies the primary. Only use a unique, nonzero, non-global
+selector from this exchange. Never cache it. Permit one encrypted
+non-global SetDisplay for that monitor, with no resize or virtual request.
+Keep the aggregate geometry for catalogue validation. Discard media until
+a protected reply confirms the same catalogue, primary and native extent.
+Only the selected extent supplies the receiver, renderer and input bounds.
+No secondary monitor selection or live display switching is authorized.
+The initial global selector is 0xffffffff with physical catalogue flags 4.
+After the first answer at a clean control boundary send 0d 00 00 00 and
+the current selector in big endian order. Allow 500 ms after writing it.
+The reply retains the aggregate point size, flags and all monitor selectors
+and rectangles, but replaces the pixel size and active selector in the
+header. Check pixel rectangles against the original aggregate even when
+the stream is smaller. Repeated global announcements do not renew the
+deadline. Changed or contradictory acknowledgements stop the exchange.
+
+A well-formed unsupported initial physical geometry or unanswered selection
 can use the existing Standard startup handoff after clean retirement, before
 presentation. For this Mirror handoff only, allow one second after local
 retirement for the Mac to release its viewer. Recheck ownership, route,

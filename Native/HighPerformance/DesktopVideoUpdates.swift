@@ -65,11 +65,16 @@ final class DesktopVideoUpdates: @unchecked Sendable {
         return false
     }
 
+    static let nativeMirrorPixels = 5120 * 2880
+
     init?(size: CGSize, regions: [UInt32: CGRect], stream: UInt64, media: UInt64,
+          nativeMirror: Bool = false,
           deliver: @escaping @MainActor @Sendable (Complete) -> Void) {
         guard (1...32).contains(regions.count), size.width > 0, size.height > 0,
               size.width.rounded() == size.width, size.height.rounded() == size.height,
-              size.width <= 5120, size.height <= 5120, size.width * size.height <= 3840 * 2160 else { return nil }
+              size.width <= 5120, size.height <= 5120, !nativeMirror || regions.count == 1,
+              size.width * size.height <= CGFloat(nativeMirror ? Self.nativeMirrorPixels : 3840 * 2160)
+        else { return nil }
         let extent = CGRect(origin: .zero, size: size)
         var area: CGFloat = 0
         var seen = [CGRect]()

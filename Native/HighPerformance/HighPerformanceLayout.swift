@@ -27,7 +27,7 @@ struct HighPerformanceLayout: Equatable {
     var fitsMirror: Bool {
         mirror && (1...2).contains(scale) && landscape == (width >= height) &&
             (2...5120).contains(width) && (2...5120).contains(height) &&
-            width.isMultiple(of: 2) && height.isMultiple(of: 2) && width * height <= 3840 * 2160
+            width.isMultiple(of: 2) && height.isMultiple(of: 2) && width * height <= DesktopVideoUpdates.nativeMirrorPixels
     }
 
     /// Compare a pending request to a new capture. Presentation and input

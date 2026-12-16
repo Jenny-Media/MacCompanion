@@ -89,6 +89,14 @@ import UIKit
         XCTAssertFalse(mirror.fitsMirror)
         XCTAssertFalse(native.fitsFixedProfile)
         XCTAssertTrue(native.fitsMirror)
+        for (width, height, permitted) in [(5120, 2880, true), (2880, 5120, true),
+                                            (5120, 2882, false), (5122, 1440, false), (5119, 2880, false)] {
+            let display = Start.Layout(id: UUID(), width: width, height: height, scale: 2,
+                                       landscape: width >= height, mirror: true)
+            XCTAssertEqual(display.fitsMirror, permitted)
+            XCTAssertFalse(Start.Layout(id: UUID(), width: width, height: height, scale: 2,
+                                        landscape: width >= height).fitsFixedProfile)
+        }
         XCTAssertFalse(native.matchesTarget(.init(id: UUID(), width: 2560, height: 1600, scale: 2, landscape: true)))
         XCTAssertEqual(decision(peer, eligible, layout: mirror), "standard")
         eligible.desktop = .mirror

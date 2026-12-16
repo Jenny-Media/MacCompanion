@@ -169,7 +169,7 @@ import UIKit
               startup.acceptsVideo(binding.source), startup.receivedVideo,
               let surface, !surface.isRetired else { return nil }
         let output = DesktopVideoUpdates(size: surface.pixelSize, regions: regions,
-                                         stream: stream, media: media) { [weak self] update in
+                                         stream: stream, media: media, nativeMirror: binding.source.layout.fitsMirror) { [weak self] update in
             guard let self, self.binding == binding else { return }
             self.submit(update, from: binding)
         }

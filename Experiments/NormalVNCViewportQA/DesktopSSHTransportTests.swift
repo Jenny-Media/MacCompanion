@@ -5096,6 +5096,14 @@ extension DesktopSSHTransportTests {
         }
     }
 
+    func testPrimaryAnd5KMirror() async throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
+        let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
+        for name in vectors.iosTransportQA.displayTransition.nativeMirror.cases.keys.sorted() {
+            try await checkProtectedStartup(name, vectors: vectors, exercise: .mirror)
+        }
+    }
+
     private enum Exercise { case silence, audio, initial, transition, port, decoder, geometry, mirror }
 
     private func checkProtectedStartup(_ name: String, vectors: PictureVectors, exercise: Exercise,
@@ -5116,7 +5124,9 @@ extension DesktopSSHTransportTests {
         case .decoder: expected = try XCTUnwrap(decoderTrial).standard
         case .silence: expected = rules.cases[name] == "standard"
         case .initial, .transition: expected = false
-        case .mirror: expected = ["fractional", "multiple", "wideMultiple", "wideSigned", "wideSignedExtended"].contains(name)
+        case .mirror:
+            expected = ["fractional", "multiple", "wideMultiple", "wideSigned", "wideSignedExtended",
+                        "over5K", "ambiguousOrigin", "duplicateID", "noReply"].contains(name)
         }
         let opensReturnMedia = returnTrial?.controls == 2 && name != "resumeChangedKey" && name != "resumeNewLAN"
         let readers = portTrial?.adopted.count ?? (opensReturnMedia ? 4 : 2)
@@ -5125,10 +5135,12 @@ extension DesktopSSHTransportTests {
             kSecAttrKeySizeInBits: 2048] as CFDictionary, nil))
         let (_, query, reply, _) = try makePublicKeyQuery(temporary: key)
         let wideMirror = exercise == .mirror && name.hasPrefix("wide")
+        let native = profile.displayTransition.nativeMirror
+        let trial = exercise == .mirror ? native.cases[name] : nil
         let peer = try PictureControlPeer(query: query, reply: reply, key: key, vectors: vectors, changed: name == "changedOffer",
                                           largeDesktop: exercise == .initial && name != "single",
                                           wideDesktop: wideMirror || (exercise == .transition && profile.displayTransition.wideVirtualFrames[name] != nil),
-                                          partialControl: name == "partialControl",
+                                          mirrorReply: trial?.reply, partialControl: name == "partialControl",
                                           gestureCase: profile.viewerGestures.cases[name] == nil ? nil : name,
                                           backgroundInput: name == "resumeProtected" || interruption == .exitWithHeldInput)
         let tcp = DesktopControlPeer()
@@ -5285,7 +5297,7 @@ extension DesktopSSHTransportTests {
                 let channel = try await tcp.connection()
                 let recordName = name == "wideDamagedAnswer" ? "wideMultiple" :
                     (name == "corrupted" || name == "replayed" ? "single" : name)
-                let records = try XCTUnwrap(profile.displayTransition.mirror[recordName])
+                let records = try XCTUnwrap(trial?.records ?? profile.displayTransition.mirror[recordName])
                 var first = try vectors.bytes(records[0].frame)
                 if name == "corrupted" { first[first.count - 1] ^= 1 }
                 if wideMirror {
@@ -5304,7 +5316,18 @@ extension DesktopSSHTransportTests {
                     first.append(try vectors.bytes(records[1].frame))
                     try await channel.writeAndFlush(ByteBuffer(bytes: first)).get()
                 }
-                if name == "single" || name == "replayed" {
+                let expectsSelection = records.count == 4 || ["wideSigned", "wideSignedExtended", "noReply"].contains(name)
+                if expectsSelection {
+                    try await wait("Primary monitor selection") { !peer.monitorRequests.isEmpty || peer.ended }
+                    XCTAssertFalse(startup.receiverInstalled || startup.admitsInput, name)
+                    XCTAssertNil(startup.confirmedDisplay, name)
+                    if records.count == 4 {
+                        let ack = try vectors.bytes(records[2].frame)
+                        try await channel.writeAndFlush(ByteBuffer(bytes: ack)).get()
+                        try await Task.sleep(for: .milliseconds(50))
+                    }
+                }
+                if ["single", "replayed", "native5K", "portrait5K", "primary", "primaryReordered"].contains(name) {
                     for _ in 0..<50 {
                         if await startup.initialAudio != nil { break }
                         try await Task.sleep(for: .milliseconds(5))
@@ -5315,10 +5338,16 @@ extension DesktopSSHTransportTests {
                     try await wait("Native receiver") { startup.receiverInstalled || peer.ended }
                     XCTAssertEqual(startup.confirmedDisplay?.generation, 1)
                     XCTAssertTrue(startup.layout.fitsMirror)
-                    XCTAssertEqual(startup.layout.width, 2560)
-                    XCTAssertEqual(startup.layout.height, 1600)
+                    let pixels: [Int]
+                    switch name {
+                    case "primary", "primaryReordered": pixels = [5120, 2134]
+                    case "native5K": pixels = [5120, 2880]
+                    case "portrait5K": pixels = [2880, 5120]
+                    default: pixels = [2560, 1600]
+                    }
+                    XCTAssertEqual([startup.layout.width, startup.layout.height], pixels, name)
                     XCTAssertFalse(startup.admitsInput)
-                    let announcement = try vectors.bytes(records[2].frame)
+                    let announcement = try vectors.bytes(XCTUnwrap(records.last).frame)
                     try await channel.writeAndFlush(ByteBuffer(bytes: announcement)).get()
                     if name == "replayed" {
                         try await channel.writeAndFlush(ByteBuffer(bytes: announcement)).get()
@@ -5333,6 +5362,8 @@ extension DesktopSSHTransportTests {
                 await startup.joinControl()
                 await startup.video.join()
                 try await wait("Mirror closed") { peer.ended }
+                let request = try vectors.bytes(native.request)
+                XCTAssertEqual(peer.monitorRequests, expectsSelection ? [request] : [], name)
                 XCTAssertEqual(peer.displayRequests, 0, name)
                 XCTAssertFalse(peer.receivedWake, name)
                 XCTAssertFalse(startup.admitsInput)

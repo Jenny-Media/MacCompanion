@@ -116,6 +116,37 @@ def verify_transition(example, epochs, transition, geometry, cursor):
             iv = encrypted[-16:]
         return iv
 
+    native = transition['nativeMirror']
+    check(native['selectionMS'], 500, 'primary timeout')
+    check(bytes.fromhex(native['request']), struct.pack('>B3xI', 13, 5), 'primary request')
+    sizes = {'native5K': (5120, 2880), 'portrait5K': (2880, 5120), 'over5K': (5120, 2882)}
+    declined = {'ambiguousOrigin', 'duplicateID', 'noReply'}
+    selected = {'primary', 'primaryReordered', 'wrongSelector', 'changedGeometry', 'wrongExtent'}
+    check(set(native['cases']), set(sizes) | declined | selected, 'native mirror coverage')
+    for name, trial in native['cases'].items():
+        records = trial['records']
+        follow(records, initial, 1)
+        check(records[1]['plain'], transition['before'][1]['plain'], name)
+        size = sizes.get(name, (8144, 2134))
+        check(bytes.fromhex(trial['reply'])[8:12], struct.pack('>HH', *size), name)
+        body = bytes.fromhex(records[0]['plain'])[18:]
+        check(struct.unpack_from('>HH', body, 6), size, name)
+        if name in sizes:
+            check(struct.unpack_from('>HH', body, 52), size[::-1], name)
+        else:
+            check(struct.unpack_from('>IIH', body, 10), (0xffffffff, 4, 2), name)
+            ids = [struct.unpack_from('>I', body, i)[0] for i in (36, 92)]
+            check(ids, [9, 5] if name == 'primaryReordered' else [5, 5 if name == 'duplicateID' else 9], name)
+            check(sum(body[i:i+4] == bytes(4) for i in (40, 96)), 2 if name == 'ambiguousOrigin' else 1, name)
+        if name in selected:
+            expected = bytearray(body)
+            struct.pack_into('>HHI', expected, 6, 5118 if name == 'wrongExtent' else 5120,
+                             2134, 9 if name == 'wrongSelector' else 5)
+            if name == 'changedGeometry':
+                struct.pack_into('>H', expected, 108, 2048)
+            check(bytes.fromhex(records[2]['plain'])[18:], expected, name)
+        if name not in declined:
+            check(records[-1]['plain'], epochs['first']['payload'], name)
     check(len(transition['before']), 2, 'initial display and answer')
     check(len(transition['after']), 3, 'replacement display and negotiation')
     check(transition['after'][1]['plain'], epochs['first']['payload'], 'same UDP bindings')

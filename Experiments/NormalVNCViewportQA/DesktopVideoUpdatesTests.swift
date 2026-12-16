@@ -74,6 +74,16 @@ import Metal
         }
     }
 
+    func testOnlyOneNativeMonitorGets5KBudget() {
+        let rect = CGRect(x: 0, y: 0, width: 5120, height: 2880)
+        XCTAssertNil(DesktopVideoUpdates(size: rect.size, regions: [1: rect], stream: 1, media: 1) { _ in })
+        XCTAssertNotNil(DesktopVideoUpdates(size: rect.size, regions: [1: rect], stream: 1, media: 1,
+                                            nativeMirror: true) { _ in })
+        let halves = rect.divided(atDistance: 2560, from: .minXEdge)
+        XCTAssertNil(DesktopVideoUpdates(size: rect.size, regions: [1: halves.slice, 2: halves.remainder],
+                                         stream: 1, media: 1, nativeMirror: true) { _ in })
+    }
+
     func testBoundedCompleteUpdatesAndRollover() throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-high-performance-v1", withExtension: "json"))
         let cases = try JSONDecoder().decode(Index.self, from: Data(contentsOf: url)).decodedUpdates

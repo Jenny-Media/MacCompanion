@@ -52,7 +52,7 @@ final class DesktopProtectedPicture: Sendable {
         let gate = Gate(current: current, first: authenticated)
         let size = CGSize(width: layout.width, height: layout.height)
         guard let decoder = ProtectedDesktopDecoder(session: session, streamID: streamID,
-                size: size, regions: regions, deliver: { update in
+                size: size, regions: regions, nativeMirror: layout.fitsMirror, deliver: { update in
                     if gate.beginDelivery() { deliver(update) }
                 }) else { throw DesktopProtectedTransport.Failure.invalidHandshake }
         self.gate = gate

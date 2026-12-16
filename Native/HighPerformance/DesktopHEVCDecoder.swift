@@ -77,9 +77,9 @@ final class ProtectedDesktopDecoder: Sendable {
     let sources: Set<UInt32>
 
     init?(session: TransportSession, streamID: UInt32, size: CGSize, regions: [UInt32: CGRect],
-          deliver: @escaping @MainActor @Sendable (DesktopVideoUpdates.Complete) -> Void) {
+          nativeMirror: Bool = false, deliver: @escaping @MainActor @Sendable (DesktopVideoUpdates.Complete) -> Void) {
         guard let updates = DesktopVideoUpdates(size: size, regions: regions, stream: 1, media: 1,
-                                               deliver: deliver),
+                                               nativeMirror: nativeMirror, deliver: deliver),
               let decoder = DesktopHEVCDecoder(streamID: streamID, output: updates) else { return nil }
         self.owner = session.videoOwner
         self.sources = Set(regions.keys)

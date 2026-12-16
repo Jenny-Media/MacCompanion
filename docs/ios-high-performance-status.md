@@ -1123,6 +1123,61 @@ On hardware, test both modes with the two monitors attached. Check
 High Performance for Virtual Display and Standard for Mirror, then check
 pointer alignment and restoration after disconnect.
 
+### Isolated Mirror experiments following build 247
+
+The client used a temporary simulator-only copy of the transport and a
+host-only macOS 26.6.2 guest. The signed-in, single-screen baseline
+decoded 58 complete updates and painted 13 in the read-only preview at
+2560 × 1600. The experiments retained SSH verification and protected media.
+Preview counts establish picture delivery only. They are not frame rates
+or evidence of presentation on a physical device.
+
+| Question | Observation | Decision |
+|---|---|---|
+| Can the server halve the stream? | An RFB SetScale divisor of two during startup produced a 0 × 0 layout and stage 149. After first video, the same request left 2560 × 1600 and 5120 × 2880 streams at their original sizes during the observation window. | This request did not demonstrate independent downscaling. Keep the current fallback. |
+| Can the client select one monitor? | The guest had a 2560 × 1600 main display and a 1280 × 800 secondary display. The initial combined extent was 3840 × 1600. Allowing up to two seconds for a SetDisplay reply revealed a changed extent with both records still present. The current layout checks rejected it at stage 148. | A read-only test limited to this exact guest layout painted 15 frames at the main display's size when selecting it. The secondary request reported 1280 × 800 but delivered 99 buffers at 2560 × 1600, even with a fresh keyframe request. The receiver rejected them at stage 129. Verify screen identity, mapping and transitions before allowing input. |
+| Can the decoder exceed 4K? | Requesting one source and raising the area limit to 5120 × 2880 in the isolated copy produced 34 decoded updates and 14 preview paints on the iPhone simulator and 23 updates and 14 paints on the iPad simulator. The original transport opened Standard on the same 5K guest. | Keep the existing limits until physical devices have passed sustained decoding, memory, thermal, latency and recovery checks. |
+
+### Native 5K and automatic primary selection after build 247
+
+Mirror Mac Screen now requests a single video stream. A supported monitor
+can use up to 5120 pixels per side and 5120 × 2880 pixels in total, in
+either orientation. The app leaves the Mac's resolution alone. Virtual
+Display keeps its existing budget.
+
+For multiple displays, the Mac reports the primary at point origin (0, 0).
+The client selects it once per session. The reply still contains all
+monitor rectangles, which caused the previous stage 148 failure when the
+smaller stream size was used to check their bounds. The client now checks
+the catalogue against the original desktop and uses the confirmed primary
+size for video and input. It never remembers a monitor identifier.
+
+Unsupported sizes, ambiguous primary selection and an unanswered selection
+after 500 ms use the existing Standard startup handoff if the protected
+session can retire cleanly. A conflicting reply or broken authentication
+stops the connection. The app never changes engines on a presented desktop.
+
+The hosted simulator connected to the host-only macOS guest through the
+verified Mirror path. Each start required a decoded picture painted at
+the exact native size. The second monitor was 1280 × 800.
+
+| Guest display setup | iPhone 18 Pro Max | 13-inch iPad Pro M5 |
+| --- | ---: | ---: |
+| 2560 × 1600 primary and second monitor | 5/5 | 3/3 |
+| 5120 × 2880 alone | 4/4 | 4/4 |
+| 5120 × 2880 primary and second monitor | 4/4 | 4/4 |
+
+At 5120 × 3200, each simulator also completed three automatic Standard
+handoffs. All six checks observed the High Performance attempt, a live
+Standard session and a 5120 × 3200 framebuffer. An earlier harness check
+expected a metrics summary before it was available and was excluded.
+
+These are short startup and reconnect checks. The read-only simulator
+preview does not authorize input. Physical acceptance still needs sustained
+5K playback, hardware decode and memory checks, pointer alignment at the
+edges of the primary, and recovery after disconnect. Arbitrary secondary
+selection and server-side downscaling remain unsupported.
+
 ## Isolated probe repeatability
 
 The [build 6 trial](../Experiments/HighPerformanceRouteProbe/EVIDENCE.md#build-6--early-stop-during-visible-video)
