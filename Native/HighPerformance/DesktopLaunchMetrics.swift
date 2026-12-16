@@ -1,5 +1,6 @@
 #if os(iOS) && MACCOMPANION_VNC_DEVELOPMENT && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT && MACCOMPANION_PROTECTED_TRANSPORT_QA
 import Foundation
+import RFBTransport
 
 /// Optional, one-shot observation of a coordinator action. No log sink,
 /// address, session ID, error description or frame data crosses this API.
@@ -25,9 +26,7 @@ import Foundation
         let outcome: Outcome
         let offsetsMS: [Stage: Int]
 
-        var childrenOpened: Int {
-            (offsetsMS[.forwarded] == nil ? 0 : 1) + (offsetsMS[.standardForwarded] == nil ? 0 : 1)
-        }
+        let childrenOpened: Int
         var trustMS: Int? { duration(.trustPrompt, .trustDecision) }
         var retirementMS: Int? { duration(.fallback, .retired) }
         var selectionToReadyMS: Int? {
@@ -44,6 +43,7 @@ import Foundation
     private let start: ContinuousClock.Instant
     private var observer: Observer?
     private var offsets: [Stage: Int] = [:]
+    private var childrenOpened = 0
     private var route = Route.standard
     private var reason: Fallback?
 
@@ -53,7 +53,9 @@ import Foundation
     }
 
     func mark(_ stage: Stage, at time: ContinuousClock.Instant = .now) {
-        guard observer != nil, offsets[stage] == nil, time >= start else { return }
+        guard observer != nil, time >= start else { return }
+        if stage == .forwarded || stage == .standardForwarded { childrenOpened += 1 }
+        guard offsets[stage] == nil else { return }
         let parts = start.duration(to: time).components
         offsets[stage] = Int(parts.seconds * 1000 + parts.attoseconds / 1_000_000_000_000_000)
     }
@@ -81,15 +83,24 @@ import Foundation
     }
 
     /// For the current failure card only. Never used for connection selection.
-    func failureStage(mediaBeforeProtection: Bool) -> Int {
+    func failureStage(rejection: TransportSession.RejectedStep? = nil) -> Int {
         if reason == .portsBusy && offsets[.standardStarted] == nil { return 143 }
         if reason == .silent && offsets[.standardStarted] == nil { return 144 }
         guard offsets[.desktopAccepted] != nil, offsets[.presented] == nil,
               offsets[.fallback] == nil else { return 0 }
-        if mediaBeforeProtection { return 124 }
+        if rejection == .mediaBeforeProtection { return 124 }
         if offsets[.controlVerified] == nil { return 125 }
         if offsets[.udpReady] == nil { return 126 }
-        if offsets[.layoutConfirmed] == nil { return 127 }
+        if offsets[.layoutConfirmed] == nil {
+            switch rejection {
+            case .displayEnvelope, .displayVersion, .displayCount, .displayLength: return 147
+            case .displayPoints, .displayPixels, .originalSize: return 148
+            case .displayFlags, .displayState, .originalState, .replacement: return 149
+            case .answerEnvelope, .answerSequence, .answerStreams, .answerMarker, .answerHeader,
+                 .answerTag, .answerAudio, .answerVideo: return 150
+            default: return 127
+            }
+        }
         if offsets[.videoAccepted] == nil { return 128 }
         if offsets[.decoded] == nil { return 129 }
         return 130
@@ -99,7 +110,7 @@ import Foundation
         guard let observer else { return }
         mark(.finished)
         self.observer = nil
-        let sample = Sample(route: route, fallback: reason, outcome: outcome, offsetsMS: offsets)
+        let sample = Sample(route: route, fallback: reason, outcome: outcome, offsetsMS: offsets, childrenOpened: childrenOpened)
         // Keep external observation out of the login, save and teardown call stacks.
         Task { @MainActor in observer(sample) }
     }

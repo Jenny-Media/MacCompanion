@@ -233,7 +233,7 @@ struct PictureVectors: Decodable {
         }
         let viewerInput: ViewerInput
         struct DisplayTransition: Decodable {
-            struct Record: Decodable { let frame: String }
+            struct Record: Decodable { let plain, frame: String }
             struct InitialVideo: Decodable {
                 let maxPackets, maxBytes: Int
                 let startupTypes: [UInt8]
@@ -241,6 +241,15 @@ struct PictureVectors: Decodable {
             let initialVideo: InitialVideo
             let wakeReplies, liveOfferReplies: [String: [String]]
             let mirror: [String: [Record]]
+            let wideMirrorReply: String
+            let wideVirtualFrames: [String: [String]]
+            let mirrorBusyMS, mirrorReleaseMS: Int
+            struct MirrorTrial: Decodable {
+                let busyMS, attempts: Int
+                let ready: Bool
+            }
+            let mirrorBusyTrials: [MirrorTrial]
+            let mirrorRetryMS: [Int]
             let before, after: [Record]
             let rejected: [String: Record]
             let sessions: [String: String]
@@ -359,7 +368,7 @@ final class PictureControlPeer: ChannelInboundHandler, @unchecked Sendable {
     private let receiver: AppleComCryptionChannel
     private var counter: UInt32 = 0
     private let lock = NSLock()
-    private var configuration: (video: Data?, ended: Bool) = (nil, false)
+    private var configuration: (video: Data?, ended: ContinuousClock.Instant?) = (nil, nil)
     private var audio: Data?
     private var protectedWake = false
     private var protectedDisplays = 0
@@ -379,10 +388,11 @@ final class PictureControlPeer: ChannelInboundHandler, @unchecked Sendable {
     var requestedDisplay: Bool { displayRequests > 0 }
     var receivedWake: Bool { lock.withLock { protectedWake } }
     var configured: Bool { lock.withLock { configuration.video != nil } }
-    var ended: Bool { lock.withLock { configuration.ended } }
+    var endedAt: ContinuousClock.Instant? { lock.withLock { configuration.ended } }
+    var ended: Bool { endedAt != nil }
 
     init(query: [UInt8], reply: [UInt8], key: SecKey, vectors: PictureVectors, changed: Bool,
-         largeDesktop: Bool = false, partialControl: Bool = false, gestureCase: String? = nil,
+         largeDesktop: Bool = false, wideDesktop: Bool = false, partialControl: Bool = false, gestureCase: String? = nil,
          backgroundInput: Bool = false, cornerClick: String? = nil, checksFeedback: Bool = false) throws {
         self.checksFeedback = checksFeedback
         expected = Array("RFB 003.889\n".utf8) + query
@@ -413,6 +423,7 @@ final class PictureControlPeer: ChannelInboundHandler, @unchecked Sendable {
         }
         switch gestureCase {
         case "gestureCommand16": success = try vectors.bytes(profile.viewerGestures.encryptedServer)
+        case nil where wideDesktop: success = try vectors.bytes(profile.displayTransition.wideMirrorReply)
         case nil, "gestureWheel":
             success = try vectors.bytes(largeDesktop ? profile.initialCapture.largeDesktopReply
                 : XCTUnwrap(profile.afterLogin["noProtectedOffer"]?.reply))
@@ -546,7 +557,7 @@ final class PictureControlPeer: ChannelInboundHandler, @unchecked Sendable {
 
     func channelInactive(context: ChannelHandlerContext) {
         lock.withLock {
-            configuration = (nil, true)
+            configuration = (nil, .now)
             audio = nil
             feedback = nil
         }

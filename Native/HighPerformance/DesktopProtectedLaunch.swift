@@ -230,7 +230,46 @@ import UIKit
         phase = .ended
         takeStandard(child)
         metrics?.mark(.standardStarted)
+        Self.armMirrorGreeting(standard, viewer: viewer, child: child, owner: session.startup.owner,
+                               delays: session.startup.mirrorGreetingRetries[...], metrics: metrics, take: takeStandard)
         standard.connectSocket(child.takeSocket(), username: child.session.account, password: password)
+    }
+
+    // Only the geometry handoff supplies a budget. Keep credentials in
+    // the original Standard worker and rearm only on a fresh child.
+    private static func armMirrorGreeting(_ standard: CompanionVNCSession, viewer: CompanionVNCViewer,
+                                          child: DirectDesktopSSHTunnel, owner: HighPerformanceStartup.Owner,
+                                          delays: ArraySlice<Duration>, metrics: DesktopLaunchMetrics?,
+                                          take: @escaping @MainActor (DirectDesktopSSHTunnel) -> Void) {
+        guard let delay = delays.first else { return }
+        standard.mirrorGreetingClosed = { [weak viewer, weak standard, weak metrics] reply in
+            Task { @MainActor in
+                var socket: Int32 = -1
+                defer { reply(socket) }
+                @MainActor func current() -> Bool {
+                    guard let viewer, let standard, standard.awaitingMirrorGreeting,
+                          viewer.canReplacePending(standard, preset: 0) else { return false }
+                    return viewer.videoStartupCheck?() == true
+                }
+                guard current(), await child.retiredAtMirrorGreeting(), current() else { return }
+                do {
+                    try await Task.sleep(for: delay)
+                    try await HighPerformanceStartup.withReplacement(on: child.session, owner: owner, isCurrent: current) { next in
+                        guard let viewer, let standard else { return false }
+                        socket = next.takeSocket()
+                        guard socket >= 0 else { return false }
+                        take(next)
+                        metrics?.mark(.standardForwarded)
+                        armMirrorGreeting(standard, viewer: viewer, child: next, owner: owner,
+                                          delays: delays.dropFirst(), metrics: metrics, take: take)
+                        return true
+                    }
+                } catch {
+                    // The worker reports the original failure unless a
+                    // verified replacement was delivered synchronously.
+                }
+            }
+        }
     }
 
     private func presented() {
@@ -245,7 +284,7 @@ import UIKit
 
     private func failed() {
         guard phase == .pending, let owner = expected as? DesktopProtectedSession else { return }
-        let stage = metrics?.failureStage(mediaBeforeProtection: owner.startup.mediaBeforeProtection) ?? 0
+        let stage = metrics?.failureStage(rejection: owner.startup.rejectedStep) ?? 0
         metrics?.finish(.protectedSetup)
         cancel()
         owner.stop()

@@ -135,6 +135,9 @@ private final class DesktopStandardPicture: @unchecked Sendable {
     func announceSource(width: Int, height: Int) async throws {
         try await write(Self.layout(width: width, height: height, virtual: false))
     }
+    func announceSource(width: Int, height: Int, catalogue: Data) async throws {
+        try await write(Self.rectangle(width, height, y: 0, encoding: 1105) + Self.pair(catalogue.count) + catalogue)
+    }
     func configure(width: Int, height: Int) async throws {
         lock.withLock { corner = Self.pair(width - 1) + Self.pair(height - 1) }
         // NewFBSize must precede a layout that extends beyond the old canvas.
@@ -154,6 +157,8 @@ private final class DesktopStandardPicture: @unchecked Sendable {
 }
 
 private final class DesktopSyntheticRFB: ChannelInboundHandler, @unchecked Sendable {
+    enum Greeting: Sendable { case normal, empty, version, partial, malformed, securityByte, rejected, silent, denied }
+    var greeting: Greeting = .normal
     typealias InboundIn = SSHChannelData
     typealias OutboundOut = SSHChannelData
     let record: DesktopSSHRecord
@@ -174,7 +179,19 @@ private final class DesktopSyntheticRFB: ChannelInboundHandler, @unchecked Senda
     private func send(_ bytes: [UInt8], _ context: ChannelHandlerContext) {
         context.writeAndFlush(wrapOutboundOut(.init(type: .channel, data: .byteBuffer(ByteBuffer(bytes: bytes)))), promise: nil)
     }
-    func channelActive(context: ChannelHandlerContext) { send(Array("RFB 003.889\n".utf8), context); context.fireChannelActive() }
+    func channelActive(context: ChannelHandlerContext) {
+        context.fireChannelActive()
+        switch greeting {
+        case .silent: return
+        case .empty, .partial:
+            if greeting == .partial { send(Array("RFB 003.".utf8), context) }
+            // A successful SSH open followed by EOF, not a forwarding refusal.
+            let channel = context.channel
+            context.eventLoop.scheduleTask(in: .milliseconds(60)) { channel.close(promise: nil) }
+        case .malformed: send(Array("RFB 003.889!".utf8), context)
+        default: send(Array("RFB 003.889\n".utf8), context)
+        }
+    }
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         guard case .byteBuffer(var buffer) = unwrapInboundIn(data).data else { context.close(promise: nil); return }
         input.writeBuffer(&buffer)
@@ -183,6 +200,11 @@ private final class DesktopSyntheticRFB: ChannelInboundHandler, @unchecked Senda
             switch stage {
             case 0:
                 guard input.readBytes(length: 12) != nil else { return }
+                if greeting == .version || greeting == .malformed || greeting == .securityByte {
+                    if greeting == .securityByte { send([1], context) }
+                    context.close(promise: nil)
+                    return
+                }
                 if keyProbe != nil { send([2, 30, 33], context); stage = 10; continue }
                 send([1, 30], context); stage = 1
             case 10:
@@ -206,7 +228,9 @@ private final class DesktopSyntheticRFB: ChannelInboundHandler, @unchecked Senda
                 send([0, 2, 0, 128] + prime + [UInt8](repeating: 0, count: 127) + [2], context); stage = 2
             case 2:
                 guard input.readBytes(length: 256) != nil else { return }
-                record.add("ardExchange"); send([0, 0, 0, 0], context); stage = 3
+                record.add("ardExchange")
+                if greeting == .rejected { send([0, 0, 0, 1, 0, 0, 0, 0], context); return }
+                send([0, 0, 0, 0], context); stage = 3
             case 3:
                 guard input.readBytes(length: 1) != nil else { return }
                 let name = Array("Synthetic Desktop".utf8)
@@ -344,6 +368,7 @@ private final class DesktopSSHServer: @unchecked Sendable {
     let files = FilesDirectoryTestProbe()
     var heldRead: EventLoopPromise<Void>?
     var heldReplacement: EventLoopPromise<Void>?
+    var replacementGreeting: (@Sendable (Int) -> DesktopSyntheticRFB.Greeting)?
     var keyProbe: (request: [UInt8], reply: [UInt8])?
     let record = DesktopSSHRecord()
     var picture: DesktopStandardPicture?
@@ -384,6 +409,12 @@ private final class DesktopSSHServer: @unchecked Sendable {
                         return gate.futureResult.flatMap { child.pipeline.addHandler(DesktopSSHEcho(self.record)) }
                     }
                     let ordinal = record.count("forward")
+                    if ordinal >= 2, let greeting = self.replacementGreeting?(ordinal - 1), greeting != .normal {
+                        if greeting == .denied { return child.eventLoop.makeFailedFuture(DesktopSSHFailure.forwarding) }
+                        let peer = DesktopSyntheticRFB(self.record, serverInitSize: self.serverInitSize)
+                        peer.greeting = greeting
+                        return child.pipeline.addHandler(peer)
+                    }
                     let probe = ordinal == 1 ? self.keyProbe : ordinal == 3 ? self.thirdProbe : self.returnProbe
                     if let keyProbe = probe {
                         let peer = DesktopSyntheticRFB(self.record)
@@ -2009,7 +2040,7 @@ extension DesktopSSHTransportTests {
                         try await wait("Video setup arrived before protected control") { stages.ended }
                         let stopped = await adapter.setupForTesting
                         XCTAssertEqual(stopped.rejection, "mediaBeforeProtection")
-                        XCTAssertTrue(adapter.mediaBeforeProtection)
+                        XCTAssertEqual(adapter.rejectedStep, .mediaBeforeProtection)
                     case "cancelAfterLogin":
                         await adapter.close()
                         XCTAssertFalse(stages.ended)
@@ -2308,32 +2339,41 @@ extension DesktopSSHTransportTests {
         let conflict = DesktopLaunchMetrics(start: .now) { _ in }
         conflict.mark(.desktopAccepted)
         conflict.fallback(.portsBusy)
-        XCTAssertEqual(conflict.failureStage(mediaBeforeProtection: false), 143)
+        XCTAssertEqual(conflict.failureStage(), 143)
         conflict.mark(.standardStarted)
-        XCTAssertEqual(conflict.failureStage(mediaBeforeProtection: false), 0)
+        XCTAssertEqual(conflict.failureStage(), 0)
         let silent = DesktopLaunchMetrics(start: .now) { _ in }
         silent.mark(.udpReady)
         silent.fallback(.silent)
         silent.finish(.cleanupUnconfirmed)
-        XCTAssertEqual(silent.failureStage(mediaBeforeProtection: false), 144)
+        XCTAssertEqual(silent.failureStage(), 144)
         let recovered = DesktopLaunchMetrics(start: .now) { _ in }
         recovered.fallback(.silent)
         recovered.mark(.standardStarted)
-        XCTAssertEqual(recovered.failureStage(mediaBeforeProtection: false), 0)
+        XCTAssertEqual(recovered.failureStage(), 0)
         let trace = DesktopLaunchMetrics(start: .now) { _ in }
-        XCTAssertEqual(trace.failureStage(mediaBeforeProtection: false), 0)
+        XCTAssertEqual(trace.failureStage(), 0)
         let steps: [(DesktopLaunchMetrics.Stage, Int)] = [
             (.desktopAccepted, 125), (.controlVerified, 126), (.udpReady, 127),
             (.layoutConfirmed, 128), (.videoAccepted, 129), (.decoded, 130), (.presented, 0)
         ]
         for (step, expected) in steps {
             trace.mark(step)
-            XCTAssertEqual(trace.failureStage(mediaBeforeProtection: false), expected)
+            XCTAssertEqual(trace.failureStage(), expected)
             if step == .desktopAccepted {
-                XCTAssertEqual(trace.failureStage(mediaBeforeProtection: true), 124)
+                XCTAssertEqual(trace.failureStage(rejection: .mediaBeforeProtection), 124)
+            }
+            if step == .udpReady {
+                XCTAssertEqual(trace.failureStage(rejection: .displayLength), 147)
+                XCTAssertEqual(trace.failureStage(rejection: .displayPixels), 148)
+                XCTAssertEqual(trace.failureStage(rejection: .displayFlags), 149)
+                XCTAssertEqual(trace.failureStage(rejection: .answerStreams), 150)
+                XCTAssertEqual(trace.failureStage(rejection: .record), 127)
+            } else {
+                XCTAssertEqual(trace.failureStage(rejection: .displayLength), expected)
             }
         }
-        for code in 123...144 {
+        for code in 123...150 {
             let details = DirectRecoveryBridgeV1.desktopDetails(stage: code, hadFrame: false, port: 5900)
             XCTAssertFalse(details.contains("Screen Sharing ended before"))
             XCTAssertFalse(details.contains("over SSH"))
@@ -2607,6 +2647,25 @@ extension DesktopSSHTransportTests {
         try await coordinatorLaunch("standardOnly", vectors: vectors, phoneTrial: true, invalidateFallback: true)
     }
 
+    func testWideMirrorHandoffDuringHostRelease() async throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
+        let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
+        for index in vectors.iosTransportQA.displayTransition.mirrorBusyTrials.indices {
+            try await coordinatorLaunch("fresh", vectors: vectors, phoneTrial: true, mirrorHandoff: .busy(index))
+        }
+        for scenario in [MirrorHandoff.pathChanged, .cancelRetry, .changeDuringRetry] {
+            try await coordinatorLaunch("fresh", vectors: vectors, phoneTrial: true, mirrorHandoff: scenario)
+        }
+    }
+
+    func testMirrorHandoffDoesNotRepeatAmbiguousOrRejectedLogin() async throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
+        let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
+        for failure in [DesktopSyntheticRFB.Greeting.partial, .malformed, .securityByte, .rejected, .denied, .silent] {
+            try await coordinatorLaunch("fresh", vectors: vectors, phoneTrial: true, mirrorHandoff: .stop(failure))
+        }
+    }
+
     func testProtectedStartupInterruptionAndRevokedPresentation() async throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
         let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
@@ -2615,11 +2674,14 @@ extension DesktopSSHTransportTests {
     }
 
     private enum StartupInterruption { case duringQuery, revokedPicture }
+    private enum MirrorHandoff: Equatable, Sendable {
+        case busy(Int), pathChanged, cancelRetry, changeDuringRetry, stop(DesktopSyntheticRFB.Greeting)
+    }
 
     private func coordinatorLaunch(_ name: String, vectors: PictureVectors, navigation: Bool = false,
                                    retryAfterClose: Bool = false, phoneTrial: Bool = false,
                                    wake: WakeReply = .silent, liveOffer: LiveOffer? = nil, invalidateFallback: Bool = false,
-                                   interruption: StartupInterruption? = nil) async throws {
+                                   interruption: StartupInterruption? = nil, mirrorHandoff: MirrorHandoff? = nil) async throws {
         let priorAttempts = retryAfterClose ? 2 : 0
         let interruptedSockets = (0..<priorAttempts).map { _ in PictureDatagrams() }
         let profile = vectors.iosTransportQA.coordinator
@@ -2632,13 +2694,13 @@ extension DesktopSSHTransportTests {
         // Exercise both directions on a phone using the same indexed layouts.
         let fromPortrait = phoneTrial && name == "protectedLandscape" && UIDevice.current.userInterfaceIdiom == .phone
         let initialPortrait = fromPortrait ? try XCTUnwrap(vectors.iosTransportQA.virtualReconnect["protectedPortrait"]) : nil
-        let preset = initialPortrait?.preset ?? trial.picture?.preset ?? profile.preset
+        let preset = mirrorHandoff != nil ? 0 : (initialPortrait?.preset ?? trial.picture?.preset ?? profile.preset)
         let previous = preset == profile.previous ? profile.preset : profile.previous
         let key = try XCTUnwrap(SecKeyCreateRandomKey([kSecAttrKeyType: kSecAttrKeyTypeRSA,
             kSecAttrKeySizeInBits: 2048] as CFDictionary, nil))
         let (_, query, reply, _) = try makePublicKeyQuery(temporary: key)
         let peer = try PictureControlPeer(query: query, reply: reply, key: key, vectors: vectors, changed: false,
-                                          backgroundInput: name == "fresh",
+                                          wideDesktop: mirrorHandoff != nil, backgroundInput: name == "fresh" && mirrorHandoff == nil,
                                           cornerClick: feedback == nil ? nil : vectors.iosTransportQA.viewerInput.records[1],
                                           checksFeedback: feedback != nil)
         let tcp = DesktopControlPeer()
@@ -2647,9 +2709,25 @@ extension DesktopSSHTransportTests {
         switch trial.picture?.initial {
         case .matching: initial = (2560, 1600)
         case .different: initial = (2048, 1280)
-        default: initial = (256, 128)
+        default: initial = mirrorHandoff != nil ? (8144, 2134) : (256, 128)
         }
         let ssh = DesktopSSHServer(.rfb, screenPort: try XCTUnwrap(address.port), serverInitSize: initial)
+        if let mirrorHandoff {
+            let rule = vectors.iosTransportQA.displayTransition
+            let busy: Duration
+            if case .busy(let index) = mirrorHandoff { busy = .milliseconds(rule.mirrorBusyTrials[index].busyMS) }
+            else { busy = .milliseconds(rule.mirrorBusyMS) }
+            ssh.replacementGreeting = { attempt in
+                switch mirrorHandoff {
+                case .stop(let failure): return failure
+                case .cancelRetry, .changeDuringRetry: return .version
+                default:
+                    if let end = peer.endedAt, end.duration(to: .now) >= busy { return .normal }
+                    return attempt == 1 ? .empty : .version
+                }
+            }
+            ssh.picture = DesktopStandardPicture(initiallyVirtual: false, deferSourceLayout: true)
+        }
         if let picture = trial.picture {
             ssh.picture = DesktopStandardPicture(initiallyVirtual: picture.initial != .physical)
         }
@@ -2706,7 +2784,7 @@ extension DesktopSSHTransportTests {
         if name == "pathMissing" { state.pathGeneration = nil }
         var policy = DesktopProtectedLaunch.Policy(eligibility: {
             guard state.allowed else { return nil }
-            return .init(enabled: true, desktop: .virtual, network: state.network,
+            return .init(enabled: true, desktop: mirrorHandoff != nil ? .mirror : .virtual, network: state.network,
                          testedDevice: state.testedDevice, decoderAvailable: true, pathGeneration: state.pathGeneration)
         }, replacement: .independent {
             XCTAssertTrue(udp.bothReadersReleased(), name)
@@ -2893,6 +2971,77 @@ extension DesktopSSHTransportTests {
                         (video.startup.phase == .waiting && peer.configured) || peer.ended
                     }
                     XCTAssertTrue(peer.configured)
+                    if let mirrorHandoff {
+                        let rule = vectors.iosTransportQA.displayTransition
+                        let records = try XCTUnwrap(rule.mirror["wideSignedExtended"])
+                        for record in records.prefix(2) {
+                            try await channel.writeAndFlush(ByteBuffer(bytes: try vectors.bytes(record.frame))).get()
+                        }
+                        try await wait("Protected Mirror retired") { peer.ended && udp.bothReadersReleased() }
+                        XCTAssertFalse(peer.requestedDisplay || peer.receivedWake)
+                        XCTAssertEqual(state.ready, 0)
+                        XCTAssertFalse(viewer.session.ordinaryControlInputAvailable)
+                        switch mirrorHandoff {
+                        case .pathChanged:
+                            state.pathGeneration = UUID()
+                            try await wait("Route change stops handoff") { !video.running }
+                            XCTAssertEqual(ssh.record.count("forward"), 1)
+                            XCTAssertEqual(ssh.record.count("ardExchange"), 0)
+                            XCTAssertEqual(state.ready, 0)
+                        case .cancelRetry, .changeDuringRetry:
+                            let attempts = mirrorHandoff == .cancelRetry ? 1 : 2
+                            try await wait("Pending retry after greeting EOF") {
+                                ssh.record.count("forward") == 1 + attempts &&
+                                    (viewer.session as? CompanionVNCSession)?.awaitingMirrorGreeting == true
+                            }
+                            try await Task.sleep(for: .milliseconds(100))
+                            if mirrorHandoff == .cancelRetry { coordinator.disconnect() }
+                            else { state.pathGeneration = UUID() }
+                            try await wait("Interrupted greeting stops") { !viewer.session.running }
+                            XCTAssertEqual(ssh.record.count("forward"), 1 + attempts)
+                            XCTAssertEqual(ssh.record.count("ardExchange"), 0)
+                            XCTAssertEqual(state.ready, 0)
+                        case .stop(let failure):
+                            try await wait("First channel attempted") { ssh.record.count("forward") >= 2 }
+                            try await wait("Terminal Mirror failure \(failure)") { state.ends > 0 && !viewer.session.running }
+                            XCTAssertEqual(ssh.record.count("forward"), 2, "\(failure)")
+                            XCTAssertEqual(ssh.record.count("ardExchange"), failure == .rejected ? 1 : 0)
+                            XCTAssertEqual(state.ready, 0)
+                        case .busy(let index):
+                            let trial = rule.mirrorBusyTrials[index]
+                            let picture = try XCTUnwrap(ssh.picture)
+                            try await wait("Standard Mirror or exhausted greeting budget") {
+                                picture.attached || state.ends > 0
+                            }
+                            XCTAssertEqual(ssh.record.count("forward"), 1 + trial.attempts)
+                            XCTAssertEqual(picture.attached, trial.ready)
+                            let minimum = rule.mirrorReleaseMS + rule.mirrorRetryMS.prefix(trial.attempts - 1).reduce(0, +)
+                            XCTAssertGreaterThanOrEqual(try XCTUnwrap(peer.endedAt).duration(to: .now), .milliseconds(minimum))
+                            guard trial.ready else {
+                                XCTAssertEqual(ssh.record.count("ardExchange"), 0)
+                                XCTAssertEqual(state.ready, 0)
+                                XCTAssertFalse(viewer.session.ordinaryControlInputAvailable)
+                                break
+                            }
+                            guard picture.attached else { throw POSIXError(.ECONNREFUSED) }
+                            let catalogue = try vectors.bytes(records[0].plain).dropFirst(18)
+                            try await picture.announceSource(width: 8144, height: 2134, catalogue: Data(catalogue))
+                            try await picture.region(width: 8144, height: 2134, last: false)
+                            try await picture.region(width: 8144, height: 2134, last: true)
+                            try await wait("Standard desktop after Mirror") { state.ready == 1 && !state.samples.isEmpty }
+                            checkDetails("Standard")
+                            let sample = try XCTUnwrap(state.samples.first)
+                            XCTAssertEqual(sample.fallback, .geometry)
+                            XCTAssertGreaterThanOrEqual(try XCTUnwrap(sample.retirementMS), rule.mirrorReleaseMS)
+                            XCTAssertTrue(viewer.session.ordinaryControlInputAvailable)
+                            XCTAssertEqual(sample.childrenOpened, 1 + trial.attempts)
+                            XCTAssertEqual(ssh.record.count("ardExchange"), 1)
+                        }
+                        XCTAssertEqual(ssh.record.count("auth"), 1)
+                        XCTAssertEqual(ssh.record.count("virtualResize"), 0)
+                        try await finish()
+                        return
+                    }
                     if ["silent", "cleanupDenied", "cleanupExpired", "cancelCleanup", "accessLost", "backgroundCleanup", "pathCleanup"].contains(name) {
                         // Complete the encrypted setup reply. Only UDP is silent.
                         for frame in vectors.iosTransportQA.displayTransition.before {
@@ -4688,6 +4837,16 @@ extension DesktopSSHTransportTests {
         }
     }
 
+    func testVirtualDisplayFromMultipleMonitors() async throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
+        let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
+        let layouts = vectors.iosTransportQA.displayTransition.wideVirtualFrames.keys
+        XCTAssertEqual(Set(layouts), ["wideSigned", "wideSignedExtended", "wideMultiple"])
+        for layout in layouts.sorted() {
+            try await checkProtectedStartup(layout, vectors: vectors, exercise: .transition)
+        }
+    }
+
     func testProtectedDecoderHandoffWithFiles() async throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
         let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
@@ -4740,14 +4899,27 @@ extension DesktopSSHTransportTests {
         }
         let old = HighPerformanceVideo.Source(attempt: startup.owner.attempt,
             generation: startup.generation, layout: startup.layout)
-        for record in rule.before { try await write(record) }
+        let wideFrames = rule.wideVirtualFrames[name]
+        let before = try wideFrames == nil ? rule.before : Array(XCTUnwrap(rule.mirror[name]).prefix(2))
+        for record in before { try await write(record) }
         // Explicit replay cases must also inject the packet with the real
         // viewer session installed, including the pending decoder handoff.
         let replay = replayBeforePicture || name == "inputOldPackets" || name == "stalePackets" ||
             (!(window.session is DesktopProtectedSession) && vectors.iosTransportQA.decoderHandoff.cases[name] == nil)
         let previous = try packet(rule.source, 2)
         if replayBeforePicture { window.coveredPacket = previous }
-        try udp.send(packet(rule.initialSource, 1), port: 5901)
+        if wideFrames != nil {
+            let sources = vectors.videoDelivery.arrival
+            for id in sources.dropLast() { try udp.send(packet(id, 1), port: 5901) }
+            try await wait("Wide capture stays covered") { startup.coveredCapture || peer.ended }
+            XCTAssertNil(startup.rejectedStep, name)
+            guard !peer.ended else { throw POSIXError(.ECONNRESET) }
+            covered()
+            XCTAssertEqual(peer.displayRequests, 0)
+            try udp.send(packet(XCTUnwrap(sources.last), 1), port: 5901)
+        } else {
+            try udp.send(packet(rule.initialSource, 1), port: 5901)
+        }
         try await wait("Initial display request") { peer.requestedDisplay || peer.ended }
         XCTAssertTrue(peer.requestedDisplay, name)
         covered()
@@ -4780,8 +4952,14 @@ extension DesktopSSHTransportTests {
             XCTAssertEqual(peer.configurations, 1, name)
             covered()
         } else {
-            let records = try replacementRecords.map { try XCTUnwrap(vectors.iosTransportQA.geometryHandoff.records[$0]) }
-                ?? rule.after
+            let records: [PictureVectors.Profile.DisplayTransition.Record]
+            if let replacementRecords {
+                records = try XCTUnwrap(vectors.iosTransportQA.geometryHandoff.records[replacementRecords])
+            } else if let wideFrames {
+                records = zip(rule.after, wideFrames).map { .init(plain: $0.plain, frame: $1) }
+            } else {
+                records = rule.after
+            }
             guard records.count == 3 else { throw POSIXError(.EINVAL) }
             try await write(records[0])
             try await write(records[1])
@@ -4912,7 +5090,8 @@ extension DesktopSSHTransportTests {
     func testNativeMirrorWithFiles() async throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
         let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
-        for name in ["single", "fractional", "multiple", "truncated", "corrupted", "replayed"] {
+        for name in ["single", "fractional", "multiple", "truncated", "corrupted", "replayed",
+                     "wideMultiple", "wideSigned", "wideSignedExtended", "wideOutOfBounds", "wideDamagedAnswer"] {
             try await checkProtectedStartup(name, vectors: vectors, exercise: .mirror)
         }
     }
@@ -4937,7 +5116,7 @@ extension DesktopSSHTransportTests {
         case .decoder: expected = try XCTUnwrap(decoderTrial).standard
         case .silence: expected = rules.cases[name] == "standard"
         case .initial, .transition: expected = false
-        case .mirror: expected = name == "fractional" || name == "multiple"
+        case .mirror: expected = ["fractional", "multiple", "wideMultiple", "wideSigned", "wideSignedExtended"].contains(name)
         }
         let opensReturnMedia = returnTrial?.controls == 2 && name != "resumeChangedKey" && name != "resumeNewLAN"
         let readers = portTrial?.adopted.count ?? (opensReturnMedia ? 4 : 2)
@@ -4945,8 +5124,10 @@ extension DesktopSSHTransportTests {
         let key = try XCTUnwrap(SecKeyCreateRandomKey([kSecAttrKeyType: kSecAttrKeyTypeRSA,
             kSecAttrKeySizeInBits: 2048] as CFDictionary, nil))
         let (_, query, reply, _) = try makePublicKeyQuery(temporary: key)
+        let wideMirror = exercise == .mirror && name.hasPrefix("wide")
         let peer = try PictureControlPeer(query: query, reply: reply, key: key, vectors: vectors, changed: name == "changedOffer",
                                           largeDesktop: exercise == .initial && name != "single",
+                                          wideDesktop: wideMirror || (exercise == .transition && profile.displayTransition.wideVirtualFrames[name] != nil),
                                           partialControl: name == "partialControl",
                                           gestureCase: profile.viewerGestures.cases[name] == nil ? nil : name,
                                           backgroundInput: name == "resumeProtected" || interruption == .exitWithHeldInput)
@@ -5102,11 +5283,27 @@ extension DesktopSSHTransportTests {
             switch exercise {
             case .mirror:
                 let channel = try await tcp.connection()
-                let records = try XCTUnwrap(profile.displayTransition.mirror[name] ?? profile.displayTransition.mirror["single"])
+                let recordName = name == "wideDamagedAnswer" ? "wideMultiple" :
+                    (name == "corrupted" || name == "replayed" ? "single" : name)
+                let records = try XCTUnwrap(profile.displayTransition.mirror[recordName])
                 var first = try vectors.bytes(records[0].frame)
                 if name == "corrupted" { first[first.count - 1] ^= 1 }
-                first.append(try vectors.bytes(records[1].frame))
-                try await channel.writeAndFlush(ByteBuffer(bytes: first)).get()
+                if wideMirror {
+                    try await channel.writeAndFlush(ByteBuffer(bytes: first)).get()
+                    if name != "wideOutOfBounds" {
+                        try await Task.sleep(for: .milliseconds(50))
+                        XCTAssertEqual(startup.phase, .waiting, name)
+                        XCTAssertNil(replacement)
+                        XCTAssertFalse(startup.receiverInstalled)
+                        XCTAssertFalse(startup.admitsInput)
+                        var answer = try vectors.bytes(records[1].frame)
+                        if name == "wideDamagedAnswer" { answer[answer.count - 1] ^= 1 }
+                        try await channel.writeAndFlush(ByteBuffer(bytes: answer)).get()
+                    }
+                } else {
+                    first.append(try vectors.bytes(records[1].frame))
+                    try await channel.writeAndFlush(ByteBuffer(bytes: first)).get()
+                }
                 if name == "single" || name == "replayed" {
                     for _ in 0..<50 {
                         if await startup.initialAudio != nil { break }
@@ -5141,6 +5338,8 @@ extension DesktopSSHTransportTests {
                 XCTAssertFalse(startup.admitsInput)
                 XCTAssertEqual(startup.phase, expected ? .standard : .stopped, name)
                 XCTAssertEqual(replacement != nil, expected)
+                if name == "wideOutOfBounds" { XCTAssertEqual(startup.rejectedStep, .displayPixels) }
+                if name == "truncated" { XCTAssertEqual(startup.rejectedStep, .displayLength) }
                 if expected { try await wait("Standard mirror") { standard.established } }
             case .geometry:
                 let trial = try XCTUnwrap(geometryTrial)

@@ -32,7 +32,7 @@ import RFBTransport
     typealias Media = @MainActor @Sendable (SocketAddress, Int) throws -> Int32
 
     private let session: TransportSession
-    private(set) var mediaBeforeProtection = false
+    private(set) var rejectedStep: TransportSession.RejectedStep?
     private let stream: DesktopControlStream
     private let current: Current
     private let layout: HighPerformanceLayout
@@ -247,7 +247,7 @@ import RFBTransport
                         return
                     case let .error(error):
                         let step = await session.rejectedStep
-                        self?.mediaBeforeProtection = step == .mediaBeforeProtection
+                        self?.rejectedStep = step
 #if MACCOMPANION_DEVICE_TRIAL
                         // Never emit the error's associated message or server data.
                         let category: String
@@ -265,7 +265,7 @@ import RFBTransport
                         break
                     case .disconnected:
                         let step = await session.rejectedStep
-                        self?.mediaBeforeProtection = step == .mediaBeforeProtection
+                        self?.rejectedStep = step
 #if MACCOMPANION_DEVICE_TRIAL
                         print("DesktopControl \(step?.rawValue ?? "closed")")
 #endif

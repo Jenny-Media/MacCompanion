@@ -56,6 +56,19 @@ final class DesktopSSHRelay: ChannelDuplexHandler, @unchecked Sendable {
     private var forwardConsumerEOF = false
     private var pendingRead = false
     private var queued = 0
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT && MACCOMPANION_PROTECTED_TRANSPORT_QA
+    // Retain no payload. Compare only the first server greeting, including
+    // fragments. A local close or relay error cannot authorize a new stream.
+    private static let appleGreeting = Array("RFB 003.889\n".utf8)
+    private var greetingMatches = true
+    private var failed = false
+    private var peerClosed = false
+    fileprivate func endedAtGreeting(sent: DesktopSSHRelay) -> Bool {
+        guard peerClosed, !failed, !sent.failed, greetingMatches else { return false }
+        return (transferred == 0 && sent.transferred == 0) ||
+            (transferred == Self.appleGreeting.count && sent.transferred == 12)
+    }
+#endif
     private(set) var transferred = 0
     private(set) var peakQueued = 0
     private(set) var maxWriteCompletionMS: Double = 0
@@ -87,8 +100,13 @@ final class DesktopSSHRelay: ChannelDuplexHandler, @unchecked Sendable {
         let buffer = unwrapInboundIn(data), count = buffer.readableBytes
         guard let peer = partner, let peerContext = peer.context,
               count <= Self.limit, count <= Self.limit - queued else {
-            closeBoth(); return
+            failRelay(); return
         }
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT && MACCOMPANION_PROTECTED_TRANSPORT_QA
+        if !forwardConsumerEOF && greetingMatches && transferred < Self.appleGreeting.count {
+            greetingMatches = buffer.readableBytesView.elementsEqual(Self.appleGreeting.dropFirst(transferred).prefix(count))
+        }
+#endif
         queued += count; transferred += count; peakQueued = max(peakQueued, queued)
         let completion = context.eventLoop.makePromise(of: Void.self)
         let started = ProcessInfo.processInfo.systemUptime
@@ -96,7 +114,7 @@ final class DesktopSSHRelay: ChannelDuplexHandler, @unchecked Sendable {
             guard let self else { return }
             self.queued -= count
             self.maxWriteCompletionMS = max(self.maxWriteCompletionMS, (ProcessInfo.processInfo.systemUptime - started) * 1000)
-            if case .failure = result { self.closeBoth() }
+            if case .failure = result { self.failRelay() }
             else { self.resumeRead(); self.partner?.resumeRead() }
         }
         peerContext.write(peer.wrapOutboundOut(buffer), promise: completion)
@@ -107,14 +125,26 @@ final class DesktopSSHRelay: ChannelDuplexHandler, @unchecked Sendable {
     }
     func channelInactive(context: ChannelHandlerContext) {
         if forwardConsumerEOF { partner?.context?.close(mode: .output, promise: nil) }
-        else { closeBoth() }
+        else { receivedEOF() }
         context.fireChannelInactive()
     }
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
-        if let event = event as? ChannelEvent, case .inputClosed = event { closeBoth() }
+        if let event = event as? ChannelEvent, case .inputClosed = event { receivedEOF() }
         else { context.fireUserInboundEventTriggered(event) }
     }
-    func errorCaught(context: ChannelHandlerContext, error: Error) { closeBoth() }
+    func errorCaught(context: ChannelHandlerContext, error: Error) { failRelay() }
+    private func failRelay() {
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT && MACCOMPANION_PROTECTED_TRANSPORT_QA
+        failed = true
+#endif
+        closeBoth()
+    }
+    private func receivedEOF() {
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT && MACCOMPANION_PROTECTED_TRANSPORT_QA
+        if !forwardConsumerEOF && partner?.context?.channel.isActive == true { peerClosed = true }
+#endif
+        closeBoth()
+    }
     private func closeBoth() { context?.close(promise: nil); partner?.context?.close(promise: nil) }
 }
 
@@ -351,6 +381,14 @@ final class DirectDesktopSSHTunnel: @unchecked Sendable {
             _ = shutdown(fd, SHUT_RDWR); Darwin.close(fd)
         }
     }
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT && MACCOMPANION_PROTECTED_TRANSPORT_QA
+    func retiredAtMirrorGreeting() async -> Bool {
+        guard await closeStream() else { return false }
+        return (try? await bridge.eventLoop.submit { [relays] in
+            relays.1.endedAtGreeting(sent: relays.0)
+        }.get()) == true
+    }
+#endif
     func counts() async throws -> (outbound: Int, inbound: Int, peak: Int) {
         try await bridge.eventLoop.submit { [relays] in
             (relays.0.transferred, relays.1.transferred, max(relays.0.peakQueued, relays.1.peakQueued))

@@ -339,7 +339,8 @@ revoked access, cancellation, backgrounding during startup and unsafe cleanup
 without fallback. Close a failed generation to input and callbacks, cancel
 timers, retire all of its surfaces, display work, sockets and channels and
 await cleanup. Only a known-safe pre-presentation failure on a live verified
-parent can open one fresh Standard child and perform one new RFB handshake.
+parent can start one Standard login. Use one fresh child except for the
+explicit pre-authentication Mirror greeting exception below.
 Reserve the single opening before waiting on the SSH parent. Exclude
 duplicate requests during that wait. Check the attempt, account, parent,
 access and cancellation again after opening, before synchronous delivery.
@@ -582,7 +583,7 @@ picture, forward a payload to the decoder, feed the reorder queue, infer
 band placement or grant input from this observation. Audio, an altered
 tag, the wrong socket and repeated identifiers cannot complete the set.
 
-For the initial single-display negotiation, allow one or four expected
+For the initial single-stream negotiation, allow one or four expected
 sources according to the negotiated media profile. Recheck the same
 protected configuration, pending target, source count, attempt and
 connection before sending the single staged request. Cancel and join
@@ -591,6 +592,24 @@ starts a bounded wait for the requested layout. It does not satisfy the
 presentation requirement. No receiver can subsequently bind to that
 initial capture. Require separate evidence of the requested host layout,
 source mapping and current media generation before decoding it.
+
+### Initial physical layout for both display modes
+
+Before any virtual request, a protected v5 physical layout matching
+ServerInit can describe 1–16 monitors. A two-monitor physical body may
+contain 32 opaque bytes after the 20-byte header and both complete 56-byte
+monitor records, as permitted by the Standard layout format. Multi-monitor
+point rectangles use signed 16-bit coordinates relative to the main display.
+Check positive dimensions in widened arithmetic. For negative origins,
+require a monitor at (0, 0) and a bounding box matching the declared logical
+width and height. Pixel rectangles remain unsigned and framebuffer-relative.
+Keep the exact outer length, both bounded point and pixel rectangles per monitor,
+physical session flags, ServerInit match and completed protected answer
+mandatory. Never use the extension for rendering, input or display selection.
+For Virtual Display this is the covered starting geometry only. The
+monitor count cannot change the number of requested displays, negotiated
+sources or media streams. A virtual reply always requires one monitor.
+Reject other lengths, an extension on a single display or a partial record.
 
 ### Mirroring the physical desktop in development
 
@@ -610,7 +629,23 @@ Identical port announcements for the live generation are idempotent.
 
 A well-formed unsupported initial physical geometry or multiple monitors
 can use the existing Standard startup handoff after clean retirement, before
-presentation. Never reinterpret a virtual reply, broken authentication,
+presentation. For this Mirror handoff only, allow one second after local
+retirement for the Mac to release its viewer. Recheck ownership, route,
+foreground and target before opening the first Standard channel. Time
+alone never proves cleanup or authorizes another login.
+
+Only for this Mirror geometry handoff, a clean peer close before any
+RFB bytes or immediately after exchanging the exact Apple greeting and
+viewer version may restart the greeting on the same verified SSH parent.
+Join each child first. Wait one additional second before the second
+channel and two more before the third and final channel. Recheck the
+original permission, route, owner, pending viewer and target after each
+wait and after opening. Keep one startup sample and count every child.
+Reject partial or unrecognized greetings, any security bytes, credential
+requests, login failures, forwarding errors, timeouts and uncertain
+retirement. Never repeat authentication, change addresses or restart
+High Performance as part of these retries.
+Never reinterpret a virtual reply, broken authentication,
 changed layout, source or incomplete control record as a compatibility issue.
 Keep the existing fallback limits and address ordering. Never change
 engines on a presented desktop. A confirmed mode change retires the owner
@@ -621,7 +656,7 @@ wake and still requires a clean control boundary and media shutdown.
 
 For the first virtual display only, permit a transition on the original
 protected control stream. Require the first media exchange to finish, a
-single physical display in protected version 5 DisplayInfo2, and one
+valid initial physical layout in protected version 5 DisplayInfo2, and one
 staged display request. An outbound size or a local resize event cannot
 confirm the host. Require the virtual flag in a subsequent protected
 DisplayInfo2. The single-display High Performance path ignores both
@@ -768,7 +803,7 @@ channels, decoder and renderer before asking the owner to confirm display,
 input and timer cleanup. A completed wake write does not establish that
 the physical display recovered. Require positive cleanup confirmation and
 recheck the current authorization, parent, attempt and cancellation before
-opening and delivering one new Standard child. Never pass the initial
+opening and delivering each allowed Standard child. Never pass the initial
 key query or direct connection to Standard. Files retains the same parent.
 
 ### Unavailable local decoder after display confirmation

@@ -61,6 +61,9 @@ import RFBTransport
         }
     }
     private(set) var layout: Layout
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA
+    private(set) var mirrorGreetingRetries: [Duration] = []
+#endif
     private(set) var committed = false
     private let currentOwner: () -> Owner?
     private var reference: DesktopPublicKey?
@@ -74,7 +77,7 @@ import RFBTransport
     private var control: DesktopControlStream?
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
     weak var metrics: DesktopLaunchMetrics?
-    private(set) var mediaBeforeProtection = false
+    private(set) var rejectedStep: TransportSession.RejectedStep?
     private var transport: DesktopProtectedTransport?
     private var pendingHandoff: MediaHandoff?
     private var mediaTimeout: Task<Void, Never>?
@@ -562,7 +565,7 @@ import RFBTransport
                 }, ended: { [weak self] in
                     // Never turn an unclassified protocol end into a no-media timeout.
                     guard let self, self.generation == epoch else { return }
-                    self.mediaBeforeProtection = self.transport?.mediaBeforeProtection == true
+                    self.rejectedStep = self.transport?.rejectedStep
                     self.fail(.unknown)
                 }, openMedia: { [weak self] remote, local in
                     guard let self, live() else { throw CancellationError() }
@@ -776,6 +779,15 @@ import RFBTransport
         await video.join()
         guard phase == .retiring(ticket), authorized, target.attached, safe, video.drained
         else { throw CancellationError() }
+        if case .geometry = reason, layout.isPendingMirror {
+            // Screen Sharing can accept a new TCP connection while it is
+            // still removing the old viewer, then close it before login.
+            // Keep this gap after verified teardown and before the final
+            // ownership checks. No new channel or credentials are in flight.
+            try await Task.sleep(for: .seconds(1))
+            guard phase == .retiring(ticket), authorized, target.attached else { throw CancellationError() }
+            mirrorGreetingRetries = [.seconds(1), .seconds(2)]
+        }
         let external = await handoff.confirmCleanup()
         guard external == [.display, .input, .timers], phase == .retiring(ticket), authorized,
               target.attached else { throw CancellationError() }

@@ -1072,6 +1072,57 @@ machine cannot verify light from a monitor or sound from a speaker.
 Check both on hardware, including after cancellation, switching,
 background return and disconnect.
 
+### Mirror startup after build 245
+
+Build 245 stopped at stage 127 on a two-monitor desktop. The Mac reported
+an 8144 × 2134 desktop and a display information size of 164 bytes. The
+app did not record which check failed. Offline, its parser rejected both
+the existing signed-coordinate catalogue and a synthetic two-display
+layout with a 32-byte extension. These are separate reproductions using
+indexed fixtures. The live message contents remain unknown.
+
+For a valid composite desktop, expect **Standard** over the existing
+verified SSH connection after protected setup and retirement. The app
+keeps both monitors in place. Check one fresh Mirror connection with a
+monitor to the left of the main display, then check the display picker,
+pointer alignment and disconnect. Repeat with a supported single monitor
+to confirm **High Performance** remains available. Physical checks are
+pending. If setup stops, Connection Details now distinguishes layout
+format (147), dimensions (148), session state (149) and media answer
+(150). Other unconfirmed layouts still use 127.
+
+### Two-monitor startup after build 246
+
+On a Mac with two monitors, Virtual Display stopped at stage 147.
+Build 246 accepted the physical catalogue only for Mirror. Its parser
+rejected all three valid wide test profiles with `displayCount` when the
+goal was Virtual Display. Both modes now validate the same initial
+physical layout. Virtual Display keeps the composite hidden and waits
+for a separate, single-screen virtual confirmation and new video.
+
+Mirror also stopped before presenting a desktop. Service events showed
+another connection arriving while the previous viewer was disconnecting.
+The precise cause on hardware remains unconfirmed. A synthetic peer that
+refuses a replacement during the first 750 ms reproduced an early handoff.
+Only a verified Mirror geometry fallback now waits one second after local
+teardown. It rechecks the original request before opening Standard on
+the same SSH connection. If the Mac closes that channel before the
+greeting or just after the version exchange, the app waits one more second
+before a second attempt and two more before a final attempt. This gives
+the Mac up to four seconds of deliberate waiting. Actual connection time
+also includes setup and retirement. No login is repeated.
+
+The hosted regression uses an 8144 × 2134 two-monitor catalogue, a
+complete Standard picture and busy windows of 0.75, 1.5, 3 and 10 seconds.
+It also exercises cancellation, route changes, partial or malformed
+greetings, a partial security offer, login rejection, forwarding denial
+and a silent peer. The
+Virtual Display test continues three encrypted physical layouts through
+four initial sources, one virtual request and a decoded replacement.
+On hardware, test both modes with the two monitors attached. Check
+High Performance for Virtual Display and Standard for Mirror, then check
+pointer alignment and restoration after disconnect.
+
 ## Isolated probe repeatability
 
 The [build 6 trial](../Experiments/HighPerformanceRouteProbe/EVIDENCE.md#build-6--early-stop-during-visible-video)

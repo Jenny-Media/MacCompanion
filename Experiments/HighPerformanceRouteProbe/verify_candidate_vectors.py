@@ -122,19 +122,47 @@ def verify_transition(example, epochs, transition, geometry, cursor):
     check(transition['after'][2]['plain'], transition['before'][1]['plain'], 'answer shape')
     previous = follow(transition['before'], initial, 1)
     mirror = transition['mirror']
-    check(set(mirror), {'single', 'multiple', 'fractional', 'truncated'}, 'physical profiles')
+    signed = {'wideSigned', 'wideSignedExtended'}
+    wide = {'wideMultiple', 'wideOutOfBounds'} | signed
+    fixtures = json.loads((FIXTURES / 'manifest.json').read_bytes())['fixtures']
+    entry, = (f for f in fixtures if f['path'] == 'ios-dynamic-resolution-prototype-v1.json')
+    catalogue = json.loads((FIXTURES / entry['path']).read_bytes())['selectedCatalogueLayouts']['catalogueHex']
+    check(set(mirror), {'single', 'multiple', 'fractional', 'truncated'} | wide, 'physical profiles')
     check(mirror['single'][:2], transition['before'], 'original capture')
+    check(bytes.fromhex(transition['wideMirrorReply'])[8:12], struct.pack('>HH', 8144, 2134), 'wide ServerInit')
     for name, records in mirror.items():
         check(len(records), 3, 'layout, answer and repeated port announcement')
         check(records[1]['plain'], transition['before'][1]['plain'], 'first answer')
         check(records[2]['plain'], epochs['first']['payload'], 'same ports')
-        body = bytes.fromhex(records[0]['plain'])[18:]
+        layout = bytes.fromhex(records[0]['plain'])
+        body = layout[18:]
+        check(layout[16:18], be(len(body), 2), 'layout envelope')
         word = lambda offset: int.from_bytes(body[offset:offset + 2], 'big')
-        check((word(0), word(6), word(8)), (5, 2560, 1600), name)
-        check(word(18), 2 if name in ('multiple', 'truncated') else 1, name)
-        check(len(body) == 20 + 56 * word(18), name != 'truncated', name)
-        check((word(2), word(4)), (1024, 640) if name == 'fractional' else (1280, 800), name)
+        if name in signed:
+            suffix = bytes(range(32)) if name == 'wideSignedExtended' else b''
+            check(body, bytes.fromhex(catalogue) + suffix, name)
+            check(struct.unpack('>4h', body[96:104]), (85, -1512, 1067, 0), 'left monitor')
+        elif name in wide:
+            check(struct.unpack('>5H', body[:10]), (5, 4072, 1067, 8144, 2134), name)
+            check((word(18), len(body), body[132:]), (2, 164, bytes(range(32))), name)
+            check(struct.unpack('>8H', body[40:56]), (0, 1512, 1067, 4072, 0, 3024, 2134, 8144), name)
+            right = 8145 if name == 'wideOutOfBounds' else 3024
+            check(struct.unpack('>8H', body[96:112]), (85, 0, 1067, 1512, 170, 0, 2134, right), name)
+        else:
+            check((word(0), word(6), word(8)), (5, 2560, 1600), name)
+            check(word(18), 2 if name in ('multiple', 'truncated') else 1, name)
+            check(len(body) == 20 + 56 * word(18), name != 'truncated', name)
+            check((word(2), word(4)), (1024, 640) if name == 'fractional' else (1280, 800), name)
         follow(records, initial, 1)
+    check(transition['mirrorRetryMS'], [1000, 2000], 'Mirror retry delays')
+    check([(r['busyMS'], r['attempts'], r['ready']) for r in transition['mirrorBusyTrials']],
+          [(750, 1, True), (1500, 2, True), (3000, 3, True), (10000, 3, False)], 'Mirror startup')
+    check((transition['mirrorBusyMS'], transition['mirrorReleaseMS']), (750, 1000), 'Mirror retirement')
+    check(set(transition['wideVirtualFrames']), wide - {'wideOutOfBounds'}, 'covered physical profiles')
+    for name, frames in transition['wideVirtualFrames'].items():
+        check(len(frames), len(transition['after']), name)
+        iv = bytes.fromhex(mirror[name][1]['frame'])[-16:]
+        follow([dict(plain=r['plain'], frame=f) for r, f in zip(transition['after'], frames)], iv, 3)
     replacement = follow(transition['after'], previous, 3)
     layout, offer, answer = (bytes.fromhex(r['plain']) for r in transition['after'])
     changed_port = offer[:32] + be(5902, 2) + offer[34:]

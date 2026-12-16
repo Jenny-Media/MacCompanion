@@ -908,3 +908,30 @@ layout. A malformed layout or a changed live announcement stops. Keep
 Trackpad on Standard and the release client unchanged. Check the guest
 console independently during the session. Physical display and audio
 behavior still need real hardware verification.
+
+Pair `displayTransition.wideMirrorReply` with the synthetic `wideMultiple`,
+`wideSigned`, `wideSignedExtended` and `wideOutOfBounds` records. Both
+signed examples use the Standard selected-display catalogue with a second
+monitor to the left of the main one. The composite backing is 8144 × 2134. Send
+the complete two-monitor layout separately from the answer. Verify that
+neither a display request nor a handoff occurs on the layout alone. Only
+the bounded layout plus a complete verified answer and clean retirement
+can start Standard over the same SSH parent. Reject a damaged answer or
+an out-of-bounds second monitor. Keep input and the receiver disabled.
+
+For Mirror, model a server still releasing its viewer for 750 ms after
+the direct connection ends. Check the full coordinator through the first
+Standard picture with one SSH authentication, no virtual request and no
+early channel. Exercise `mirrorBusyTrials` with a clean close before the
+greeting and after the viewer version. Use `mirrorRetryMS` only after
+retiring a closed greeting. Check the maximum of three Standard children,
+one SSH login and at most one Standard authentication. Loss of authority
+during either wait, cancellation, a partial greeting, a security byte or
+a rejected login must prevent any additional channel.
+
+For Virtual Display, reuse the first two records of each valid wide
+profile. `displayTransition.wideVirtualFrames` continues each encrypted
+chain using the same replacement messages as `after`. Send the four
+authenticated initial sources before expecting one display request.
+Check that the composite stays covered and only the single confirmed
+replacement reaches the decoder. Reject a multi-monitor virtual reply.

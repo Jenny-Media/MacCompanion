@@ -58,7 +58,7 @@ final class Session {
     var appleDecryptedRFBBuffer = Data()
     var protectedMediaReady = true, invalidDisplay = false, registeredVideo = false
     var acceptedAnswer = 1, activeAppleMediaTilesPerFrame = 1
-    let fbWidth: UInt16 = 2560, fbHeight: UInt16 = 1600
+    var fbWidth: UInt16 = 2560, fbHeight: UInt16 = 1600
     var sentAppleVirtualDisplay = false, hasVirtualLayout = false, hasPhysicalLayout = false
     var mirroring = false, reportedAlternateSize = false
     var mirrorScale: UInt16?
@@ -171,6 +171,33 @@ final class Session {
         sentAppleVirtualDisplay = true
         appleDisplayReconfigurationGeneration = 2
     }
+    func checkComposite(_ packet: Data, mirror: Bool, mutation: String = "") throws {
+        mirroring = mirror
+        fbWidth = 8144
+        fbHeight = 2134
+        var p = packet
+        switch mutation {
+        case "short": p.removeLast(); p[17] -= 1
+        case "extra": p.append(0); p[17] += 1
+        case "partial": p.removeLast()
+        case "outside": p.append(0)
+        case "lock": p[18 + 17] = 8
+        case "virtual": p[18 + 17] = 1
+        case "single": p[18 + 19] = 1
+        case "size": fbWidth -= 2
+        case "postRequest": request()
+        case "multipleVirtual": hasPhysicalLayout = true; request(); p[18 + 17] = 1
+        case "badPoints": p[18 + 100] = 0
+        case "badPixels": p[18 + 110] = 255
+        case "wider": p[18 + 99] -= 1
+        case "shifted": p[18 + 42] = 255; p[18 + 43] = 255
+        case "wrapped": p[18 + 98] = 127
+        case "negativePixel": p[18 + 106] = 255
+        case "": break
+        default: fatalError(mutation)
+        }
+        try acceptProtectedDisplay(p)
+    }
     func accept(_ ids: [UInt32], virtual: Bool, mutation: String = "") throws {
         var body = Data(repeating: 0, count: 76)
         func store<T: FixedWidthInteger>(_ i: Int, _ n: T) {
@@ -227,6 +254,37 @@ for mutation in rules.invalid {
     } catch Session.ProtectedControlEpoch.invalid {}
 }
 print("36 display ID combinations with changed repeat reports and 10 invalid layout cases passed.")
+for path in CommandLine.arguments.dropFirst(4) {
+    let file = URL(fileURLWithPath: path)
+    let composite = try Data(contentsOf: file)
+    var mutations = ["short", "extra", "partial", "outside", "lock", "virtual", "single",
+                     "size", "postRequest", "multipleVirtual", "badPoints", "badPixels", "negativePixel"]
+    if file.lastPathComponent.hasPrefix("wideSigned") { mutations += ["wider", "shifted", "wrapped"] }
+    for mirror in [false, true] {
+        let wide = Session()
+        do { try wide.checkComposite(composite, mirror: mirror) }
+        catch { print("Rejected layout", file.lastPathComponent, "mirror", mirror); exit(1) }
+        precondition(wide.hasPhysicalLayout && !wide.hasVirtualLayout && wide.mirrorScale == nil)
+        if mirror {
+            precondition(wide.alternateSize == .init(width: 8144, height: 2134))
+        } else {
+            precondition(wide.alternateSize == nil)
+            wide.request()
+            try wide.accept(rules.virtual[0], virtual: true)
+            precondition(wide.hasVirtualLayout && wide.alternateSize == nil)
+        }
+        for mutation in mutations {
+            let rejected = Session()
+            do {
+                try rejected.checkComposite(composite, mirror: mirror, mutation: mutation)
+                fatalError(mutation)
+            } catch Session.ProtectedControlEpoch.invalid {}
+            precondition(rejected.alternateSize == nil && !rejected.hasVirtualLayout)
+            precondition(rejected.hasPhysicalLayout == (mutation == "multipleVirtual"))
+        }
+    }
+    print(file.lastPathComponent, "Mirror and Virtual Display plus", mutations.count * 2, "invalid variants passed.")
+}
 let offer = CommandLine.arguments[2], answer = CommandLine.arguments[3]
 try Session().exchange(offer, number: 0, prefix: 1)
 for mirror in [false, true] {
@@ -286,7 +344,10 @@ print("Media offer and both generations passed. Accepted \(accepted) valid answe
         offer, answer = Path(d) / 'offer', Path(d) / 'answer'
         offer.write_bytes(bytes.fromhex(transition['after'][1]['plain']))
         answer.write_bytes(bytes.fromhex(transition['before'][1]['plain']))
-        subprocess.run([exe, fixtures / entry['path'], offer, answer], check=True)
+        composites = [Path(d) / name for name in ('wideSigned', 'wideSignedExtended', 'wideMultiple')]
+        for composite in composites:
+            composite.write_bytes(bytes.fromhex(transition['mirror'][composite.name][0]['plain']))
+        subprocess.run([exe, fixtures / entry['path'], offer, answer, *composites], check=True)
 
 
 if __name__ == '__main__':

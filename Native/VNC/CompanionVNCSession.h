@@ -108,6 +108,12 @@ typedef UIImage CompanionVNCImage;
 @end
 
 @interface CompanionVNCSession : NSObject <CompanionDesktopSession>
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+@property(nonatomic, readonly) BOOL awaitingMirrorGreeting;
+/// One-shot Mirror handoff only. Called on main for a greeting EOF. The
+/// owner must verify the forwarded stream and reply once with a new fd or -1.
+@property(atomic, copy, nullable) void (^mirrorGreetingClosed)(void (^ _Nonnull resume)(int));
+#endif
 #endif
 - (void)connectSocket:(int)socket username:(NSString *)username password:(NSString *)password;
 - (void)connectHost:(NSString *)host username:(NSString *)username password:(NSString *)password;

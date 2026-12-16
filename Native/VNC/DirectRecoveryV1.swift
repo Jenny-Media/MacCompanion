@@ -1658,6 +1658,10 @@ private struct DesktopConnectionSheet: View {
         case 144: videoMessage = "No video arrived. Wait for the Mac’s display to return before reconnecting."
         case 145: videoMessage = "SSH connected, but the direct Screen Sharing connection couldn’t open."
         case 146: videoMessage = "SSH connected, but High Performance setup didn’t finish."
+        case 147: videoMessage = "Mac Companion couldn’t read the display layout sent by the Mac."
+        case 148: videoMessage = "The Mac reported inconsistent display dimensions."
+        case 149: videoMessage = "The Mac’s display state didn’t match the requested session."
+        case 150: videoMessage = "Mac Companion couldn’t confirm the Mac’s video settings."
         default: videoMessage = nil
         }
         if let videoMessage {
@@ -1705,7 +1709,7 @@ private struct DesktopConnectionSheet: View {
         let notice = desktopNotice(stage: stage, hadFrame: hadFrame, port: 0, startupWait: startupWait)
         // Use only locally authored explanations for failures sharing a title.
         let specificWait = (stage == 110 || (stage == 102 && !hadFrame)) && startupWait != .unknown
-        return specificWait || (123...146).contains(stage) ? notice.message : notice.title
+        return specificWait || (123...150).contains(stage) ? notice.message : notice.title
     }
     @objc static func desktopDetails(stage: Int, hadFrame: Bool, port: Int, startupWait: DesktopStartupWait = .unknown) -> String {
         let notice = desktopNotice(stage: stage, hadFrame: hadFrame, port: port, startupWait: startupWait)
