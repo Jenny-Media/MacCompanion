@@ -16,8 +16,11 @@ def main():
     transition = json.loads((fixtures / probe['path']).read_text())['iosTransportQA']['displayTransition']
     package = Path(sys.argv[1])
     source = (package / 'Sources/RFBTransport/Session/TransportSession.swift').read_text()
-    parser = source[source.index('    private func protectedRectangle('):
-                    source.index('    private var protectedMediaReady:')]
+    # Compile the same primary catalogue state and native-size checks as the transport.
+    parser = source[source.index('    private struct PrimaryMirror {'):
+                    source.index('    private func selectPrimaryIfReady(')]
+    parser += source[source.index('    private func protectedRectangle('):
+                     source.index('    private var protectedMediaReady:')]
     for name in ('readUInt16BE', 'findAppleAVCMediaMessage', 'appleAVCMediaAnswerStreamLengths',
                  'ranges', 'isAppleAVCMediaAnswerPayload'):
         start = source.rindex('\n', 0, source.index('func ' + name + '(')) + 1
@@ -62,6 +65,7 @@ final class Session {
     var sentAppleVirtualDisplay = false, hasVirtualLayout = false, hasPhysicalLayout = false
     var mirroring = false, reportedAlternateSize = false
     var mirrorScale: UInt16?
+    var physicalExchangeReady = false
     var appleMediaDisplayCount = 1
     struct Receiver { let sources: [UInt32] }
     var activeDisplayReady = false, hasEncryptedAppleMediaControl = false, acceptedAppleMediaStream = false
@@ -198,6 +202,26 @@ final class Session {
         }
         try acceptProtectedDisplay(p)
     }
+    func checkPendingPrimary() {
+        precondition(primaryMirror?.selector == 5 && primaryMirror?.width == 5120 && primaryMirror?.height == 2134)
+        precondition(mirrorScale == nil && alternateSize == nil)
+    }
+    func checkSelection(_ reply: Data, accepted: Bool) throws {
+        checkPendingPrimary()
+        // The harness supplies the transport state. A layout alone cannot authorize selection.
+        for (sent, ready) in [(false, true), (true, false), (true, true)] {
+            selectionSent = sent
+            physicalExchangeReady = ready
+            let valid = sent && ready && accepted
+            do {
+                try acceptProtectedDisplay(reply)
+                precondition(valid && mirrorScale == 2 && alternateSize == nil)
+            } catch ProtectedControlEpoch.invalid {
+                precondition(!valid)
+                checkPendingPrimary()
+            }
+        }
+    }
     func accept(_ ids: [UInt32], virtual: Bool, mutation: String = "") throws {
         var body = Data(repeating: 0, count: 76)
         func store<T: FixedWidthInteger>(_ i: Int, _ n: T) {
@@ -254,7 +278,17 @@ for mutation in rules.invalid {
     } catch Session.ProtectedControlEpoch.invalid {}
 }
 print("36 display ID combinations with changed repeat reports and 10 invalid layout cases passed.")
-for path in CommandLine.arguments.dropFirst(4) {
+let selections = URL(fileURLWithPath: CommandLine.arguments[4])
+let cases = try FileManager.default.contentsOfDirectory(at: selections, includingPropertiesForKeys: nil)
+precondition(cases.count == 5)
+for file in cases.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+    let session = Session()
+    try session.checkComposite(Data(contentsOf: file.appendingPathComponent("initial")), mirror: true)
+    try session.checkSelection(Data(contentsOf: file.appendingPathComponent("selected")),
+                               accepted: ["primary", "primaryReordered"].contains(file.lastPathComponent))
+    print(file.lastPathComponent, "primary selection and early replies passed.")
+}
+for path in CommandLine.arguments.dropFirst(5) {
     let file = URL(fileURLWithPath: path)
     let composite = try Data(contentsOf: file)
     var mutations = ["short", "extra", "partial", "outside", "lock", "virtual", "single",
@@ -265,7 +299,9 @@ for path in CommandLine.arguments.dropFirst(4) {
         do { try wide.checkComposite(composite, mirror: mirror) }
         catch { print("Rejected layout", file.lastPathComponent, "mirror", mirror); exit(1) }
         precondition(wide.hasPhysicalLayout && !wide.hasVirtualLayout && wide.mirrorScale == nil)
-        if mirror {
+        if mirror && file.lastPathComponent.hasPrefix("wideSigned") {
+            wide.checkPendingPrimary()
+        } else if mirror {
             precondition(wide.alternateSize == .init(width: 8144, height: 2134))
         } else {
             precondition(wide.alternateSize == nil)
@@ -347,7 +383,14 @@ print("Media offer and both generations passed. Accepted \(accepted) valid answe
         composites = [Path(d) / name for name in ('wideSigned', 'wideSignedExtended', 'wideMultiple')]
         for composite in composites:
             composite.write_bytes(bytes.fromhex(transition['mirror'][composite.name][0]['plain']))
-        subprocess.run([exe, fixtures / entry['path'], offer, answer, *composites], check=True)
+        selections = Path(d) / 'selections'
+        for name in ('primary', 'primaryReordered', 'wrongSelector', 'changedGeometry', 'wrongExtent'):
+            records = transition['nativeMirror']['cases'][name]['records']
+            case = selections / name
+            case.mkdir(parents=True)
+            for index, stage in ((0, 'initial'), (2, 'selected')):
+                (case / stage).write_bytes(bytes.fromhex(records[index]['plain']))
+        subprocess.run([exe, fixtures / entry['path'], offer, answer, selections, *composites], check=True)
 
 
 if __name__ == '__main__':
