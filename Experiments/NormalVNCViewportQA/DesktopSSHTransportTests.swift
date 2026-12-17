@@ -830,6 +830,64 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
         try await ssh.close()
     }
 
+#if targetEnvironment(simulator) && MACCOMPANION_PROTECTED_TRANSPORT_QA
+    func testModeSwitchRecoversOnlyIdleParentLossAndChecksTheNewReference() async throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
+        let rule = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
+            .iosTransportQA.viewerSwitch.protectedModeSwitch
+        let (_, query, reply, _) = try makePublicKeyQuery()
+        let replacement = try makePublicKeyQuery()
+        for scenario in ["active", "closedBeforeForward", "deniedForward", "partialKey", "failedRecovery"] {
+            let server = DesktopSSHServer(.rfb)
+            server.keyProbe = (query, reply)
+            server.returnProbe = (query, scenario == "partialKey" ? Array(replacement.reply.prefix(2)) : replacement.reply)
+            if scenario == "deniedForward" { server.replacementGreeting = { _ in .denied } }
+            try await server.start()
+            do {
+                let mac = UUID()
+                let first = try await open(server, coordinatorOwnsParent: true, macID: mac)
+                let parent = first.session
+                _ = try await ScreenSharingKeyQuery.read(first, until: .now + .seconds(3))
+                if scenario == "closedBeforeForward" || scenario == "failedRecovery" {
+                    try await server.disconnectClients()
+                    try await wait("Idle SSH connection closed") { !parent.isActive }
+                }
+                do {
+                    let next: DirectDesktopSSHTunnel
+                    if let child = try await parent.openModeSwitchStream() {
+                        next = child
+                        XCTAssertTrue(next.session === parent)
+                    } else {
+                        XCTAssertEqual(rule.freshLogins[scenario], 1)
+                        XCTAssertFalse(parent.isActive)
+                        if scenario == "failedRecovery" { server.replacementGreeting = { _ in .denied } }
+                        next = try await open(server, coordinatorOwnsParent: true, macID: mac)
+                        XCTAssertFalse(next.session === parent)
+                    }
+                    let proof = try await ScreenSharingKeyQuery.read(next, until: .now + .seconds(3))
+                    guard case let .key(key, _) = proof else { throw DesktopKeyFailure.capability }
+                    XCTAssertEqual(key.der, replacement.der, "The replacement must read its own key")
+                    XCTAssertTrue(["active", "closedBeforeForward"].contains(scenario))
+                    await next.close()
+                } catch {
+                    let expectedStage = scenario == "partialKey" ? 122 : 114
+                    XCTAssertTrue(["deniedForward", "partialKey", "failedRecovery"].contains(scenario), scenario)
+                    XCTAssertEqual(DirectDesktopSSHTunnel.failureStage(error), expectedStage, scenario)
+                }
+                XCTAssertEqual(server.record.count("auth"), 1 + (try XCTUnwrap(rule.freshLogins[scenario])), scenario)
+                XCTAssertEqual(server.record.count("forward"), 2, scenario)
+                XCTAssertEqual(server.record.count("unexpectedLogin"), 0)
+                await parent.close()
+                do {
+                    _ = try await parent.openModeSwitchStream()
+                    XCTFail("Intentional close cannot authorize a redial")
+                } catch DesktopSSHFailure.forwarding {}
+                try await server.close()
+            } catch { try? await server.close(); throw error }
+        }
+    }
+
+#endif
     func testSequentialDesktopStreamsKeepAnInflightSFTPReadAndIgnoreOldClose() async throws {
         let (goals, query, reply, der) = try makePublicKeyQuery()
         let server = DesktopSSHServer(.rfb)
@@ -4101,6 +4159,21 @@ extension DesktopSSHTransportTests {
         XCTAssertEqual(tcp.accepted, standard ? 1 : 2, name)
     }
 
+    private typealias VirtualRelease = PictureVectors.Profile.ViewerSwitch.Release
+
+    func testVirtualReleaseUsesOnlyPresentedSourceForMirror() async throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
+        let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
+        let cases = vectors.iosTransportQA.viewerSwitch.virtualRelease
+        XCTAssertEqual(cases.count, 4)
+        for trial in cases {
+            let allowed = trial.target == "switchMirror" && trial.replay == .beforeSource
+            XCTAssertEqual(trial.stage, allowed ? 0 : 132)
+            try await checkProtectedStartup(trial.target, vectors: vectors, exercise: .transition,
+                                            phoneTrial: true, releaseTrial: trial)
+        }
+    }
+
     func testProtectedViewerSwitchWithFiles() async throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
         let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
@@ -4148,7 +4221,7 @@ extension DesktopSSHTransportTests {
 
     private func displaySwitch(_ name: String, vectors: PictureVectors, peer: PictureControlPeer,
                                tcp: DesktopControlPeer, window: PictureWindow, phoneTrial: Bool,
-                               interruption: Interruption?) async throws {
+                               interruption: Interruption?, releaseTrial: VirtualRelease?) async throws {
         let profile = vectors.iosTransportQA.viewerSwitch
         let trial = try XCTUnwrap(profile.cases[name])
         let viewer = window.viewer
@@ -4162,7 +4235,8 @@ extension DesktopSSHTransportTests {
         XCTAssertNil(original.desktopDisplayLayout)
         XCTAssertFalse(original.videoChangeAvailable)
         try await transition("returnFirst", vectors: vectors, startup: old,
-                             peer: peer, tcp: tcp, window: window, udp: window.udp)
+                             peer: peer, tcp: tcp, window: window, udp: window.udp,
+                             replayBeforePicture: releaseTrial != nil)
         XCTAssertTrue(original.ordinaryControlInputAvailable)
         XCTAssertEqual(original.desktopDisplayLayout?["virtual"] as? Bool, true)
         XCTAssertFalse(original.desktopSizeAvailable)
@@ -4242,6 +4316,7 @@ extension DesktopSSHTransportTests {
             XCTAssertEqual(gate.ends, 1, name)
             XCTAssertTrue(gate.release && gate.access && peer.receivedWake && old.video.drained, name)
             XCTAssertFalse(original.running)
+            XCTAssertEqual(viewer.switchingProtectedDisplayMode, trial.preset == 0, name)
             gate.starts += 1
         }
         defer {
@@ -4300,8 +4375,26 @@ extension DesktopSSHTransportTests {
         case "switchDenied": gate.access = false
         default: break
         }
+        if releaseTrial?.replay == .afterSource {
+            try window.udp.send(try XCTUnwrap(window.coveredPacket), port: 5901)
+            try await Task.sleep(for: .milliseconds(80))
+        }
         XCTAssertEqual(viewer.testAccept(change), trial.accepted, name)
         XCTAssertFalse(viewer.testAccept(change))
+        if let releaseTrial, releaseTrial.stage != 0 {
+            gate.release = true
+            if releaseTrial.replay == .duringWake {
+                try await wait("Protected wake before late rejection") { peer.receivedWake || peer.ended }
+                XCTAssertTrue(peer.receivedWake)
+                try window.udp.send(try XCTUnwrap(window.coveredPacket), port: 5901)
+            }
+            try await wait("Rejected media stops the switch") { peer.ended && gate.ends > 0 }
+            try assertRetry(viewer, stage: releaseTrial.stage)
+            XCTAssertEqual(gate.starts + gate.writes, 0)
+            XCTAssertFalse(original.ordinaryControlInputAvailable)
+            XCTAssertTrue(old.video.drained && window.udp.bothReadersReleased())
+            return
+        }
         if interruption == .backgroundDuringSwitch {
             viewer.captureMenus = false
             await viewer.background()
@@ -4357,6 +4450,7 @@ extension DesktopSSHTransportTests {
         }
         XCTAssertEqual(gate.ends, trial.accepted ? 1 : 0, name)
         XCTAssertEqual(gate.starts, trial.restart ? 1 : 0, name)
+        XCTAssertFalse(viewer.switchingProtectedDisplayMode, "A later reconnect needs a fresh owner")
         XCTAssertEqual(gate.writes, 0, name)
         XCTAssertEqual(viewer.inputOnly, trial.restart && trial.preset == -1, name)
         let staged = trial.restart && trial.preset >= 0
@@ -5358,7 +5452,8 @@ extension DesktopSSHTransportTests {
     private enum Exercise { case silence, audio, initial, transition, port, decoder, geometry, mirror }
 
     private func checkProtectedStartup(_ name: String, vectors: PictureVectors, exercise: Exercise,
-                                       phoneTrial: Bool = false, interruption: Interruption? = nil) async throws {
+                                       phoneTrial: Bool = false, interruption: Interruption? = nil,
+                                       releaseTrial: VirtualRelease? = nil) async throws {
         let returnTrial = vectors.iosTransportQA.viewerRecovery.cases[name]
         let switchTrial = vectors.iosTransportQA.viewerSwitch.cases[name]
         let profile = vectors.iosTransportQA
@@ -5701,7 +5796,8 @@ extension DesktopSSHTransportTests {
                 if replacement != nil { try await wait("Standard after busy port") { standard.established } }
             case .transition:
                 if switchTrial != nil {
-                    try await displaySwitch(name, vectors: vectors, peer: peer, tcp: tcp, window: window, phoneTrial: phoneTrial, interruption: interruption)
+                    try await displaySwitch(name, vectors: vectors, peer: peer, tcp: tcp, window: window,
+                                            phoneTrial: phoneTrial, interruption: interruption, releaseTrial: releaseTrial)
                 } else if returnTrial != nil {
                     let second = try PictureControlPeer(query: query, reply: secondReply, key: secondKey, vectors: vectors, changed: false)
                     try await recovery(name, vectors: vectors, peer: peer, second: second, tcp: tcp, window: window, phoneTrial: phoneTrial)
@@ -5812,7 +5908,7 @@ extension DesktopSSHTransportTests {
             XCTAssertTrue(session.isActive)
             standard.stop()
             try await wait("Standard child stopped") { !standard.running }
-            if let switchTrial, switchTrial.restart, switchTrial.preset <= 0 {
+            if let switchTrial, switchTrial.restart, switchTrial.preset <= 0, (releaseTrial?.stage ?? 0) == 0 {
                 await session.close()
                 try await checkStandardSwitch(window.viewer, macID: mac, ssh: ssh,
                     trackpad: switchTrial.preset == -1, quietSeconds: profile.viewerSwitch.mirrorDelaySeconds)

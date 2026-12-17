@@ -1621,12 +1621,83 @@ verification or uncertain release stops the switch. The physical display
 need not light up between virtual sizes. Verify display and speaker
 restoration separately after disconnecting.
 
-Mirror waits for a new nonvirtual layout and matching Standard picture.
+Switching between Virtual Display and Mirror starts a new Screen Sharing
+session. After a clean High Performance release in either direction the
+same viewer can keep its authenticated SSH connection. The replacement
+waits for input, video and the previous channel to drain, then opens a new
+channel immediately. It rechecks the host pin, access and uninterrupted
+network path, obtains a fresh Screen Sharing key through SSH and checks
+the direct peer before login. Mirror still requires a new physical layout
+and matching picture before input. The normal Standard fallback remains
+available. A Standard virtual desktop still needs the existing 16-second
+release interval before Mirror.
+
+If the idle SSH connection has already dropped before the replacement
+channel is reserved, join its close and allow one fresh verified SSH
+connection. A local close, an unresolved channel, a forwarding refusal,
+a partial reply or a trust failure cannot authorize another login.
+The offer expires at the end of the confirmed restart. It cannot carry
+over to manual retry, background return, monitor selection or Trackpad.
+
+For a confirmed switch from a presented virtual desktop to Mirror, use
+the rejection count recorded when the displayed video source first
+authenticated. A discarded packet from the earlier, hidden capture
+could previously stop the switch at stage 132 before another login.
+The viewer still stops on any additional rejection after source binding
+or during protected wake. It never accepts the discarded packet.
+Trackpad and outgoing Mirror connections still require zero rejections.
+The hosted test `testVirtualReleaseUsesOnlyPresentedSourceForMirror`
+checks all four cases with a pending Files read.
+
 Trackpad & Keyboard has no picture, so the trial asks the user to confirm
 that the Mac's screen is back on after release. Losing ownership or
 interrupting the confirmation cancels the switch. Rotation alone
 cannot trigger a new login. Each new connection verifies SSH and the
 Screen Sharing key afresh before showing a new protected desktop.
+
+On December 17, 2026, an initial isolated iPhone 17 simulator experiment compared
+the normal restart with retaining the authenticated SSH connection and
+opening a fresh forwarded channel for the Screen Sharing key on every
+switch. Both variants used the same host-only macOS guest, 16-second
+Mirror wait, High Performance video and simulated presentation callbacks.
+The runs alternated Virtual Display (2048 × 1280) and Mirror (2048 × 1536).
+Each cell gives the median time from confirmation to a ready viewer across
+three switches. All twelve switches succeeded. The guest reported its
+original display bounds after each of the four runs.
+
+| Target | Fresh SSH | Reused SSH |
+|---|---:|---:|
+| Mirror | 17.45 s | 16.84 s |
+| Virtual Display | 3.57 s | 3.62 s |
+
+That initial experiment held the wait, route and account fixed. It measured
+only the cost of establishing SSH. Its timings predate the removal of the
+fixed wait for clean High Performance releases.
+
+The integrated switch was tested on the iPhone 17 and iPhone Duo simulators
+against one host-only macOS 26.6.2 guest. Each simulator ran ten scenarios
+in both directions. All 16 expected desktop openings succeeded, including
+eight after simulated SSH loss. The other 24 stopped as intended on changed
+trust, denied forwarding, partial replies or a failed recovery. No switch
+retried SSH more than once. One pre-switch pointer sample was missing during
+an interrupted greeting. Two separate repeats confirmed the source move
+and stopped at stage 122. The QA build injected failures only on the client.
+
+| Destination | Median video ready | Median first pointer probe matched by the guest |
+|---|---:|---:|
+| Mirror | 1.96 s | 4.03 s |
+| Virtual Display | 3.63 s | 3.63 s |
+
+Times start at confirmation. Video used real decoding with simulated
+presentation. The observer matched the first movement the Mac reported
+to probes sent roughly 300 ms apart. Check early Mirror input separately
+on hardware. The iPad Pro simulator completed two sequences of ten
+alternating switches, including four more recovered SSH drops. Four
+iPhone trials limited the capability response to advertised Standard
+support. Both modes reached a verified Standard frame on both retained
+and recovered SSH connections. The guest confirmed the two final pointer
+positions on every successful switch. Physical display and audio recovery
+still need hardware verification.
 
 The [hosted checks](../Experiments/HighPerformanceRouteProbe/EVIDENCE.md#confirmed-display-changes)
 include a fresh Standard frame for Mirror and a geometry-only Standard

@@ -724,6 +724,13 @@ requesting pixels. Require no second direct connection. Exercise
 the Portrait action on phones only. Withhold restoration beyond the
 test budget and start a new transfer during cleanup in separate cases.
 
+For `iosTransportQA.viewerSwitch.protectedModeSwitch`, exercise confirmed
+staged switches in both directions. Keep verification on the existing SSH
+parent with a new child and no added wait. Disconnect the idle parent before
+child reservation and verify one fresh open. Deny forwarding, interrupt the
+key proof, fail the fresh open or change trust and verify no further open.
+Block input and persistence until the requested display is presented.
+
 For `iosTransportQA.virtualReconnect`, keep the original viewer and its
 coordinator throughout. Start on the complete protected Balanced desktop
 and confirm a different size from its menu. Hold the restoration check
@@ -778,6 +785,11 @@ Repeat the phone switch with the delayed covered-capture packet from
 `inputOldPackets` before the first replacement picture. Require the
 rejected packet to remain under cover. Only a fresh, verified picture
 can precede the explicit change. Exercise a drop during release separately.
+Run `viewerSwitch.virtualRelease` with the same covered-capture packet.
+A confirmed Mirror switch may proceed after verified virtual presentation.
+Repeat the packet after source binding or during the protected wake and
+require stage 132, both sockets released, no new login and no save.
+Trackpad still requires a clean history, even for a pre-binding drop.
 Check the protected viewer with both an unsolicited cursor shape and a
 cleared shape. Neither may place a second arrow over the video.
 For a confirmed change from the default virtual desktop, continue the

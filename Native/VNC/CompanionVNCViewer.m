@@ -930,6 +930,14 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     return self.displayHandoff.active && self.displayHandoff.protectedSwitch &&
         self.displayHandoff.previousPreset > 0 && self.displayHandoff.targetPreset > 0;
 }
+- (BOOL)switchingProtectedDisplayMode {
+    CompanionVNCDisplayConfirmation *change = self.approvedVideoChange;
+    return change && change.owner == self.session && !change.monitorTarget &&
+        change.kind != CompanionVNCDisplayConfirmationInputOnly &&
+        self.displayHandoff.fullRestart && self.displayHandoff.protectedSwitch &&
+        self.displayHandoff.targetPreset == change.targetPreset &&
+        (self.displayHandoff.previousPreset > 0) != (change.targetPreset > 0);
+}
 - (BOOL)validateVideoStartup {
     if (!self.videoStartupCheck || self.videoStartupCheck()) return YES;
     self.videoStartupCheck = nil;
@@ -2046,20 +2054,27 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (self.desktopVisibilityBadge.hidden || !self.hasRenderedDesktop) return;
     CGRect visible = CompanionVNCVisibleDesktop(self.image.frame, [self canvasViewportBounds], 0.5);
     BOOL full = CGRectEqualToRect(visible, CGRectMake(0, 0, 1, 1));
-    self.desktopVisibilityLabel.text = full ? @"Full desktop visible" : @"Cropped view";
-    CGSize labelSize = self.desktopVisibilityLabel.intrinsicContentSize;
+    NSString *fullTitle = @"Full desktop visible", *croppedTitle = @"Cropped view";
+    UILabel *label = self.desktopVisibilityLabel;
+    label.text = full ? fullTitle : croppedTitle;
+    NSDictionary *attributes = @{NSFontAttributeName: label.font};
+    CGFloat fullWidth = ceil([fullTitle sizeWithAttributes:attributes].width);
+    CGFloat croppedWidth = ceil([croppedTitle sizeWithAttributes:attributes].width);
     CGRect viewport = [self canvasViewportFrame];
     CGFloat previewWidth = 26, padding = 8, labelStart = padding + previewWidth + 6;
     UIButton *fit = self.desktopVisibilityBadge.fit;
     CGFloat fitWidth = MAX(44, ceil(fit.intrinsicContentSize.width));
     CGFloat available = MAX(0, viewport.size.width - 2 * padding);
-    BOOL canFit = !full && !self.desktopVisibilityZooming && viewport.size.height >= 44 + 2 * padding
-        && available >= labelStart + ceil(labelSize.width * .75) + fitWidth + padding;
-    self.desktopVisibilityBadge.userInteractionEnabled = canFit;
-    fit.hidden = !canFit;
-    CGFloat trailing = canFit ? fitWidth : padding;
-    CGFloat width = MIN(ceil(labelSize.width) + labelStart + trailing, available);
-    CGFloat height = MIN(MAX(canFit ? 44 : 28, ceil(labelSize.height) + 8), MAX(0, viewport.size.height - 2 * padding));
+    // Reserve the larger of the two layouts even while crossing the fit threshold.
+    // Only the viewport and text size can change the badge's footprint.
+    BOOL roomForFit = viewport.size.height >= 44 + 2 * padding
+        && available >= labelStart + ceil(croppedWidth * label.minimumScaleFactor) + fitWidth + padding;
+    CGFloat trailing = roomForFit ? fitWidth : padding;
+    CGFloat width = MIN(labelStart + MAX(fullWidth + padding, croppedWidth + trailing), available);
+    CGFloat height = MIN(MAX(roomForFit ? 44 : 28, ceil(label.font.lineHeight) + 8), MAX(0, viewport.size.height - 2 * padding));
+    fit.hidden = full || !roomForFit;
+    fit.enabled = !fit.hidden && !self.desktopVisibilityZooming;
+    self.desktopVisibilityBadge.userInteractionEnabled = fit.enabled;
     CGRect frame = CGRectMake(CGRectGetMaxX(viewport) - width - padding, CGRectGetMinY(viewport) + padding, width, height);
     if (!self.statusBackdrop.hidden && CGRectIntersectsRect(frame, self.statusBackdrop.frame))
         frame.origin.y = MIN(CGRectGetMaxY(self.statusBackdrop.frame) + padding, CGRectGetMaxY(viewport) - height - padding);
@@ -2070,8 +2085,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.desktopOverview.visiblePortion = visible;
     [self refreshVideoPreview];
     [self.desktopOverview setNeedsDisplay];
-    self.desktopVisibilityLabel.frame = CGRectMake(labelStart, 0, MAX(0, width - labelStart - trailing), height);
-    if (canFit) fit.frame = CGRectMake(width - fitWidth, 0, fitWidth, height);
+    label.frame = CGRectMake(labelStart, 0, MAX(0, width - labelStart - (fit.hidden ? padding : fitWidth)), height);
+    if (roomForFit) fit.frame = CGRectMake(width - fitWidth, 0, fitWidth, height);
 }
 - (void)fitCroppedDesktop {
     if (self.desktopVisibilityBadge.hidden || self.desktopVisibilityBadge.fit.hidden || self.desktopVisibilityZooming
@@ -3863,8 +3878,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         && CompanionVNCDesktopPresetValid((int)change.targetPreset);
     // Validate against the live viewport now. After release starts a fold
     // can refit the viewer, but cannot change the accepted desktop size.
-    if ((virtualSize || change.kind == CompanionVNCDisplayConfirmationSwitchMode)
-        && CompanionVNCDesktopUsesDeviceSize((int)change.targetPreset))
+    BOOL desktop = virtualSize || change.kind == CompanionVNCDisplayConfirmationSwitchMode;
+    if (desktop && CompanionVNCDesktopUsesDeviceSize((int)change.targetPreset))
         change.confirmedViewport = [self deviceDesktopViewportPixelsForPreset:change.targetPreset];
     if (![self videoChangeIsCurrent:change]) return NO;
     self.closingVideo = change;
@@ -3896,7 +3911,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
                 [self.image addSubview:self.resizePreview];
             }
         }
-    } else accepted = [self.protectedVideo retireForVideoChangeToVirtualSize:virtualSize completion:^(BOOL clean) {
+    } else accepted = [self.protectedVideo retireForVideoChangeToDesktop:desktop completion:^(BOOL clean) {
         CompanionVNCViewer *viewer = weak;
         if (!viewer || viewer.closingVideo != change || viewer.session != change.owner) return;
         if (clean && change.kind == CompanionVNCDisplayConfirmationInputOnly

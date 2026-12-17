@@ -1260,9 +1260,23 @@ struct DirectSettingsRow: View {
     let symbol: String
     var body: some View {
         HStack {
+            #if os(iOS)
+            Label {
+                Text(title).foregroundStyle(Color.primary)
+            } icon: {
+                Image(systemName: symbol).foregroundStyle(.tint)
+            }
+            Spacer()
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.bold))
+                .foregroundStyle(Color(uiColor: .tertiaryLabel))
+                .padding(.trailing, 2)
+                .accessibilityHidden(true)
+            #else
             Label(title, systemImage: symbol)
             Spacer()
             Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
+            #endif
         }.contentShape(Rectangle())
     }
 }

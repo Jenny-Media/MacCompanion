@@ -172,7 +172,7 @@ import RFBTransport
         guard target.fitsFixedProfile, !target.matchesTarget(startup.layout) else { return false }
         // Preflight while the old binding can still perform a normal release.
         guard let renderer = startup.video.makeRenderer(target) else {
-            return retireForVideoChange(toVirtualSize: true) { [weak self] clean in
+            return retireForVideoChange(toDesktop: true) { [weak self] clean in
                 if clean { completion(false) }
                 else { self?.stateHandler?("Disconnected", ["failureStage": self?.videoChangeFailureStage ?? 123]) }
             }
@@ -214,13 +214,15 @@ import RFBTransport
         return true
     }
 
-    func retireForVideoChange(toVirtualSize virtualSize: Bool, completion: @escaping (Bool) -> Void) -> Bool {
+    func retireForVideoChange(toDesktop desktop: Bool, completion: @escaping (Bool) -> Void) -> Bool {
         guard videoChangeAvailable, let policy = recoveryPolicy, let selection = policy.eligibility() else { return false }
         presentationMetrics?.finish(.displayChange)
         returnRequested = true
         willPauseVideo()
-        let resizing = virtualSize && !startup.layout.mirror && policy.replacement.stagesReplacement
-        pause(completion: nil, resizing: resizing)
+        // Resizing and switching to Mirror both retire the presented virtual
+        // source. Trackpad and outgoing Mirror still require zero rejections.
+        let useVirtualBaseline = desktop && !startup.layout.mirror && policy.replacement.stagesReplacement
+        pause(completion: nil, resizing: useVirtualBaseline)
         guard let drain = backgroundDrain else { return false }
         // The old stream has to finish even if the intent is cancelled.
         // No subsequent operation may use this retirement as a resume.
@@ -235,7 +237,7 @@ import RFBTransport
             // A clean release only stages the explicit choice. The viewer
             // still verifies the target or asks for physical confirmation.
             guard case let .independent(check) = policy.replacement else {
-                if !virtualSize { self?.releasedSelection = selection }
+                if !desktop { self?.releasedSelection = selection }
                 self?.completeChange(true, completion)
                 return
             }

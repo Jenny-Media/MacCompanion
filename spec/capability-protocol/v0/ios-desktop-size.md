@@ -121,7 +121,10 @@ layout space. Only the **Fit** button in a cropped view receives touches.
 It applies the existing local Fit to Window action without resizing the Mac,
 changing displays or restarting the session. Keep the button unavailable
 while pinching, during a transition or in a viewport too small for the target.
-During a pinch the badge reappears and tracks the visible portion. It fades two
+For a fixed viewport and text size, reserve one badge frame for both labels
+and the Fit action. Keep Fit visible but inactive while pinching a cropped
+view with space for the button. During a pinch the badge reappears and
+tracks the visible portion. It fades two
 seconds after the gesture ends. User-initiated smart zoom and Fit to Window
 also bring it back. Repeated frames, panning alone, and automatic viewport
 fitting do not restart it.
@@ -158,10 +161,11 @@ inactivity, exit and stale-owner confirmations cannot save or start a change.
 Ordinary reconnects, initial saved choices and physical monitor selection have no
 confirmation. Revalidate the captured owner and foreground readiness on acceptance.
 
-Both confirmed mode changes use the same full restart, preserving only transient
-login (including unremembered credentials), a dimmed preview and the target mode.
-Retire input and the old native callbacks, join all prior SSH retirement including
-cancelled connection-opening tasks, then create a fresh native and SSH owner.
+Both confirmed mode changes restart Screen Sharing, preserving transient login
+(including unremembered credentials), a dimmed preview and the target mode.
+Retire input and old native callbacks and join all prior retirement including
+cancelled opening tasks. Create a fresh native owner and a new SSH connection
+except for the verified parent handoff in ios-high-performance.md.
 Do not restore the old mode's crop, zoom, selected ID or pending resize. Keep one
 "Switching display mode…" status through the whole transition. Save a new mode
 only after its validated layout and complete fresh image have been presented.
@@ -190,7 +194,7 @@ mode intent. Only the replacement's validated layout and complete fresh image
 can save the choice. Matching late virtual frames may reconcile either timeout
 outcome (3 or 4) on an uninterrupted owner.
 
-A virtual-to-physical transition permits the existing bounded 16-second quiet
+Outside the staged High Performance handoff, Virtual to Mirror permits a bounded 16-second quiet
 allowance after all known retirement work, without a promised completion countdown.
 The allowance is not a host readiness acknowledgement. If a fresh complete layout
 is still virtual, retire it and permit one additional full quiet/reconnect attempt

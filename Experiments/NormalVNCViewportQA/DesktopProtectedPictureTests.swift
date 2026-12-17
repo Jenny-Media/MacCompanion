@@ -208,11 +208,23 @@ struct PictureVectors: Decodable {
         }
         let viewerRecovery: ViewerRecovery
         struct ViewerSwitch: Decodable {
+            struct Release: Decodable {
+                enum Timing: String, Decodable { case beforeSource, afterSource, duringWake }
+                let target: String
+                let replay: Timing
+                let stage: Int
+            }
             struct Trial: Decodable {
                 let preset: Int
                 let accepted, restart: Bool
             }
+            struct ProtectedModeSwitch: Decodable {
+                let delayMilliseconds: Int
+                let freshLogins: [String: Int]
+            }
+            let protectedModeSwitch: ProtectedModeSwitch
             let currentPreset, mirrorDelaySeconds: Int
+            let virtualRelease: [Release]
             let sizes: [Int]
             let cases: [String: Trial]
         }

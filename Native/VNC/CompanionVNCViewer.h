@@ -39,8 +39,8 @@ NS_ASSUME_NONNULL_BEGIN
                           landscape:(BOOL)landscape completion:(void (^)(BOOL presented))completion
     NS_SWIFT_NAME(resizeVirtualDisplay(in:pixels:landscape:completion:));
 /// Complete only after retirement. No login or new transport is supplied here.
-- (BOOL)retireForVideoChangeToVirtualSize:(BOOL)virtualSize completion:(void (^)(BOOL))completion
-    NS_SWIFT_NAME(retireForVideoChange(toVirtualSize:completion:));
+- (BOOL)retireForVideoChangeToDesktop:(BOOL)desktop completion:(void (^)(BOOL))completion
+    NS_SWIFT_NAME(retireForVideoChange(toDesktop:completion:));
 - (void)willPauseVideo;
 - (void)replaceInViewer:(CompanionVNCViewer *)viewer username:(NSString *)username password:(NSString *)password
     NS_SWIFT_NAME(replace(in:username:password:));
@@ -177,6 +177,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCRecoveryPhase) {
 @property(nonatomic, readonly) BOOL freshVideoMirror;
 /// The user confirmed a size change on a protected virtual desktop.
 @property(nonatomic, readonly) BOOL restartingProtectedVirtualDisplay;
+/// Only during the synchronous retirement and restart of a confirmed mode change.
+@property(nonatomic, readonly) BOOL switchingProtectedDisplayMode;
 /// The SSH query has consumed the original child. Keep the path check
 /// through first presentation even if Standard now owns the viewer.
 @property(nonatomic, copy, nullable) BOOL (^videoStartupCheck)(void);

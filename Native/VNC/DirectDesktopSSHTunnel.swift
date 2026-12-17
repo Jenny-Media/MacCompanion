@@ -5,7 +5,7 @@ import Darwin
 @preconcurrency import NIO
 @preconcurrency import NIOSSH
 
-enum DesktopSSHFailure: Error { case socket, forwarding }
+enum DesktopSSHFailure: Error { case socket, closedBeforeForward, forwarding }
 
 /// Owns a duplicate while numeric-address dialing or the SSH handshake blocks.
 /// Never closes a descriptor after its number could have been reused.
@@ -211,6 +211,17 @@ final class DesktopSSHSession: @unchecked Sendable {
     // Created only after SSH authentication, immediately before forwarding.
     let authenticatedAt = ContinuousClock.now
     #endif
+    /// Only a lost idle SSH parent permits a fresh connection. A local
+    /// close, an outstanding child or an uncertain forward must stop here.
+    func openModeSwitchStream() async throws -> DirectDesktopSSHTunnel? {
+        do { return try await openDesktopStream() }
+        catch DesktopSSHFailure.closedBeforeForward {
+            await close()
+            try Task.checkCancellation()
+            return nil
+        }
+    }
+
     /// Closing a forwarded child leaves this observer intact. Only the
     /// authenticated parent has authority over the direct connection.
     func onParentClose(_ handler: @escaping @Sendable () -> Void) {
@@ -242,7 +253,10 @@ final class DesktopSSHSession: @unchecked Sendable {
         try Task.checkCancellation()
         let token = UUID()
         try lock.withLock {
-            guard available, closing == nil, channel.isActive else { throw DesktopSSHFailure.forwarding }
+            guard available, closing == nil else { throw DesktopSSHFailure.forwarding }
+            // The sole recoverable boundary. Once reserved, even a transport
+            // loss cannot prove the Mac didn't receive the forwarding request.
+            guard channel.isActive else { throw DesktopSSHFailure.closedBeforeForward }
             available = false
             latest = token
         }
@@ -431,7 +445,7 @@ final class DirectDesktopSSHTunnel: @unchecked Sendable {
         }
         if error as? TerminalConnectionFailure == .lookup { return 10 }
         if let error = error as? DesktopSSHFailure {
-            switch error { case .socket: return 110; case .forwarding: return 114 }
+            switch error { case .socket: return 110; case .closedBeforeForward, .forwarding: return 114 }
         }
         if error is AuthenticationFailed { return 111 }
         if let error = error as? SSHClientError, case .allAuthenticationOptionsFailed = error { return 111 }

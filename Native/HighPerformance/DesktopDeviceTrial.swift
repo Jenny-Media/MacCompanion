@@ -75,12 +75,35 @@ import Network
 @MainActor final class DesktopDeviceTrial {
     private var rule: DesktopTrialAdmission
     private let desktop: HighPerformanceRoute.Desktop
-    private let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
-    private let generation = UUID()
-    private var wifi: Bool?
-    private var observedPath = DesktopTrialPath<NWPath>()
+    // Preserve the continuous observation across a confirmed mode change.
+    // A second monitor would have no baseline while the child opens.
+    @MainActor final class PathObservation {
+        private let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
+        let generation = UUID()
+        private(set) var wifi: Bool?
+        private(set) var observedPath = DesktopTrialPath<NWPath>()
 
-    init?(viewer: CompanionVNCViewer?, macID: UUID, sshPort: Int, screenPort: Int) {
+        init(viewer: CompanionVNCViewer) {
+            monitor.pathUpdateHandler = { [weak self, weak viewer] path in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.observedPath.observe(path)
+                    self.wifi = path.status == .satisfied && path.usesInterfaceType(.wifi)
+                    // Stop a fallback even if its worker is waiting on the Mac.
+                    // The viewer clears this check on presentation. An old path
+                    // monitor cannot revoke the next attempt's owner.
+                    if self.observedPath.changed { _ = viewer?.validateVideoStartup() }
+                }
+            }
+            monitor.start(queue: .main)
+        }
+
+        deinit { monitor.cancel() }
+    }
+    let path: PathObservation
+
+    init?(viewer: CompanionVNCViewer?, macID: UUID, sshPort: Int, screenPort: Int,
+          continuing path: PathObservation? = nil) {
         guard let viewer, !viewer.inputOnly else {
 #if MACCOMPANION_DEVICE_TRIAL
             print("DesktopGate viewer")
@@ -104,26 +127,14 @@ import Network
         }
         desktop = viewer.freshVideoMirror ? .mirror : .virtual
         rule = DesktopTrialAdmission(selectedMac: macID)
-        monitor.pathUpdateHandler = { [weak self, weak viewer] path in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.observedPath.observe(path)
-                self.wifi = path.status == .satisfied && path.usesInterfaceType(.wifi)
-                // Stop a fallback even if its worker is waiting on the Mac.
-                // The viewer clears this check on presentation. An old path
-                // monitor cannot revoke the next attempt's owner.
-                if self.observedPath.changed { _ = viewer?.validateVideoStartup() }
-            }
-        }
-        monitor.start(queue: .main)
+        self.path = path ?? PathObservation(viewer: viewer)
     }
 
-    deinit { monitor.cancel() }
-
-    // Called only after verifyHost succeeds for the current coordinator generation.
+    // Called after verifying a fresh host or rechecking the retained pin.
     func didVerifyHost(for mac: UUID) { rule.didVerifyHost(for: mac) }
 
     func admit(_ parent: DesktopSSHSession) throws -> Bool {
+        let wifi = path.wifi, observedPath = path.observedPath
         let source = parent.trialLocalAddress
         let ports = parent.screenSharingPort == 5900 && parent.peer.port == 22
         let local = source.map { Self.onSubnet(peer: parent.peer, source: $0) } ?? false
@@ -182,9 +193,9 @@ import Network
         .phoneTrial { [self] in
             // nil revokes access even on a presented connection. A changed
             // route excludes new work but leaves a healthy bound stream intact.
-            let changed = observedPath.changed
+            let changed = path.observedPath.changed
             return .init(enabled: true, desktop: desktop, network: changed ? .untested : .validatedLAN,
-                         testedDevice: true, decoderAvailable: true, pathGeneration: changed ? nil : generation)
+                         testedDevice: true, decoderAvailable: true, pathGeneration: changed ? nil : path.generation)
         }
     }
 

@@ -3385,6 +3385,16 @@
         5
       ],
       "mirrorDelaySeconds": 16,
+      "protectedModeSwitch": {
+        "delayMilliseconds": 0,
+        "freshLogins": { "active": 0, "closedBeforeForward": 1, "uncertainRetirement": 0, "deniedForward": 0, "partialKey": 0, "changedTrust": 0, "failedRecovery": 1 }
+      },
+      "virtualRelease": [
+        { "target": "switchMirror", "replay": "beforeSource", "stage": 0 },
+        { "target": "switchMirror", "replay": "afterSource", "stage": 132 },
+        { "target": "switchMirror", "replay": "duringWake", "stage": 132 },
+        { "target": "switchTrackpad", "replay": "beforeSource", "stage": 132 }
+      ],
       "cases": {
         "switchMirror": {
           "preset": 0,

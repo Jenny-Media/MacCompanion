@@ -696,7 +696,7 @@ High Performance as part of these retries.
 Never reinterpret a virtual reply, broken authentication,
 changed layout, source or incomplete control record as a compatibility issue.
 Keep the existing fallback limits and address ordering. Never change
-engines on a presented desktop. A confirmed mode change retires the owner
+engines on a presented desktop. A confirmed mode change retires the desktop
 and evaluates the new request afresh. Physical retirement needs no virtual
 wake and still requires a clean control boundary and media shutdown.
 
@@ -1078,16 +1078,20 @@ failed verification ends the attempt. Never retry an SSH login, direct
 connection, key request or Screen Sharing login. Keep ordinary launches,
 background recovery and Standard fallback unchanged.
 
-For a presented virtual desktop continuing in virtual mode, distinguish dropped packets
+For a presented virtual desktop continuing in virtual mode or explicitly
+switching to Mirror under the staged replacement policy, distinguish dropped packets
 before the first authenticated replacement video source from drops on
 the displayed stream. Snapshot the cumulative reject count once at that
 source binding. A discarded packet under cover cannot authorize anything
 and need not veto a later change after verified presentation. Require
 the same count before release and through protected wake. Do not reset
 counters, accept old packets, ignore partial control records or continue
-after an integrity failure. Keep the zero-reject rule for other retirements,
-including every Mirror pause and return. Both the caller and the retiring
-transport must enforce this distinction.
+after an integrity failure. For Virtual to Mirror this comparison only
+authorizes retirement of the exact presented virtual source. Require
+the usual protected wake, clean retirement, fresh verification and physical
+picture before input. Keep the zero-reject rule for other retirements,
+including Trackpad and any outgoing Mirror stream. Both the caller and
+the retiring transport must enforce this distinction.
 
 During verified release of an authenticated replacement display,
 including a decoder or geometry failure and an explicit mode switch,
@@ -1105,9 +1109,26 @@ opening a socket or extending the deadline. Neither proves host recovery.
 Reject a changed layout or offer, unexpected answer, invalid record or
 incomplete boundary. Keep all other disconnect checks.
 
-An approved change is a new connection, distinct from background return.
-Use the existing connection owner, the Mirror cleanup interval and the
-existing staged-size verification rules. Input-only stays on Standard.
+An approved change starts a new Screen Sharing session, distinct from
+background return. For a clean staged High Performance switch between
+Virtual and Mirror in either direction, join the previous stream and input
+drains, then proceed immediately. Do not add the Standard quiet interval.
+Only this synchronous confirmed handoff may transfer the authenticated
+SSH connection. Require the same viewer, selected Mac, account, endpoint,
+ports, trusted host key, access, foreground and uninterrupted eligible
+path. Reevaluate eligibility for the requested mode. Invalidate old
+borrowers and callbacks. Close unclaimed parents. Never pool connections.
+
+Use a new forwarded child and obtain a new Screen Sharing key proof before
+direct login. Only a definitively inactive transport observed before reserving
+the child, after clean child retirement, permits one ordinary fresh verified
+SSH open. Join its close and recheck the authorization and pin first. Require
+the original pin on recovery. Never redial after reserving the child, after
+a forwarding refusal, on key or login errors, on cancellation or with uncertain
+retirement. Preserve the existing verified Standard fallback rules and exact
+target presentation checks. Standard, independent restoration, monitor
+selection, explicit retry and Trackpad keep their existing restart rules.
+Input-only stays on Standard.
 Reevaluate a virtual target against its exact pixels and the
 current route. A new selection persists only after matching presentation.
 
