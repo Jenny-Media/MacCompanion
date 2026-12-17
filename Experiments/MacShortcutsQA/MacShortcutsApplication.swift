@@ -17,6 +17,7 @@ final class MacShortcutsScene: UIResponder, UIWindowSceneDelegate {
         let folder = URL.cachesDirectory.appending(path: "synthetic-mac-shortcuts")
         if ProcessInfo.processInfo.arguments.contains("--reset-library") {
             try? FileManager.default.removeItem(at: folder)
+            UserDefaults.standard.removeObject(forKey: VNCSessionPreferences.appShortcutsKey)
             for value in ["00000000-0000-0000-0000-000000000011", "00000000-0000-0000-0000-000000000022"] {
                 VNCSessionPreferences.clear(UUID(uuidString: value)!)
             }
@@ -42,6 +43,7 @@ final class MacShortcutsScene: UIResponder, UIWindowSceneDelegate {
 private struct MacShortcutsHarness: View {
     @State var library: DirectMacLibraryV1
     @State private var editor: DirectMacRecordV1?
+    @State private var settings = false
     @State private var mode: EditMode = .inactive
     @State private var last = "No connection opened"
     var body: some View {
@@ -55,10 +57,16 @@ private struct MacShortcutsHarness: View {
                 Text(last).accessibilityIdentifier("qa-shortcut-route")
             }.environment(\.editMode, $mode)
                 .navigationTitle("My Macs")
-                .toolbar { ToolbarItem(placement: .topBarLeading) {
-                    Button(mode.isEditing ? "Done" : "Reorder") { mode = mode.isEditing ? .inactive : .active }
-                        .accessibilityIdentifier("macs-edit-order")
-                } }
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(mode.isEditing ? "Done" : "Reorder") { mode = mode.isEditing ? .inactive : .active }
+                            .accessibilityIdentifier("macs-edit-order")
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Settings") { settings = true }.accessibilityIdentifier("qa-app-settings")
+                    }
+                }
+                .sheet(isPresented: $settings) { DirectSessionSettingsV1(library: library).directAppearance() }
                 .sheet(item: $editor) {
                     DirectMacEditorV1(mac: $0, library: library)
                         .dynamicTypeSize(ProcessInfo.processInfo.arguments.contains("--large-text") ? .accessibility3 : .large)

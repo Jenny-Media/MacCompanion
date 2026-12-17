@@ -295,6 +295,28 @@ struct VNCQuickAction: Codable, Identifiable, Equatable, Sendable {
             VNCSessionPreferences.setVerifiedVirtualDesktopSize(verified, pixels: verifiedPixels?.size ?? .zero, mac: id)
         }
     }
+    // No cloud change notification. Inheriting Macs resolve this value at use time.
+    static let appShortcutsKey = "my-macs-shortcut-defaults-v1"
+    static func appShortcuts(from data: Data?) -> DirectMacShortcuts {
+        guard let data, let value = try? JSONDecoder().decode(DirectMacShortcuts.self, from: data),
+              value.isValid else { return .init() }
+        return value
+    }
+    static var appShortcuts: DirectMacShortcuts {
+        get { appShortcuts(from: UserDefaults.standard.data(forKey: appShortcutsKey)) }
+        set {
+            guard newValue.isValid, let data = try? JSONEncoder().encode(newValue) else { return }
+            UserDefaults.standard.set(data, forKey: appShortcutsKey)
+        }
+    }
+    static func customShortcuts(_ mac: DirectMacRecordV1) -> DirectMacShortcuts? {
+        displayShortcuts(mac.id).customization(for: mac)
+    }
+    static func useAppShortcuts(for macs: [DirectMacRecordV1]) {
+        for mac in macs where customShortcuts(mac) != nil {
+            setDisplayShortcuts(.init(usesAppDefaults: true), mac: mac.id)
+        }
+    }
     static func displayShortcutsKey(_ id: UUID) -> String { prefix(id) + "display-shortcuts" }
     static func displayShortcuts(from data: Data?) -> DirectMacDisplayShortcuts {
         guard let data, let shortcuts = try? JSONDecoder().decode(DirectMacDisplayShortcuts.self, from: data)

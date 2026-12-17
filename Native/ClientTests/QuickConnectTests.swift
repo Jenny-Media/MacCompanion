@@ -339,6 +339,7 @@ import LocalAuthentication
         await pro.refresh()
         let library = DirectMacLibraryV1(url: directory.appending(path: "macs.json"), removeLogin: { _ in })
         let proposed = try DirectMacRecordV1.normalized(name: "Synthetic Quick Mac", addresses: ["quick.invalid"])
+        defer { VNCSessionPreferences.clear(proposed.id) }
         let other = try DirectMacRecordV1.normalized(name: "Synthetic Synced Mac", addresses: ["synced.invalid"])
         XCTAssertTrue(pro.canAddMac(count: library.macs.count))
         try library.applyCloud([other]) // Arrived while the initial login/trust prompt was open.
@@ -352,6 +353,7 @@ import LocalAuthentication
         snapshot.lifetime = true; await pro.refresh()
         XCTAssertTrue(library.saveQuickConnection(proposed, connection: .terminal, pro: pro))
         XCTAssertEqual(library.macs.last?.preferredConnection, .terminal)
+        XCTAssertNil(VNCSessionPreferences.customShortcuts(try XCTUnwrap(library.macs.last)))
         XCTAssertNil(DesktopCredentialStoreV1.read(proposed.id))
     }
     func testNativeSheetReplacesContentWithoutAnotherPresentationAndRejectsOldHide() async throws {

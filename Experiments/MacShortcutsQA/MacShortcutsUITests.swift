@@ -19,16 +19,46 @@ import UIKit
     }
     private func reveal(_ element: XCUIElement, in app: XCUIApplication, editor: Bool = false) {
         let list = editor ? app.descendants(matching: .any)["mac-editor-form"].firstMatch : app.collectionViews.element(boundBy: app.collectionViews.count - 1)
-        for _ in 0..<12 where !element.isHittable {
-            let above = element.exists && !element.frame.isEmpty && element.frame.midY < list.frame.minY
-            let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: above ? 0.25 : 0.85))
-            start.press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: above ? 0.85 : 0.25)))
+        for _ in 0..<12 {
+            // A sliver of a large-text row can be hittable while its center is outside the sheet.
+            let bounds = list.frame
+            let visible = bounds.insetBy(dx: 0, dy: 12)
+            let frame = element.exists ? element.frame : .zero
+            if !frame.isEmpty, visible.contains(CGPoint(x: frame.midX, y: frame.midY)), element.isHittable { return }
+            // Stop the drag before releasing so momentum can't skip over rows in landscape.
+            let distance = frame.isEmpty ? 0.5 : (frame.midY - bounds.midY) / bounds.height
+            let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: distance < 0 ? 0.3 : 0.85))
+            let end = start.withOffset(CGVector(dx: 0, dy: -min(0.5, max(-0.5, distance)) * bounds.height))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .default, thenHoldForDuration: 0.3)
         }
-        XCTAssertTrue(element.isHittable, app.debugDescription)
+        XCTFail("Could not scroll to the shortcut control. " + app.debugDescription)
     }
-    private func openSheet(_ app: XCUIApplication) {
+    private func openSheet(_ app: XCUIApplication, customize: Bool = true) {
         let shortcuts = app.buttons["mac-shortcuts-open"]; reveal(shortcuts, in: app, editor: true); shortcuts.tap()
         XCTAssertTrue(app.navigationBars["My Macs Shortcuts"].waitForExistence(timeout: 5))
+        let follow = app.switches["mac-use-app-defaults"]
+        XCTAssertTrue(follow.waitForExistence(timeout: 4), app.debugDescription)
+        if customize, follow.value as? String == "1" { setInheritance(false, app: app) }
+    }
+    private func setInheritance(_ enabled: Bool, app: XCUIApplication) {
+        let follow = app.switches["mac-use-app-defaults"]
+        reveal(follow, in: app)
+        follow.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        let toggled = app.switches.matching(identifier: "mac-use-app-defaults")
+            .matching(NSPredicate(format: "value == %@", enabled ? "1" : "0")).firstMatch
+        XCTAssertTrue(toggled.waitForExistence(timeout: 4), app.debugDescription)
+    }
+    private func openAppDefaults(_ app: XCUIApplication) {
+        app.buttons["qa-app-settings"].tap()
+        let settings = app.buttons["settings-mac-shortcuts"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5), app.debugDescription)
+        settings.tap()
+        XCTAssertTrue(app.buttons["mac-defaults-save"].waitForExistence(timeout: 5))
+    }
+    private func closeAppSettings(_ app: XCUIApplication) {
+        XCTAssertTrue(app.navigationBars["App Settings"].waitForExistence(timeout: 5))
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.buttons["mac-connect-" + first].waitForExistence(timeout: 5))
     }
     private func choose(_ gesture: String, _ action: String, app: XCUIApplication) {
         let row = app.buttons[gesture]; reveal(row, in: app); row.tap()
@@ -53,6 +83,82 @@ import UIKit
         XCTAssertTrue(app.staticTexts.matching(identifier: "mac-preview-status").matching(predicate).firstMatch.waitForExistence(timeout: 5), app.debugDescription)
     }
     private func done(_ app: XCUIApplication) { app.buttons["mac-shortcut-done"].tap(); XCTAssertTrue(app.navigationBars["Edit Mac"].waitForExistence(timeout: 5)) }
+    func testAppDefaultsDriveBothRowsAndSurviveRelaunch() {
+        let app = launch(); defer { app.terminate() }
+        openAppDefaults(app)
+        choose("mac-open-on-tap", "terminal", app: app)
+        choose("mac-swipe-left", "mirror", app: app)
+        choose("mac-swipe-left-second", "virtual", app: app)
+        choose("mac-swipe-right", "none", app: app)
+        capture("app-defaults", app: app)
+        app.buttons["mac-defaults-save"].tap(); closeAppSettings(app)
+        let opened = app.staticTexts["qa-shortcut-route"]
+        for (id, name) in [(first, "First Mac"), (second, "Second Mac")] {
+            let row = app.buttons["mac-connect-" + id]
+            XCTAssertTrue(row.label.contains("Terminal"))
+            row.tap()
+            XCTAssertEqual(opened.label, name + " · Terminal")
+            fullSwipe(row, left: true, app: app)
+            XCTAssertTrue(opened.wait(for: \.label, toEqual: name + " · Mirror Mac Screen", timeout: 4))
+            row.swipeLeft()
+            let extra = app.buttons["mac-swipe-left-" + id + "-second"]
+            XCTAssertTrue(extra.waitForExistence(timeout: 3)); extra.tap()
+            XCTAssertEqual(opened.label, name + " · Virtual Display")
+            row.swipeRight()
+            XCTAssertFalse(app.buttons["mac-swipe-right-" + id].exists)
+        }
+        app.terminate(); app.launchArguments = []; app.launch()
+        edit(app, first); openSheet(app, customize: false)
+        XCTAssertTrue(app.buttons["mac-edit-app-defaults"].exists)
+        capture("using-defaults", app: app)
+        setInheritance(false, app: app)
+        XCTAssertEqual(app.buttons["mac-open-on-tap"].value as? String, "Terminal")
+        XCTAssertEqual(app.buttons["mac-swipe-left-second"].value as? String, "Virtual Display")
+    }
+    func testCustomMacIgnoresNewDefaultsUntilReenabled() {
+        let app = launch(); defer { app.terminate() }
+        edit(app, first); openSheet(app)
+        choose("mac-open-on-tap", "mirror", app: app)
+        done(app); app.buttons["Save"].tap()
+        edit(app, second); openSheet(app, customize: false)
+        app.buttons["mac-edit-app-defaults"].tap()
+        choose("mac-open-on-tap", "terminal", app: app)
+        app.buttons["mac-defaults-save"].tap()
+        XCTAssertTrue(app.buttons["mac-edit-app-defaults"].waitForExistence(timeout: 4))
+        previewRow(app).tap(); status(app, contains: "Open on Tap → Terminal")
+        done(app); app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.buttons["mac-connect-" + first].label.contains("Mirror Mac Screen"))
+        XCTAssertTrue(app.buttons["mac-connect-" + second].label.contains("Terminal"))
+        edit(app, first); openSheet(app, customize: false)
+        setInheritance(true, app: app)
+        done(app); app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.buttons["mac-connect-" + first].label.contains("Mirror Mac Screen"))
+        edit(app, first); openSheet(app, customize: false)
+        setInheritance(true, app: app)
+        done(app); app.buttons["Save"].tap()
+        XCTAssertTrue(app.buttons["mac-connect-" + first].label.contains("Terminal"))
+    }
+    func testResetAllRequiresConfirmationAndRespectsCancel() {
+        let app = launch(); defer { app.terminate() }
+        edit(app, first); openSheet(app)
+        choose("mac-open-on-tap", "terminal", app: app)
+        done(app); app.buttons["Save"].tap()
+        openAppDefaults(app)
+        choose("mac-open-on-tap", "trackpad", app: app)
+        let reset = app.buttons["mac-shortcuts-reset-all"]
+        reveal(reset, in: app); reset.tap()
+        app.alerts.buttons["Cancel"].tap()
+        app.buttons["Cancel"].tap(); closeAppSettings(app)
+        XCTAssertTrue(app.buttons["mac-connect-" + first].label.contains("Terminal"))
+        XCTAssertTrue(app.buttons["mac-connect-" + second].label.contains("Screen Sharing"))
+        openAppDefaults(app)
+        choose("mac-open-on-tap", "trackpad", app: app)
+        reveal(reset, in: app); reset.tap()
+        app.alerts.buttons["Save and Reset All"].tap(); closeAppSettings(app)
+        for id in [first, second] {
+            XCTAssertTrue(app.buttons["mac-connect-" + id].label.contains("Trackpad & Keyboard"))
+        }
+    }
     func testDisplayChoicesCancelSaveAndPerMacIsolation() {
         let app = launch(); defer { app.terminate() }
         edit(app, first)
@@ -264,11 +370,13 @@ import UIKit
     func testLargeTextDarkSheetKeepsPreviewAndAllChoicesReachable() {
         let app = launch(large: true, dark: true); defer { app.terminate() }
         edit(app, first); openSheet(app)
-        XCTAssertGreaterThan(app.buttons["mac-open-on-tap"].frame.height, 70)
-        let row = previewRow(app); row.swipeRight()
+        let row = previewRow(app); reveal(row, in: app); row.swipeRight()
         let right = app.buttons["mac-preview-right"]; XCTAssertTrue(right.waitForExistence(timeout: 3)); right.tap()
         status(app, contains: "Swipe Right → Trackpad & Keyboard")
         capture("shared-shortcuts-large-dark", app: app)
+        let tap = app.buttons["mac-open-on-tap"]
+        reveal(tap, in: app)
+        XCTAssertGreaterThan(tap.frame.height, 70)
         for gesture in ["mac-open-on-tap", "mac-swipe-left", "mac-swipe-right"] { choose(gesture, "trackpad", app: app) }
         choose("mac-swipe-right", "none", app: app)
         done(app); app.buttons["Cancel"].tap()

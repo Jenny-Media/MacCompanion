@@ -339,8 +339,11 @@ enum DesktopCredentialStoreV1 {
         // Login/trust may have waited while cloud sync or trial expiry changed
         // the admission checked when Quick Connect first opened.
         guard readable, pro.canAddMac(count: macs.count) else { return false }
-        return save(id: mac.id, name: mac.name, addresses: mac.addresses, port: mac.port, sshPort: mac.sshPort,
-            usesAutomaticName: mac.usesAutomaticName, preferredConnection: connection)
+        guard save(id: mac.id, name: mac.name, addresses: mac.addresses, port: mac.port, sshPort: mac.sshPort,
+                   usesAutomaticName: mac.usesAutomaticName, preferredConnection: connection) else { return false }
+        // Retain Quick Connect's chosen destination without making it a My Macs override.
+        VNCSessionPreferences.setDisplayShortcuts(.init(usesAppDefaults: true), mac: mac.id)
+        return true
     }
     #endif
     func updateDetectedMetadata(_ identities: [DirectMacDetectedIdentity]) {
@@ -894,9 +897,8 @@ struct DirectMacEditorV1: View {
     private struct Draft: Identifiable { let id = UUID(); var address: String }
     @State private var name: String
     @State private var usesAutomaticName: Bool
-    @State private var tapAction: DirectMacLaunchAction
-    @State private var swipeLeft: DirectMacSwipeShortcuts
-    @State private var swipeRight: DirectMacSwipeShortcuts
+    @State private var customShortcuts: DirectMacShortcuts?
+    @State private var originalShortcuts: DirectMacShortcuts?
     @State private var desktopSize: Int
     @State private var virtualDesktopSize: Int
     @State private var credentialAction: CredentialAction?
@@ -933,10 +935,9 @@ struct DirectMacEditorV1: View {
         self.mac = mac; self.library = library
         _name = State(initialValue: mac?.name ?? "My Mac")
         _usesAutomaticName = State(initialValue: mac?.usesAutomaticName ?? true)
-        let shortcuts = mac.map { VNCSessionPreferences.displayShortcuts($0.id) } ?? .init()
-        _tapAction = State(initialValue: .init(.init(connection: mac?.preferredConnection ?? .desktop), displayMode: shortcuts.tap))
-        _swipeLeft = State(initialValue: shortcuts.leftActions(mac?.swipeLeft ?? .terminal))
-        _swipeRight = State(initialValue: shortcuts.rightActions(mac?.swipeRight ?? .trackpad))
+        let shortcuts = mac.flatMap { VNCSessionPreferences.customShortcuts($0) }
+        _customShortcuts = State(initialValue: shortcuts)
+        _originalShortcuts = State(initialValue: shortcuts)
         let display = DirectDesktopDisplayDraft(macID: mac?.id)
         _desktopSize = State(initialValue: display.selection)
         _virtualDesktopSize = State(initialValue: display.virtualSize)
@@ -1020,7 +1021,7 @@ struct DirectMacEditorV1: View {
                         Text("Use a name from 1 to 80 characters, without control characters.").font(.footnote).foregroundStyle(.secondary)
                     }
                 }
-                DirectMacShortcutsSection { sshSheet = .shortcuts }
+                DirectMacShortcutsSection(inherits: customShortcuts == nil) { sshSheet = .shortcuts }
                 DirectDesktopDisplaySection(selection: $desktopSize, virtualSize: $virtualDesktopSize)
                 if discoveryKey != nil {
                     Section {
@@ -1066,8 +1067,7 @@ struct DirectMacEditorV1: View {
             .sheet(item: $sshSheet, onDismiss: { refreshSelectedKey() }) { selection in
                 switch selection {
                 case .shortcuts:
-                    DirectMacShortcutsSheet(macName: name, family: mac?.family ?? .unknown,
-                                            tap: $tapAction, swipeLeft: $swipeLeft, swipeRight: $swipeRight)
+                    DirectMacShortcutsSheet(macName: name, family: mac?.family ?? .unknown, custom: $customShortcuts)
                         .dynamicTypeSize(dynamicTypeSize)
                 case .keys(let mac): TerminalKeySettings(mac: mac)
                 case .install(let mac): TerminalKeyInstallView(mac: mac, changed: { refreshSelectedKey() })
@@ -1102,15 +1102,17 @@ struct DirectMacEditorV1: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
                         if mac == nil && !DirectProAccess.shared.canAddMac(count: library.macs.count) { sshSheet = .pro; return }
+                        let changed = customShortcuts != originalShortcuts
+                        let edits = changed ? customShortcuts : nil
                         if let resolvedPort, library.save(id: mac?.id, name: name, addresses: addresses.map(\.address),
                             port: resolvedPort, sshPort: resolvedSSHPort, usesAutomaticName: usesAutomaticName,
-                            preferredConnection: tapAction.fallback.connection, swipeLeft: swipeLeft.first.fallback,
-                            swipeRight: swipeRight.first.fallback, requiresExisting: mac != nil) {
+                            preferredConnection: edits?.tap.fallback.connection, swipeLeft: edits?.left.first.fallback,
+                            swipeRight: edits?.right.first.fallback, requiresExisting: mac != nil) {
                             if let id = mac?.id ?? library.macs.last?.id {
                                 VNCSessionPreferences.saveEditedDesktopSize(desktopSize, virtualSize: virtualDesktopSize, mac: id)
-                                VNCSessionPreferences.setDisplayShortcuts(
-                                    .init(tap: tapAction.displayMode, left: swipeLeft.first.displayMode, right: swipeRight.first.displayMode,
-                                          secondLeft: swipeLeft.second, secondRight: swipeRight.second), mac: id)
+                                if changed {
+                                    VNCSessionPreferences.setDisplayShortcuts(edits?.localOverrides ?? .init(usesAppDefaults: true), mac: id)
+                                }
                             }
                             CompanionVNCPlayInterfaceFeedback("success"); startAutomaticDiscovery(); dismiss()
                         }
@@ -1145,7 +1147,7 @@ struct DirectSessionSettingsV1: View {
     @AppStorage(VNCSessionActivityController.preferenceKey) private var showSession = true
     @AppStorage(CompanionVNCControlsHapticsPreference) private var controlsHaptics = true
     @State private var lock = DirectAppLockV1.shared
-    private enum SettingsSheet: String, Identifiable { case pro, desktop, terminal, trackpad, help; var id: String { rawValue } }
+    private enum SettingsSheet: String, Identifiable { case pro, desktop, terminal, trackpad, help, shortcuts; var id: String { rawValue } }
     @State private var settingsSheet: SettingsSheet?
     @Environment(DirectAppearanceV1.self) private var appearance
     var body: some View {
@@ -1155,6 +1157,9 @@ struct DirectSessionSettingsV1: View {
                     NavigationLink { general.navigationTitle("Appearance") } label: { Label("Appearance", systemImage: "circle.lefthalf.filled") }
                         .accessibilityIdentifier("settings-appearance")
                     NavigationLink { controls.navigationTitle("Controls") } label: { Label("Controls", systemImage: "slider.horizontal.3") }
+                    Button { settingsSheet = .shortcuts } label: {
+                        DirectSettingsRow(title: "My Macs Shortcuts", symbol: "hand.tap")
+                    }.accessibilityIdentifier("settings-mac-shortcuts")
                     NavigationLink { TerminalKeySettings(embedded: true) } label: { Label("SSH Keys", systemImage: "key") }.accessibilityIdentifier("settings-ssh-keys")
                     NavigationLink { sync.navigationTitle("Sync & Security") } label: { Label("Sync & Security", systemImage: "lock.shield") }
                         .accessibilityIdentifier("settings-sync")
@@ -1178,6 +1183,7 @@ struct DirectSessionSettingsV1: View {
             .sheet(item: $settingsSheet) { selection in
                 Group {
                     switch selection {
+                    case .shortcuts: DirectAppShortcutsSheet(library: library ?? DirectMacLibraryV1())
                     case .pro: DirectProView()
                     case .desktop: VNCInputSettings(mode: .desktop)
                     case .terminal:
@@ -1237,6 +1243,7 @@ struct DirectSessionSettingsV1: View {
 struct DirectMacListRowLabel: View {
     let mac: DirectMacRecordV1
     let connectionSummary: String
+    let tapAction: DirectMacLaunchAction
     @ScaledMetric(relativeTo: .title2) private var hardwareIconSize = 22
     @ScaledMetric(relativeTo: .title2) private var badgeSize = 44
 
@@ -1251,7 +1258,7 @@ struct DirectMacListRowLabel: View {
         Label {
             Text(connectionSummary).fixedSize(horizontal: false, vertical: true)
         } icon: {
-            Image(systemName: mac.preferredConnection == .desktop ? "display" : mac.preferredConnection.symbol)
+            Image(systemName: tapAction == .desktop ? "display" : tapAction.symbol)
                 .accessibilityHidden(true)
         }.labelStyle(.titleAndIcon).font(.caption).foregroundStyle(.secondary)
     }

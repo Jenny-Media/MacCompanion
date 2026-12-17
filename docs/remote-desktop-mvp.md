@@ -609,6 +609,25 @@ the last virtual size separately from mirroring. Gesture display overrides
 stay on the device. Shared Mac records use the Screen Sharing fallback, and
 local backups carry the overrides and virtual size as optional preferences.
 
+App Settings → My Macs Shortcuts sets the tap and both swipe directions for
+this device. The initial actions are Screen Sharing, Terminal on the left
+swipe and Trackpad & Keyboard on the right. Saving new defaults updates Macs
+that follow them, including newly saved Macs. Quick Connect still uses its
+selected destination. Changing the defaults leaves shared records untouched.
+
+In Mac Settings → Tap & Swipe Shortcuts, turn off Use App Defaults to copy
+the current actions and customize just that Mac. Save the Mac to keep the
+override, even when its actions match the built-in choices. Turn the switch
+back on to follow future changes. Edit App Defaults opens a separate editor
+whose Save applies to this device independently of the Mac draft. Reset All
+Macs to App Defaults in App Settings asks before making every Mac follow
+the defaults on this device. Each Mac keeps its own display settings.
+
+Older Macs with the built-in actions follow the defaults. Other combinations,
+including disabled swipes, explicit display modes and second actions, remain
+custom. Optional iCloud sync still carries per-Mac primary connection choices.
+The app defaults and the choice to follow them stay local.
+
 Each swipe direction on a saved Mac has one shortcut by default. In Tap &
 Swipe Shortcuts, add a second shortcut to reveal two buttons with a partial
 swipe. A full swipe always runs the first shortcut. Selecting the second
@@ -693,6 +712,10 @@ network addresses and saved text, so keep it private. It contains no passwords,
 SSH private keys, trusted server identities, clipboard contents, unsaved drafts,
 purchase entitlements, device sync writer IDs or cloud ancestry. SSH keys retain
 their separate encrypted export in SSH Keys.
+
+Local backups and recovery copies include My Macs shortcut defaults and
+per-Mac overrides. Restoring an older backup without shortcut defaults keeps
+the device's current defaults. Its per-Mac choices follow the upgrade rules above.
 
 Restore validates the complete file (format version 1, at most 45 MiB) before
 changing saved data. The preview names the replacement scope and counts.

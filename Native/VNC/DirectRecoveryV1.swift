@@ -233,7 +233,7 @@ private struct DirectCloudSettingsSection: View {
     @State private var lock = DirectAppLockV1.shared
     private var syncedItems: [String] {
         #if os(iOS)
-        ["Saved Macs and connection details", "My Macs tap and swipe shortcuts", "Screen Sharing preferences",
+        ["Saved Macs and connection details", "Per-Mac tap and primary swipe actions", "Screen Sharing preferences",
          "Keyboard layouts and built-in keys", "Saved shortcuts, text and button positions"]
         #else
         ["Saved Macs, names and models", "Addresses and service ports", "My Macs tap and swipe shortcuts",
@@ -341,11 +341,12 @@ private struct DirectCloudScopeForm: View {
         Form {
             Section {
                 DirectInformationGroup(title: "Across devices", symbol: "icloud", items: [
-                    "Saved Macs and connection details", "My Macs tap and swipe shortcuts", "Screen Sharing preferences",
+                    "Saved Macs and connection details", "Per-Mac tap and primary swipe actions", "Screen Sharing preferences",
                     "Keyboard layouts and built-in keys", "Saved shortcuts, text and button positions"])
             }
             Section {
                 DirectInformationGroup(title: "On this device", symbol: "icloud.slash", items: [
+                    "My Macs defaults, override choices, second shortcuts and specific display modes",
                     "Passwords and SSH keys", "Trusted Mac identities", "Appearance and app-lock settings"])
                 Button("About Local Logins", systemImage: "info.circle") { present(.credentials) }
                     .accessibilityIdentifier("icloud-credentials-info")

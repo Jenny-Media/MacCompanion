@@ -11,6 +11,7 @@ struct DirectLocalBackup: Codable {
     var version = 1
     var createdAt: Date
     var macs: [Mac]
+    var appShortcuts: DirectMacShortcuts?
     var terminal: TerminalControlsProfile
     var remoteMac: TerminalControlsProfile
     var terminalRecovered: [DirectControlsRecoveredChange]
@@ -85,6 +86,7 @@ struct DirectLocalBackup: Codable {
     @MainActor init(macs: [DirectMacRecordV1], terminal: TerminalControlsProfile,
                     remoteMac: TerminalControlsProfile, createdAt: Date = Date()) throws {
         self.createdAt = createdAt; self.macs = macs.map(Mac.init)
+        appShortcuts = VNCSessionPreferences.appShortcuts
         self.terminal = Self.portable(terminal, family: .terminal)
         self.remoteMac = Self.portable(remoteMac, family: .remoteMac)
         self.terminalRecovered = Self.portableRecovery(terminal.syncState.recovered)
@@ -104,7 +106,7 @@ struct DirectLocalBackup: Codable {
     func validate() throws {
         guard version <= 1 else { throw Failure.newerVersion }
         guard format == Self.formatID, version == 1, (0...253_402_300_799).contains(createdAt.timeIntervalSince1970),
-              macs.count <= 64 else { throw Failure.invalid }
+              macs.count <= 64, appShortcuts?.isValid != false else { throw Failure.invalid }
         for mac in macs { _ = try mac.record() }
         for (copies, family) in [(terminalRecovered, TerminalControlsFamily.terminal), (remoteRecovered, .remoteMac)] {
             guard copies.count <= 512, Set(copies.map(\.id)).count == copies.count else { throw Failure.invalid }

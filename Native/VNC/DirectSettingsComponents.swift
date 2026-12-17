@@ -28,6 +28,7 @@ struct DirectMacLibraryRow: View {
     @ScaledMetric(relativeTo: .title2) private var menuIconSize = 22
     @AppStorage private var desktopSize: Int
     @AppStorage private var displayShortcutData: Data?
+    @AppStorage(VNCSessionPreferences.appShortcutsKey) private var appShortcutData: Data?
 
     init(mac: DirectMacRecordV1, reordering: Bool, canChooseFreeMac: Bool,
          open: @escaping (DirectMacLaunchAction) -> Void, browseFiles: @escaping () -> Void,
@@ -38,15 +39,19 @@ struct DirectMacLibraryRow: View {
         _desktopSize = AppStorage(wrappedValue: 2, VNCSessionPreferences.desktopSizeKey(mac.id))
         _displayShortcutData = AppStorage(VNCSessionPreferences.displayShortcutsKey(mac.id))
     }
-    private var shortcuts: DirectMacDisplayShortcuts { VNCSessionPreferences.displayShortcuts(from: displayShortcutData) }
-    private var tapAction: DirectMacLaunchAction { .init(.init(connection: mac.preferredConnection), displayMode: shortcuts.tap) }
-    private var displayMode: String { desktopSize == 0 ? "Mirror Mac Screen" : "Virtual Display" }
-    private var connectionSummary: String {
-        tapAction == .desktop ? displayMode : tapAction.title
+    private var shortcuts: DirectMacShortcuts {
+        VNCSessionPreferences.displayShortcuts(from: displayShortcutData).customization(for: mac)
+            ?? VNCSessionPreferences.appShortcuts(from: appShortcutData)
     }
+    private var displayMode: String { desktopSize == 0 ? "Mirror Mac Screen" : "Virtual Display" }
     var body: some View {
+        let actions = shortcuts
+        let tapAction = actions.tap
         HStack(spacing: 12) {
-            Button { open(tapAction) } label: { DirectMacListRowLabel(mac: mac, connectionSummary: connectionSummary) }
+            Button { open(tapAction) } label: {
+                DirectMacListRowLabel(mac: mac, connectionSummary: tapAction == .desktop ? displayMode : tapAction.title,
+                                      tapAction: tapAction)
+            }
                 .buttonStyle(.plain).disabled(reordering)
                 .accessibilityLabel("Connect to " + mac.name + " using " + tapAction.title)
                 .accessibilityValue(tapAction == .desktop ? displayMode : "")
@@ -71,9 +76,9 @@ struct DirectMacLibraryRow: View {
                     .accessibilityIdentifier("mac-manage-" + mac.id.uuidString)
             }
         }.padding(.vertical, 4)
-            .macSwipeActions(reordering ? nil : shortcuts.leftActions(mac.swipeLeft), edge: .trailing,
+            .macSwipeActions(reordering ? nil : actions.left, edge: .trailing,
                              id: "mac-swipe-left-" + mac.id.uuidString, perform: open)
-            .macSwipeActions(reordering ? nil : shortcuts.rightActions(mac.swipeRight), edge: .leading,
+            .macSwipeActions(reordering ? nil : actions.right, edge: .leading,
                              id: "mac-swipe-right-" + mac.id.uuidString, perform: open)
     }
 }
@@ -205,6 +210,7 @@ private extension View {
 /// All three mappings are edited together; changes remain the editor's draft
 /// until Save. Practice has no connection callback or library/session reference.
 struct DirectMacShortcutsSection: View {
+    let inherits: Bool
     let open: () -> Void
     var body: some View {
         Section {
@@ -213,7 +219,8 @@ struct DirectMacShortcutsSection: View {
                     Image(systemName: "hand.tap").foregroundStyle(.tint).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Tap & Swipe Shortcuts").foregroundStyle(Color.primary)
-                        Text("Choose what opens and try each gesture").font(.subheadline).foregroundStyle(Color.secondary)
+                        Text(inherits ? "Using App Defaults" : "Custom for This Mac")
+                            .font(.subheadline).foregroundStyle(Color.secondary)
                     }.frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
                     Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Color.secondary.opacity(0.5)).accessibilityHidden(true)
                 }.padding(.vertical, 4)
@@ -230,14 +237,108 @@ private enum DirectMacShortcutGesture: String, CaseIterable, Identifiable {
     var identifier: String { switch self { case .tap: "mac-open-on-tap"; case .left: "mac-swipe-left"; case .right: "mac-swipe-right" } }
 }
 
+/// This draft never writes into the saved Mac library. An explicit reset only
+/// changes which Macs follow the defaults on this device.
+struct DirectAppShortcutsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let library: DirectMacLibraryV1?
+    @State private var draft = VNCSessionPreferences.appShortcuts
+    @State private var confirmReset = false
+
+    private var customized: [DirectMacRecordV1] {
+        guard let library, library.readable else { return [] }
+        return library.macs.filter { VNCSessionPreferences.customShortcuts($0) != nil }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                DirectShortcutEditor(macName: "Example Mac", family: .unknown, choices: $draft, scope: .app)
+                if !customized.isEmpty {
+                    Section {
+                        Button("Reset All Macs to App Defaults", role: .destructive) { confirmReset = true }
+                            .accessibilityIdentifier("mac-shortcuts-reset-all")
+                    } footer: {
+                        Text("This removes custom tap and swipe shortcuts on this device only.")
+                    }
+                }
+            }
+            .navigationTitle("My Macs Shortcuts").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { save() }.accessibilityIdentifier("mac-defaults-save")
+                }
+            }
+            .alert("Use App Defaults for All Macs?", isPresented: $confirmReset) {
+                Button("Save and Reset All", role: .destructive) {
+                    VNCSessionPreferences.useAppShortcuts(for: customized)
+                    save()
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Save these defaults and replace custom shortcuts for every Mac on this device. Each Mac keeps its display settings.")
+            }
+        }
+    }
+
+    private func save() {
+        VNCSessionPreferences.appShortcuts = draft
+        dismiss()
+    }
+}
+
 struct DirectMacShortcutsSheet: View {
     @Environment(\.dismiss) private var dismiss
+    let macName: String
+    let family: DirectMacFamily
+    @Binding var custom: DirectMacShortcuts?
+    @AppStorage(VNCSessionPreferences.appShortcutsKey) private var appShortcutData: Data?
+    @State private var editingDefaults = false
+
+    private var defaults: DirectMacShortcuts { VNCSessionPreferences.appShortcuts(from: appShortcutData) }
+    private var followsDefaults: Binding<Bool> {
+        Binding(get: { custom == nil }, set: { custom = $0 ? nil : defaults })
+    }
+    // SwiftUI can read a disappearing menu's binding during the toggle animation.
+    // Keep that read valid and ignore late writes after inheritance resumes.
+    private var choices: Binding<DirectMacShortcuts> {
+        Binding(get: { custom ?? defaults }, set: { if custom != nil { custom = $0 } })
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Toggle("Use App Defaults", isOn: followsDefaults)
+                        .accessibilityIdentifier("mac-use-app-defaults")
+                    if custom == nil {
+                        Button("Edit App Defaults") { editingDefaults = true }
+                            .accessibilityIdentifier("mac-edit-app-defaults")
+                    }
+                }
+                DirectShortcutEditor(macName: macName, family: family, choices: choices,
+                                     scope: custom == nil ? .inherited : .mac)
+            }
+            .navigationTitle("My Macs Shortcuts").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) {
+                Button("Done") { dismiss() }.accessibilityIdentifier("mac-shortcut-done")
+            } }
+            .sheet(isPresented: $editingDefaults) { DirectAppShortcutsSheet(library: nil) }
+        }
+    }
+}
+
+private struct DirectShortcutEditor: View {
+    enum Scope { case app, mac, inherited }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let macName: String
     let family: DirectMacFamily
-    @Binding var tap: DirectMacLaunchAction
-    @Binding var swipeLeft: DirectMacSwipeShortcuts
-    @Binding var swipeRight: DirectMacSwipeShortcuts
+    @Binding var choices: DirectMacShortcuts
+    let scope: Scope
+    private var tap: DirectMacLaunchAction { choices.tap }
+    private var swipeLeft: DirectMacSwipeShortcuts { choices.left }
+    private var swipeRight: DirectMacSwipeShortcuts { choices.right }
     @State private var tried: (gesture: DirectMacShortcutGesture, action: DirectMacLaunchAction)?
     @State private var highlighted: DirectMacShortcutGesture?
     @State private var attempt = 0
@@ -252,11 +353,10 @@ struct DirectMacShortcutsSheet: View {
     private func choose(_ value: DirectMacLaunchAction, for gesture: DirectMacShortcutGesture, asSecond: Bool = false) {
         guard value != (asSecond ? second(gesture) : action(gesture)) else { return }
         switch gesture {
-        case .tap: tap = value
-        case .left: swipeLeft = asSecond ? .init(swipeLeft.first, second: value) : swipeLeft.choosingFirst(value)
-        case .right: swipeRight = asSecond ? .init(swipeRight.first, second: value) : swipeRight.choosingFirst(value)
+        case .tap: choices.tap = value
+        case .left: choices.left = asSecond ? .init(swipeLeft.first, second: value) : swipeLeft.choosingFirst(value)
+        case .right: choices.right = asSecond ? .init(swipeRight.first, second: value) : swipeRight.choosingFirst(value)
         }
-        tried = nil; highlighted = nil; attempt += 1
         CompanionVNCPlayInterfaceFeedback("selection")
     }
     private func practice(_ gesture: DirectMacShortcutGesture, _ choice: DirectMacLaunchAction) {
@@ -295,42 +395,53 @@ struct DirectMacShortcutsSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    previewRow
-                } header: { Text("Try It Here") } footer: {
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Image(systemName: tried?.gesture.symbol ?? "hand.draw").accessibilityHidden(true)
-                            Text(result).accessibilityIdentifier("mac-preview-status")
-                        }.foregroundStyle(tried?.action.shortcutColor ?? .secondary)
-                        Text("Preview only. Swipe partway to choose, or swipe fully to run the first shortcut.")
-                    }
-                }
-                Section {
-                    ForEach(DirectMacShortcutGesture.allCases) { gesture in
-                        shortcut(gesture)
-                            .listRowBackground(background(gesture, choice: action(gesture)))
-                        if gesture != .tap, action(gesture) != .disabled {
-                            secondShortcut(gesture)
-                                .listRowBackground(background(gesture, choice: second(gesture)))
+        Section {
+            previewRow
+        } header: { Text("Try It Here") } footer: {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: tried?.gesture.symbol ?? "hand.draw").accessibilityHidden(true)
+                    Text(result).accessibilityIdentifier("mac-preview-status")
+                }.foregroundStyle(tried?.action.shortcutColor ?? .secondary)
+                Text("Preview only. Swipe partway to choose, or swipe fully to run the first shortcut.")
+            }
+        }
+        .onChange(of: choices) { _, _ in tried = nil; highlighted = nil }
+        .task(id: attempt) {
+            guard highlighted != nil else { return }
+            do { try await Task.sleep(for: .seconds(1.2)) } catch { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { highlighted = nil }
+        }
+        Section {
+            ForEach(DirectMacShortcutGesture.allCases) { gesture in
+                if scope == .inherited {
+                    LabeledContent {
+                        VStack(alignment: .trailing, spacing: 4) {
+                            Text(action(gesture).title)
+                            if let other = second(gesture) { Text(other.title).font(.subheadline) }
                         }
+                    } label: { Label(gesture.title, systemImage: gesture.symbol) }
+                    .listRowBackground(background(gesture, choice: action(gesture)))
+                } else {
+                    shortcut(gesture)
+                        .listRowBackground(background(gesture, choice: action(gesture)))
+                    if gesture != .tap, action(gesture) != .disabled {
+                        secondShortcut(gesture)
+                            .listRowBackground(background(gesture, choice: second(gesture)))
                     }
-                } header: { Text("Open This Mac With") } footer: {
-                    Text("Second shortcuts stay on this device. Tap Save in Edit Mac to keep your changes.")
                 }
-            }.navigationTitle("My Macs Shortcuts").navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }.accessibilityIdentifier("mac-shortcut-done")
-                } }
-                .task(id: attempt) {
-                    guard highlighted != nil else { return }
-                    do { try await Task.sleep(for: .seconds(1.2)) } catch { return }
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { highlighted = nil }
-                }
+            }
+        } header: {
+            Text(scope == .mac ? "Open This Mac With" : "App Defaults")
+        } footer: {
+            switch scope {
+            case .app: Text("Applies to new Macs and Macs using app defaults on this device. Screen Sharing uses each Mac’s own display setting.")
+            case .mac: Text("Save in Mac Settings to keep these shortcuts. Second shortcuts and specific display modes stay on this device.")
+            case .inherited: Text("Turn off Use App Defaults to customize this Mac. Save in Mac Settings to keep your choice.")
+            }
         }
     }
+
     private func background(_ gesture: DirectMacShortcutGesture, choice: DirectMacLaunchAction?) -> Color {
         if let choice, highlighted == gesture, tried?.action == choice { return choice.shortcutColor.opacity(0.12) }
         return Color(uiColor: .secondarySystemGroupedBackground)

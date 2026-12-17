@@ -102,7 +102,7 @@ enum DirectMacLaunchAction: String, Codable, CaseIterable, Identifiable {
 
 /// The first action is always the full-swipe destination. An optional
 /// second action is local to the device, like an explicit display mode.
-struct DirectMacSwipeShortcuts: Equatable {
+struct DirectMacSwipeShortcuts: Codable, Equatable {
     let first: DirectMacLaunchAction
     let second: DirectMacLaunchAction?
 
@@ -117,12 +117,40 @@ struct DirectMacSwipeShortcuts: Equatable {
     }
 }
 
+/// A complete set of choices for My Macs. Only an explicit Mac customization
+/// writes primary actions to a shared record. App defaults are device preferences.
+struct DirectMacShortcuts: Codable, Equatable {
+    var tap: DirectMacLaunchAction = .desktop
+    var left = DirectMacSwipeShortcuts(.terminal)
+    var right = DirectMacSwipeShortcuts(.trackpad)
+
+    var isValid: Bool {
+        tap != .disabled && left == .init(left.first, second: left.second)
+            && right == .init(right.first, second: right.second)
+    }
+
+    var localOverrides: DirectMacDisplayShortcuts {
+        .init(tap: tap.displayMode, left: left.first.displayMode, right: right.first.displayMode,
+              secondLeft: left.second, secondRight: right.second, usesAppDefaults: false)
+    }
+}
+
 struct DirectMacDisplayShortcuts: Codable, Equatable {
     var tap: DirectDesktopLaunchMode?
     var left: DirectDesktopLaunchMode?
     var right: DirectDesktopLaunchMode?
     var secondLeft: DirectMacLaunchAction?
     var secondRight: DirectMacLaunchAction?
+    // Absence means a pre-defaults record. Resolve it without rewriting the library.
+    var usesAppDefaults: Bool?
+
+    func customization(for mac: DirectMacRecordV1) -> DirectMacShortcuts? {
+        if usesAppDefaults == true { return nil }
+        let actions = DirectMacShortcuts(
+            tap: .init(.init(connection: mac.preferredConnection), displayMode: tap),
+            left: leftActions(mac.swipeLeft), right: rightActions(mac.swipeRight))
+        return usesAppDefaults == nil && actions == .init() ? nil : actions
+    }
 
     func leftActions(_ action: DirectMacSwipeAction) -> DirectMacSwipeShortcuts {
         .init(.init(action, displayMode: left), second: secondLeft)
@@ -133,11 +161,11 @@ struct DirectMacDisplayShortcuts: Codable, Equatable {
     }
 
     func matching(_ mac: DirectMacRecordV1) -> Self {
-        .init(tap: mac.preferredConnection == .desktop ? tap : nil,
-              left: leftActions(mac.swipeLeft).first.displayMode,
-              right: rightActions(mac.swipeRight).first.displayMode,
-              secondLeft: leftActions(mac.swipeLeft).second,
-              secondRight: rightActions(mac.swipeRight).second)
+        if usesAppDefaults == true { return .init(usesAppDefaults: true) }
+        let left = leftActions(mac.swipeLeft), right = rightActions(mac.swipeRight)
+        return .init(tap: mac.preferredConnection == .desktop ? tap : nil,
+                     left: left.first.displayMode, right: right.first.displayMode,
+                     secondLeft: left.second, secondRight: right.second, usesAppDefaults: usesAppDefaults)
     }
 }
 #endif
