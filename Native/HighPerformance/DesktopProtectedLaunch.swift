@@ -42,11 +42,13 @@ import UIKit
         let layout: HighPerformanceLayout
         let policy: Policy
         let selection: HighPerformanceRoute.Eligibility
+        let resizingVirtual: Bool
 
         init?(viewer: CompanionVNCViewer?, policy: Policy?) {
             guard let policy, let viewer, !viewer.inputOnly,
                   let conditions = policy.eligibility(), conditions.admitsVideo else { return nil }
             preset = viewer.freshVideoPreset
+            resizingVirtual = viewer.restartingProtectedVirtualDisplay
             let session = viewer.session
             let viewport = preset == Int(CompanionVNCDesktopPortrait)
                 ? session.devicePortraitViewportPixels : session.deviceLandscapeViewportPixels
@@ -92,6 +94,8 @@ import UIKit
     private var ownsViewer: Bool {
         guard phase != .ended, ownsConnection(), let viewer, let expected,
               viewer.session === expected else { return false }
+        if request.resizingVirtual, phase == .pending, expected is CompanionVNCSession,
+           !viewer.canReplacePending(expected, preset: request.preset) { return false }
         // A presented session can still owe input release or display cleanup
         // when the app locks. Foreground checks remain mandatory for startup.
         if phase == .active && !viewer.connectionForegroundAvailable { return true }
@@ -124,6 +128,9 @@ import UIKit
         guard request.layout.mirror || renderer != nil else { return false }
         let deadline = ContinuousClock.now + policy.setup
         let launch: HighPerformanceStartup.Launch
+        let resize = request.resizingVirtual ? HighPerformanceStartup.VirtualResize { [weak metrics] in
+            metrics?.mark(.forwarded)
+        } : nil
         let network: DesktopLaunchMetrics.Route = eligibility.network == .validatedVPN ? .vpn : .lan
         var referenceStart: ContinuousClock.Instant?
         func beforeQuery() {
@@ -136,15 +143,15 @@ import UIKit
             viewer.videoStartupCheck = live
             metrics?.selecting(.loopback)
             launch = .highPerformance(try await HighPerformanceStartup.prepareLoopbackTest(
-                child: child, owner: owner, layout: request.layout, make: socket, isCurrent: live))
+                child: child, owner: owner, layout: request.layout, make: socket, resize: resize, isCurrent: live))
         } else {
             launch = try await HighPerformanceStartup.prepare(child: child, owner: owner, layout: request.layout,
-                conditions: eligibility, deadline: deadline, beforeQuery: beforeQuery,
+                conditions: eligibility, deadline: deadline, resize: resize, beforeQuery: beforeQuery,
                 portsBusy: { metrics?.fallback(.portsBusy) }, isCurrent: live)
         }
 #else
         launch = try await HighPerformanceStartup.prepare(child: child, owner: owner, layout: request.layout,
-            conditions: eligibility, deadline: deadline, beforeQuery: beforeQuery,
+            conditions: eligibility, deadline: deadline, resize: resize, beforeQuery: beforeQuery,
             portsBusy: { metrics?.fallback(.portsBusy) }, isCurrent: live)
 #endif
         guard current, !Task.isCancelled else { throw CancellationError() }
@@ -258,7 +265,7 @@ import UIKit
                           viewer.canReplacePending(standard, preset: 0) else { return false }
                     return viewer.videoStartupCheck?() == true
                 }
-                guard current(), await child.retiredAtMirrorGreeting(), current() else { return }
+                guard current(), await child.retiredAtGreeting(), current() else { return }
                 do {
                     try await Task.sleep(for: delay)
                     try await HighPerformanceStartup.withReplacement(on: child.session, owner: owner, isCurrent: current) { next in

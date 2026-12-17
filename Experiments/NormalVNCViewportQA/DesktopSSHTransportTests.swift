@@ -208,6 +208,7 @@ private final class DesktopSyntheticRFB: ChannelInboundHandler, @unchecked Senda
             case 0:
                 guard input.readBytes(length: 12) != nil else { return }
                 if greeting == .version || greeting == .malformed || greeting == .securityByte {
+                    if greeting == .version { record.add("versionOnly") }
                     if greeting == .securityByte { send([1], context) }
                     context.close(promise: nil)
                     return
@@ -2711,7 +2712,8 @@ extension DesktopSSHTransportTests {
                                    retryAfterClose: Bool = false, phoneTrial: Bool = false,
                                    wake: WakeReply = .silent, liveOffer: LiveOffer? = nil, invalidateFallback: Bool = false,
                                    interruption: StartupInterruption? = nil, mirrorHandoff: MirrorHandoff? = nil,
-                                   foldAfterConfirmation: Bool = false) async throws {
+                                   foldAfterConfirmation: Bool = false, restart: VirtualRestart? = nil,
+                                   stallResize: ResizeStall? = nil) async throws {
         let priorAttempts = retryAfterClose ? 2 : 0
         let interruptedSockets = (0..<priorAttempts).map { _ in PictureDatagrams() }
         let profile = vectors.iosTransportQA.coordinator
@@ -2778,6 +2780,21 @@ extension DesktopSSHTransportTests {
         case "keyMismatch": ssh.keyProbe = (query, try makePublicKeyQuery().reply)
         default: ssh.keyProbe = (query, reply)
         }
+        if let restart {
+            let busy = Duration.milliseconds(vectors.iosTransportQA.virtualRestart.listenerUnavailableMS)
+            ssh.thirdProbe = ssh.returnProbe
+            ssh.replacementGreeting = { attempt in
+                switch restart {
+                case .listener:
+                    guard let end = peer.endedAt, end.duration(to: .now) >= busy else { return .denied }
+                    return .normal
+                case .greeting: return attempt == 1 ? .empty : attempt == 2 ? .version : .normal
+                case .manual: return attempt == 1 ? .partial : attempt == 2 ? .denied : attempt == 3 ? .empty : .normal
+                case .exhausted, .path: return .version
+                case .security: return .securityByte
+                }
+            }
+        }
         if interruption == .beforeChallenge { ssh.replacementGreeting = { _ in .delayedChallenge } }
         if interruption == .duringQuery { ssh.keyProbe = (query, [0, 0, 1]) }
         if retryAfterClose {
@@ -2833,7 +2850,7 @@ extension DesktopSSHTransportTests {
         }
         policy.loopbackSocket = { remote, local in
             let sockets = interruptedSockets.indices.contains(state.starts - 1)
-                ? interruptedSockets[state.starts - 1] : (reconnect != nil && state.starts == 2 ? state.replacement : udp)
+                ? interruptedSockets[state.starts - 1] : (reconnect != nil && state.starts >= 2 ? state.replacement : udp)
             let fd = try sockets.open(remote, local)
             return DesktopMediaSocket(owning: fd, localPort: local, peer: remote)
         }
@@ -3210,7 +3227,7 @@ extension DesktopSSHTransportTests {
                                 try await virtualReconnect(name, reconnect, vectors: vectors, state: state, window: window,
                                     viewer: viewer, original: video, first: peer, second: next, tcp: tcp, ssh: ssh,
                                     phoneTrial: phoneTrial, fixture: fixture, wake: wake, liveOffer: liveOffer,
-                                    foldAfterConfirmation: foldAfterConfirmation)
+                                    foldAfterConfirmation: foldAfterConfirmation, restart: restart, stallResize: stallResize)
                                 try await finish()
                                 return
                             } else if let feedback {
@@ -3578,6 +3595,67 @@ extension DesktopSSHTransportTests {
         try await coordinatorLaunch("protectedLandscape", vectors: vectors, phoneTrial: true, wake: .oldPacket)
     }
 
+    private enum ResizeStall: Sendable { case timeout, interrupted }
+    func testLiveResizeMissingPictureRequiresCleanRelease() async throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
+        let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
+        XCTAssertEqual(DesktopProtectedRecovery.Policy.limit, .milliseconds(vectors.iosTransportQA.liveVirtualResize.deadlineMS))
+        try await coordinatorLaunch("protectedLandscape", vectors: vectors, phoneTrial: true,
+                                    foldAfterConfirmation: true, stallResize: .timeout)
+        try await coordinatorLaunch("protectedLandscape", vectors: vectors, phoneTrial: true,
+                                    wake: .corrupt, stallResize: .timeout)
+        try await coordinatorLaunch("protectedLandscape", vectors: vectors, phoneTrial: true, stallResize: .interrupted)
+    }
+
+    private enum VirtualRestart: Sendable { case listener, greeting, manual, exhausted, path, security }
+    private func checkRestart(_ cases: [VirtualRestart]) async throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
+        let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
+        let rule = vectors.iosTransportQA.virtualRestart
+        XCTAssertEqual(HighPerformanceStartup.VirtualResize.settle, .milliseconds(rule.settleMS))
+        XCTAssertEqual(HighPerformanceStartup.VirtualResize.greetingDelays, rule.greetingRetryMS.map { .milliseconds($0) })
+        for scenario in cases {
+            try await coordinatorLaunch("protectedLandscape", vectors: vectors, phoneTrial: true, restart: scenario)
+        }
+    }
+    func testRotationWhileScreenSharingRestarts() async throws { try await checkRestart([.listener, .greeting]) }
+    func testRotationAfterKeyAndForwardingFailures() async throws { try await checkRestart([.manual]) }
+    func testRotationGreetingStopsOnUncertainty() async throws { try await checkRestart([.exhausted, .path, .security]) }
+
+    func testRotationGreetingAlreadyClosedBeforeRendererReady() async throws {
+        let server = DesktopSSHServer(.rfb)
+        let key = try makePublicKeyQuery()
+        server.replacementGreeting = { $0 == 1 ? .empty : .normal }
+        server.thirdProbe = (key.query, key.reply)
+        try await server.start()
+        do {
+            let mac = UUID()
+            let first = try await open(server, coordinatorOwnsParent: true, macID: mac)
+            _ = try await ScreenSharingKeyQuery.read(first, until: .now + .seconds(5))
+            let parent = first.session
+            let child = try await parent.openDesktopStream()
+            // Force the peer EOF to win the race with local renderer setup.
+            try await wait("Screen Sharing closed before the reference check") { !child.remote.isActive }
+            let owner = HighPerformanceStartup.Owner(parent: parent.id, mac: mac, attempt: UUID(), account: parent.account)
+            let layout = try XCTUnwrap(HighPerformanceLayout.resolve(preset: 2, viewportPixels: .zero))
+            var forwards = 0
+            let start = try await HighPerformanceStartup.prepareLoopbackTest(child: child, owner: owner,
+                layout: layout, make: { _, _ in throw PictureError.transport },
+                resize: .init { forwards += 1 }, isCurrent: { true })
+            XCTAssertEqual(start.phase, .connecting)
+            XCTAssertEqual(forwards, 1)
+            XCTAssertEqual(server.record.count("auth"), 1)
+            XCTAssertEqual(server.record.count("keyQuery"), 1)
+            XCTAssertEqual(server.record.count("unexpectedLogin"), 0)
+            start.fail(.cancelled)
+            await parent.close()
+            try await server.close()
+        } catch {
+            try? await server.close()
+            throw error
+        }
+    }
+
     func testConfirmedDeviceSizeSurvivesFoldDuringRelease() async throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("Phone rotation shortcut") }
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
@@ -3660,7 +3738,7 @@ extension DesktopSSHTransportTests {
                                   first: PictureControlPeer, second: PictureControlPeer,
                                   tcp: DesktopControlPeer, ssh: DesktopSSHServer, phoneTrial: Bool,
                                   fixture: PictureWindow, wake: WakeReply, liveOffer: LiveOffer?,
-                                  foldAfterConfirmation: Bool) async throws {
+                                  foldAfterConfirmation: Bool, restart: VirtualRestart?, stallResize: ResizeStall?) async throws {
         let prior = viewer.verifiedVirtualDesktopSizePreset
         let old = try XCTUnwrap(original.startup.video.surface)
         let delayedReceipt = try XCTUnwrap(old.didPresent)
@@ -3718,8 +3796,37 @@ extension DesktopSSHTransportTests {
         let confirmation = try XCTUnwrap(viewer.capturedAlert?.message)
         XCTAssertTrue(confirmation.contains(try XCTUnwrap(row["title"] as? String)))
         XCTAssertTrue(confirmation.contains(" px)"))
-        XCTAssertEqual(viewer.capturedAlert?.actions.last?.title, "Switch & Reconnect")
+        XCTAssertEqual(viewer.capturedAlert?.actions.last?.title, phoneTrial ? "Switch Display" : "Switch & Reconnect")
+        let liveRule = vectors.iosTransportQA.liveVirtualResize
+        if stallResize != nil {
+            XCTAssertEqual(original.startup.confirmedDisplay?.generation, liveRule.firstVirtualGeneration)
+            original.recoveryPolicy?.testBudget = .milliseconds(vectors.iosTransportQA.viewerRecovery.shortBudgetMilliseconds)
+        } else if phoneTrial {
+            // Keep exercising the preflight fallback with an unavailable renderer.
+            original.startup.video.makeRenderer = { _ in nil }
+        }
         XCTAssertTrue(viewer.testAccept(try XCTUnwrap(viewer.value(forKey: "displayConfirmation"))))
+        if stallResize != nil {
+            // The peer decrypts the live display request, but withholds the new source.
+            try await wait("Protected resize on the original channel") { first.displayRequests > 1 || first.ended }
+            XCTAssertEqual(first.displayRequests, 1 + liveRule.maxConcurrentRequests)
+            XCTAssertTrue(old.isRetired && viewer.session === original)
+            XCTAssertFalse(first.receivedWake)
+            XCTAssertNotNil(viewer.value(forKey: "resizePreview"))
+            XCTAssertFalse(original.videoChangeAvailable)
+            delayedReceipt(old, 2, 2)
+            pending()
+            if stallResize == .interrupted {
+                original.suspendInputForInterruption()
+                original.resumeInputAfterInterruption()
+                try await wait("An interrupted change cannot resume") { first.ended && state.ends > 0 }
+                XCTAssertEqual(state.starts, 1)
+                XCTAssertEqual(ssh.record.count("auth"), 1)
+                XCTAssertNil(viewer.value(forKey: "resizePreview"))
+                pending()
+                return
+            }
+        }
         if foldAfterConfirmation {
             // The outer screen takes over while the Mac is releasing the old desktop.
             XCTAssertEqual(state.starts, 1)
@@ -3772,9 +3879,10 @@ extension DesktopSSHTransportTests {
                 first.ended && (state.starts == 2 || state.ends > 0)
             }
             XCTAssertFalse(state.checking)
-            XCTAssertEqual(first.displayRequests, 1)
+            XCTAssertEqual(first.displayRequests, stallResize != nil ? 2 : 1)
             XCTAssertEqual(first.configurations, 2)
-            guard state.starts == 2 else {
+            XCTAssertNil(viewer.value(forKey: "resizePreview"))
+            guard state.starts == 1 + liveRule.verifiedReconnectLimit else {
                 let snapshot = viewer.value(forKey: "connectionSnapshot") as? DesktopConnectionSnapshot
                 return XCTFail("Wake \(wake.rawValue) stopped at stage \(snapshot?.stage ?? original.videoChangeFailureStage) in " + name)
             }
@@ -3805,6 +3913,48 @@ extension DesktopSSHTransportTests {
             XCTAssertEqual([layout.width, layout.height], standard ? original : adapted)
         }
         let success = standard || trial.result == .protected
+        let rule = vectors.iosTransportQA.virtualRestart
+        let explicitRetries = restart == .manual ? rule.manualRetryStages.count : 0
+        let extraChannels = restart == .greeting ? rule.greetingRetryMS.count : restart == .manual ? 1 : 0
+        if let restart {
+            let button = try XCTUnwrap(viewer.value(forKey: "connect") as? UIButton)
+            func stopped() -> Bool {
+                viewer.value(forKey: "starting") as? Bool == false && !viewer.session.running
+            }
+            if restart == .manual {
+                for (index, stage) in rule.manualRetryStages.enumerated() {
+                    try await wait("Reconnect after interrupted resize") { stopped() }
+                    try assertRetry(viewer, stage: stage)
+                    XCTAssertEqual(ssh.record.count("forward"), index + 2)
+                    XCTAssertEqual(ssh.record.count("keyQuery"), 1)
+                    XCTAssertEqual(tcp.accepted, 1)
+                    XCTAssertEqual(state.ready, 1)
+                    XCTAssertEqual(button.currentTitle, "Reconnect")
+                    XCTAssertTrue(button.isEnabled)
+                    button.sendActions(for: .touchUpInside)
+                    XCTAssertEqual(state.starts, index + 3)
+                }
+            }
+            if restart == .path {
+                try await wait("Replacement greeting received") { ssh.record.count("versionOnly") == 1 }
+                state.pathGeneration = UUID()
+            }
+            try await wait("Rotation completed or stopped in " + String(describing: restart)) { stopped() || tcp.accepted == 2 }
+            if [.exhausted, .path, .security].contains(restart) {
+                try assertRetry(viewer, stage: restart == .path ? 113 : 122)
+                XCTAssertEqual(ssh.record.count("auth"), 2)
+                XCTAssertEqual(ssh.record.count("forward"), restart == .exhausted ? 2 + rule.greetingRetryMS.count : 2)
+                XCTAssertEqual(ssh.record.count("keyQuery"), 1)
+                XCTAssertEqual(tcp.accepted, 1)
+                XCTAssertEqual(state.ready, 1)
+                XCTAssertEqual(state.saved, [prior])
+                return
+            }
+            guard !stopped() else {
+                let stage = (viewer.value(forKey: "connectionSnapshot") as? DesktopConnectionSnapshot)?.stage ?? -1
+                return XCTFail("Rotation stopped at stage " + String(stage) + " for " + String(describing: restart))
+            }
+        }
         if standard {
             let profile = PictureVectors.Profile.Coordinator.Picture(preset: trial.preset, resizes: 1, initial: .physical)
             _ = try await standardPicture(name, profile: profile, viewer: viewer, ssh: ssh, checkPending: pending)
@@ -3930,11 +4080,11 @@ extension DesktopSSHTransportTests {
             }
             pending()
         }
-        try await wait("Both startup outcomes in " + name) { state.samples.count == 2 }
+        try await wait("All startup outcomes in " + name) { state.samples.count == 2 + explicitRetries }
         XCTAssertEqual(first.inputs, 0, name)
         XCTAssertEqual(state.samples.first?.outcome, .highPerformance)
         let sample = try XCTUnwrap(state.samples.last)
-        XCTAssertEqual(sample.childrenOpened, trial.children - 1)
+        XCTAssertEqual(sample.childrenOpened, trial.children - 1 + extraChannels)
         XCTAssertEqual(sample.fallback?.rawValue, trial.result == .fallback ? vectors.iosTransportQA.launchMeasurement.capability : nil)
         if success {
             XCTAssertEqual(sample.outcome, standard ? .standard : .highPerformance)
@@ -3942,9 +4092,9 @@ extension DesktopSSHTransportTests {
             XCTAssertNil(sample.offsetsMS[.presented])
             XCTAssertNil(sample.selectionToReadyMS)
         }
-        XCTAssertEqual(state.starts, 2, name)
-        XCTAssertEqual(ssh.record.count("auth"), 2, name)
-        XCTAssertEqual(ssh.record.count("forward"), trial.children, name)
+        XCTAssertEqual(state.starts, 2 + explicitRetries, name)
+        XCTAssertEqual(ssh.record.count("auth"), 2 + explicitRetries, name)
+        XCTAssertEqual(ssh.record.count("forward"), trial.children + explicitRetries + extraChannels, name)
         XCTAssertEqual(ssh.record.count("keyQuery"), standard ? 1 : 2, name)
         XCTAssertEqual(ssh.record.count("ardExchange"), standard ? 1 : 0, name)
         XCTAssertEqual(ssh.record.count("unexpectedLogin"), 0)
@@ -4038,7 +4188,7 @@ extension DesktopSSHTransportTests {
             catch { return false }
             return name != "switchCleanup"
         })
-        if name == "switchTimeout" {
+        if name == "switchTimeout" || interruption == .backgroundInPlaceholder {
             policy.testBudget = .milliseconds(vectors.iosTransportQA.viewerRecovery.shortBudgetMilliseconds)
         }
         if phoneTrial {
@@ -4137,8 +4287,10 @@ extension DesktopSSHTransportTests {
             }
         }
         let alert = try XCTUnwrap(viewer.capturedAlert, name)
-        XCTAssertEqual(alert.actions.compactMap { $0.title }, ["Cancel", "Switch & Reconnect"])
-        XCTAssertEqual(alert.message?.contains("File transfers"), gate.files)
+        let live = phoneTrial && trial.preset > 0
+        XCTAssertEqual(alert.actions.compactMap { $0.title }, ["Cancel", live ? "Switch Display" : "Switch & Reconnect"])
+        let warning = live ? "Reconnecting will stop file transfers" : "File transfers using this connection will stop"
+        XCTAssertEqual(alert.message?.contains(warning), gate.files, name)
         let change = try XCTUnwrap(viewer.value(forKey: "displayConfirmation"))
         switch name {
         case "switchCancel": viewer.testCancel()

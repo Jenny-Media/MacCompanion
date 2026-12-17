@@ -1866,7 +1866,7 @@
         "outcome": "peer"
       }
     },
-    "packageSHA256": "62839718e151454f58e860cea538a3b5c4724cceae8fb9b8f79c66d0bd90a0a0",
+    "packageSHA256": "8f05298b644449563ee1e7b45469513222ad2f0a649e271e918f8a5ddcfe851d",
     "initialProtection": "120000010001000100000001",
     "initialViewer": "2100003e0001000000020000000600000002000000000000001a0000000300000001b0000c03b0000000004000000000000000000000000000000000000000000000",
     "initialUpdate": "0a000001",
@@ -1938,7 +1938,7 @@
         ]
       }
     },
-    "patchSHA256": "cd55e51da6efb47b71a49c56d7d221ac168c317ade34edf053c1c35dac6fa7a4",
+    "patchSHA256": "f55b8a3d078b772a300ef2e6b747b8070f3114abbe3b3a52631cfe16d9b56d1b",
     "picture": {
       "width": 2560,
       "height": 1600,
@@ -2061,6 +2061,19 @@
       "standard": false,
       "largeDesktopReply": "000000000000000014000b402018000100ff00ff00ff10080000000000000018000000000050000000040000000000000000000000005141",
       "presentationMS": 1800
+    },
+    "liveVirtualResize": {
+      "firstVirtualGeneration": 2,
+      "deadlineMS": 9000,
+      "maxConcurrentRequests": 1,
+      "verifiedReconnectLimit": 1,
+      "switches": [
+        { "previous": 2, "next": 3, "pixels": [1280, 2048] },
+        { "previous": 3, "next": 4, "pixels": [2048, 1280] },
+        { "previous": 4, "next": 5, "pixels": [2560, 1600] }
+      ],
+      "rejectBeforeSending": ["mirror", "wrongSource", "staleGeneration", "inFlight", "samePixels", "invalidSize"],
+      "stopWithoutReconnect": ["invalidControl", "mediaIntegrity", "ownerChanged", "interrupted", "uncertainRelease"]
     },
     "displayTransition": {
       "liveOfferReplies": {
@@ -3469,6 +3482,12 @@
           "restart": false
         }
       }
+    },
+    "virtualRestart": {
+      "listenerUnavailableMS": 750,
+      "settleMS": 1000,
+      "greetingRetryMS": [1000, 2000],
+      "manualRetryStages": [122, 114]
     },
     "virtualReconnect": {
       "protectedLargerText": {

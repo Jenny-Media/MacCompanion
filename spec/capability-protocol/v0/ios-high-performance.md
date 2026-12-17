@@ -995,13 +995,41 @@ invalidates that attempt. A future explicit connection makes a new choice.
 
 Expose the confirmed virtual display in the shared viewer only after a
 complete current presentation. Use its backing pixels, scale and normalized
-full-display bounds. The fixed profile has no live resize or physical
-display selection commands. Keep the existing size choices, including
-Device Portrait on iPhone. A matching choice needs no transport change.
-For a different size, leave the viewer and saved size unchanged and
-offer a deliberate reconnect using the existing confirmation UI. Recheck
-the advertised size at confirmation. Never reconnect for an automatic
-restore, an invalid or stale selection, or a rotation alone.
+full-display bounds. Keep the existing size choices, including Device
+Portrait on iPhone. A matching choice needs no transport change. Require
+confirmation for another size and recheck its advertised pixels. A turn
+or fold alone, automatic restore and stale prompts never send a request.
+
+For an eligible, presented virtual desktop prefer one live size request on
+the same verified SSH parent, direct protected control and connected media
+sockets. Keep the previous image covered from input. Revoke queued input,
+finish held releases on the previous binding and drain the old decoder
+and renderer. Do not use the preview as presentation evidence. Allow one
+outstanding change. Freeze the accepted viewport and block duplicate
+requests, unverified input and preference changes while switching.
+
+The first virtual media generation is 2. A live request names the exact
+current stream, source and generation. Require the last authenticated
+source, encrypted control, unchanged reject baseline and no pending offer.
+Use the existing 2× virtual display command. Accept only the next
+generation after a matching single virtual layout and protected media
+offer and answer. Keep the original control epoch. Retire the old source
+map and install a fresh decoder and surface. Never authorize the new
+layout from a local frame size, a previous receipt or an old cursor.
+Require a complete visible presentation on the original eligible viewer
+before saving or resuming input. Never repeat login, initial connection
+callbacks or the first save on live success.
+
+Allow at most nine seconds for a live replacement. If a renderer cannot
+be reserved before sending, or a replacement times out or reports a
+verified unsupported layout or decoder, allow at most one verified
+reconnect for the confirmed target, subject to the release checks below.
+A timed-out request awaiting a layout or its first packet must still
+have intact protected control, no partial offer or rejected media since
+its verified baseline, a completed protected wake and joined retirement.
+Never infer permission from the timeout. Stop on an identity or integrity
+failure, ambiguous write, cancellation, changed ownership, interruption or
+uncertain cleanup. Do not switch an active stream directly to Standard.
 
 Switching to Mirror, Trackpad & Keyboard or another virtual size requires
 explicit confirmation. Warn about a transfer that will stop. Reject
@@ -1021,7 +1049,7 @@ Recheck intent, identity, geometry, foreground and access
 after waiting. On uncertainty terminate the change without automatic
 retry or a preference write.
 
-In the device trial, a confirmed switch between virtual sizes continues
+When a reconnect is necessary, a confirmed switch between virtual sizes continues
 the user's request for a virtual desktop. It does not require the physical
 display to be visible between sizes. Require the active, verified owner,
 successful protected release of its presented display, drained video and
@@ -1030,6 +1058,25 @@ confirmed size menu or rotation shortcut may make this request. A release
 is not proof of host restoration. Never reuse a resize result to authorize
 any other operation. No approval or connection result carries over
 to a subsequent action.
+
+For a confirmed High Performance virtual-to-virtual reconnect, allow the
+Mac one second after local retirement before opening the replacement.
+An explicit Reconnect for this pending size uses the same rule. This
+interval grants no authority. Recheck foreground, access, target and
+ownership before proceeding. A refusal to open an SSH channel is terminal.
+
+Only during this replacement's forwarded *reference* check, a clean
+remote close with zero bytes exchanged or just the exact Apple RFB
+greeting in both directions can restart that greeting. Allow at most
+two new channels after waits of one and two seconds, respectively,
+within the original setup deadline. Join each retired child and check
+the same authenticated SSH parent, account, route generation, pending
+viewer and access before and after each wait and open. Keep a single
+launch measurement and count every forwarded channel. A partial greeting,
+any security negotiation or key bytes, a timeout, an uncertain close or a
+failed verification ends the attempt. Never retry an SSH login, direct
+connection, key request or Screen Sharing login. Keep ordinary launches,
+background recovery and Standard fallback unchanged.
 
 For a presented virtual desktop continuing in virtual mode, distinguish dropped packets
 before the first authenticated replacement video source from drops on

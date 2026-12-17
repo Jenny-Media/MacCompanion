@@ -55,6 +55,49 @@ The hosted test used live SSH, control, UDP, decoding and frame composition
 with simulated presentation callbacks. Physical display timing and the
 reported intermittent failure of the local UI to rotate remain unverified.
 
+### Live High Performance size changes
+
+Run `HighPerformanceRouteTests/testLiveSizesRequireFreshPresentationEvenWhenReturningToOriginalPixels`
+and `DesktopSSHTransportTests/testLiveResizeMissingPictureRequiresCleanRelease`
+with the protected transport. Check that a delayed receipt cannot restore
+input. A silent replacement can restart once after clean release. A corrupt
+reply or a brief interruption must end the change without another login.
+
+For the live check, open Larger Text on the isolated guest and alternate
+Device Portrait and Device Landscape using the rotation shortcut and the
+menu. Include Balanced, More Space and Larger Text. Change the local
+viewport again during a pending request. Check for one connection, one
+ready callback, no input until the approved size is visible, and a fresh
+media generation for every change. Move the pointer without clicking and
+compare the Mac's cursor position to the requested point after each size.
+Wait 30 seconds on the last size, move again, then disconnect. Independently
+check the guest's original display bounds. Repeat once withholding the
+presentation callback and require one verified restart for the same size.
+
+On December 17 the hosted Duo viewer completed 12 consecutive live changes
+on one connection, five via the rotation shortcut. All 12 guest cursor
+positions matched. It responded after 30 seconds idle and restored the
+original guest bounds on exit. Withholding presentation on a separate
+run produced a single reconnect. These runs used controlled Duo viewport
+changes, real SSH and media, and simulated presentation callbacks. Check
+physical folding, Metal presentation and Mac recovery separately.
+
+### Screen Sharing restart during a size change
+
+Run the four `DesktopSSHTransportTests/testRotation` cases with the protected
+transport. The controlled SSH peer can briefly refuse forwarding or close
+a greeting before the viewer is ready. Check that a recovered switch
+presents the confirmed size and that a click reaches its far corner.
+Only an empty or version-only close can repeat automatically. Count one
+SSH login per user action and at most one key request per action.
+
+For the manual case, a partial greeting stops at stage 122. Tap Reconnect
+and expect the injected forwarding denial to stop at stage 114. A second
+Reconnect must retain the requested size. A network change, a byte of
+security negotiation followed by a close, or exhausted retries must leave
+the previous saved size intact. These tests simulate the peer and viewer
+presentation callbacks. They cannot establish the cause on a physical Mac.
+
 ## Safe local sample
 
 A Debug build can launch with `--duo-workspace-sample`. This opens a labelled local synthetic workspace and never loads or connects a saved Mac. Its session subclass opens no transport, discards all input locally, and stores no input contents. Release builds exclude this entry point. It uses real system regions; it does not fabricate physical posture.

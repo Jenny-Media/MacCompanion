@@ -382,7 +382,7 @@ final class DirectDesktopSSHTunnel: @unchecked Sendable {
         }
     }
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT && MACCOMPANION_PROTECTED_TRANSPORT_QA
-    func retiredAtMirrorGreeting() async -> Bool {
+    func retiredAtGreeting() async -> Bool {
         guard await closeStream() else { return false }
         return (try? await bridge.eventLoop.submit { [relays] in
             relays.1.endedAtGreeting(sent: relays.0)

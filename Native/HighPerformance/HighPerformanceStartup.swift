@@ -54,7 +54,9 @@ import RFBTransport
 #endif
             if (oldValue == .waiting || oldValue == .active) && phase != .active {
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
-                retireInput()
+                // A live change retires the old picture, but keeps the
+                // same session behind its input fence until presentation.
+                if phase != .waiting || liveResize == nil { retireInput() }
 #endif
                 video.retire()
             }
@@ -87,6 +89,19 @@ import RFBTransport
     private var displayBinding: Task<Void, Never>?
     private(set) var receiverInstalled = false
     private var needsProtectedCleanup = false
+    @MainActor private final class LiveResize {
+        let target: Layout
+        let current: DesktopProtectedTransport.Current
+        let completion: (Bool) -> Void
+        var retiring = false
+        init(_ target: Layout, current: @escaping DesktopProtectedTransport.Current,
+             completion: @escaping (Bool) -> Void) {
+            self.target = target
+            self.current = current
+            self.completion = completion
+        }
+    }
+    private var liveResize: LiveResize?
     /// Transient counters for the verified first media exchange only.
     var initialAudio: (packets: UInt64, wireBytes: UInt64)? {
         get async {
@@ -126,10 +141,19 @@ import RFBTransport
         case highPerformance(HighPerformanceStartup)
     }
 
+    /// Only an explicitly confirmed size change can wait for a restarting
+    /// Screen Sharing listener. This budget belongs to one SSH parent.
+    struct VirtualResize {
+        static let settle: Duration = .seconds(1)
+        static let greetingDelays: [Duration] = [.seconds(1), .seconds(2)]
+        let didForward: () -> Void
+    }
+
     /// Decide before consuming the initial stream. On any thrown error
     /// the caller retains the SSH parent and performs terminal teardown.
     static func prepare(child: DirectDesktopSSHTunnel, owner: Owner, layout: Layout?,
                         conditions: HighPerformanceRoute.Eligibility, deadline: ContinuousClock.Instant,
+                        resize: VirtualResize? = nil,
                         beforeQuery: () -> Void = {}, portsBusy: () -> Void = {},
                         isCurrent: @escaping () -> Bool) async throws -> Launch {
         let selection = HighPerformanceRoute.select(verifiedPeer: child.session.peer,
@@ -143,17 +167,18 @@ import RFBTransport
             beforeQuery()
         }
         return try await prepare(child: child, owner: owner, selection: selection,
-                                 deadline: deadline, isCurrent: isCurrent)
+                                 deadline: deadline, resize: resize, isCurrent: isCurrent)
     }
 
 #if targetEnvironment(simulator) && MACCOMPANION_PROTECTED_TRANSPORT_QA
     static func prepareLoopbackTest(child: DirectDesktopSSHTunnel, owner: Owner, layout: Layout,
                                     make: @escaping (SocketAddress, Int) throws -> DesktopMediaSocket,
+                                    resize: VirtualResize? = nil,
                                     isCurrent: @escaping () -> Bool) async throws -> HighPerformanceStartup {
         guard let route = HighPerformanceRoute.testLoopback(peer: child.session.peer,
             screenPort: child.session.screenSharingPort, layout: layout),
               case let .highPerformance(start) = try await prepare(child: child, owner: owner,
-                selection: .attempt(route), deadline: .now + .seconds(5), isCurrent: isCurrent)
+                selection: .attempt(route), deadline: .now + .seconds(5), resize: resize, isCurrent: isCurrent)
         else { throw CancellationError() }
         start.loopbackSocket = make
         return start
@@ -162,6 +187,7 @@ import RFBTransport
 
     private static func prepare(child: DirectDesktopSSHTunnel, owner: Owner,
                                 selection: HighPerformanceRoute.Selection, deadline: ContinuousClock.Instant,
+                                resize: VirtualResize? = nil,
                                 protectedReturn: Bool = false,
                                 isCurrent: @escaping () -> Bool) async throws -> Launch {
         let parent = child.session
@@ -172,7 +198,12 @@ import RFBTransport
             return owner
         }
         try Task.checkCancellation()
-        guard live() != nil, child.remote.isActive, child.bridge.isActive else { throw CancellationError() }
+        guard live() != nil else { throw CancellationError() }
+        // The Mac can close the greeting while the renderer is being built.
+        // Only a resize reference reader can inspect a retired channel.
+        if !child.remote.isActive || !child.bridge.isActive {
+            guard case .attempt = selection, resize != nil else { throw CancellationError() }
+        }
         switch selection {
         case .stop: throw DesktopKeyFailure.transport
         case .standard: return .standard(child)
@@ -180,12 +211,47 @@ import RFBTransport
             let start = HighPerformanceStartup(owner: owner, route: route, currentOwner: live)
             start.protectedReturn = protectedReturn
             guard let token = start.beginQuery() else { throw CancellationError() }
-            let reply = try await ScreenSharingKeyQuery.read(child, until: deadline)
+            let reply = try await reference(child, owner: owner, deadline: deadline, resize: resize,
+                                            isCurrent: { live() != nil })
             start.finishQuery(token, reply: reply)
             guard start.phase != .stopped else { throw CancellationError() }
             start.verifiedParent = parent
             return .highPerformance(start)
         }
+    }
+
+    private static func reference(_ first: DirectDesktopSSHTunnel, owner: Owner,
+                                  deadline: ContinuousClock.Instant, resize: VirtualResize?,
+                                  isCurrent: () -> Bool) async throws -> DesktopKeyReply {
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA
+        if let resize {
+            var child = first
+            var delays = VirtualResize.greetingDelays.makeIterator()
+            while true {
+                do {
+                    guard child.remote.isActive, child.bridge.isActive else { throw DesktopKeyFailure.transport }
+                    return try await ScreenSharingKeyQuery.read(child, until: deadline)
+                } catch DesktopKeyFailure.transport {
+                    // Join even if EOF beat the reader. Only a clean peer EOF
+                    // before security negotiation can authorize another greeting.
+                    let clean = await child.retiredAtGreeting()
+                    guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
+                    guard clean, let delay = delays.next(), ContinuousClock.now + delay < deadline else {
+                        throw DesktopKeyFailure.transport
+                    }
+                    try await Task.sleep(for: delay)
+                    try await withReplacement(on: first.session, owner: owner, forResizeGreeting: true, isCurrent: {
+                        isCurrent() && ContinuousClock.now < deadline
+                    }) { next in
+                        child = next
+                        resize.didForward()
+                        return true
+                    }
+                }
+            }
+        }
+#endif
+        return try await ScreenSharingKeyQuery.read(first, until: deadline)
     }
 
     private var authorized: Bool { !Task.isCancelled && currentOwner() == owner }
@@ -203,6 +269,7 @@ import RFBTransport
     private var presentationAllowed: Bool {
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
         if transport?.pictureRevoked == true { return false }
+        if let liveResize, liveResize.retiring || !liveResize.current() { return false }
 #endif
         return !decoderFailed
     }
@@ -381,6 +448,83 @@ import RFBTransport
 
     private(set) var releaseFailureStage: Int?
 
+    /// The control epoch and original viewer stay attached. A fresh layout
+    /// identity fences old receipts even if a later change returns to the
+    /// exact same pixel size.
+    func resizeVirtualDisplay(_ target: Layout, renderer: HighPerformanceVideo.Renderer,
+                              from session: DesktopProtectedSession, until deadline: ContinuousClock.Instant,
+                              current: @escaping DesktopProtectedTransport.Current,
+                              completion: @escaping (Bool) -> Void) async {
+        guard liveResize == nil, committed, let engine = transport, let previous = confirmedDisplay,
+              !previous.layout.mirror, !target.matchesTarget(previous.layout), target.fitsFixedProfile,
+              current(), inputDisplay(for: session) == previous, ContinuousClock.now < deadline
+        else { return fail(.cancelled) }
+        let change = LiveResize(target, current: current, completion: completion)
+        liveResize = change
+        guard changeLayout(target, now: .now) else { return fail(.cancelled) }
+        receiverInstalled = false
+        confirmedDisplay = nil
+        coveredCapture = true
+        presentationDeadline = deadline
+        captureTimeout?.cancel()
+        captureTimeout = Task { [weak self, weak change] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            guard let self, let change, self.liveResize === change, !Task.isCancelled else { return }
+            self.captureTimeout = nil
+            await self.recoverResize(change, unavailable: nil)
+        }
+        await video.join()
+        guard liveResize === change, !change.retiring else { return }
+        guard current(), authorized, phase == .waiting, video.drained,
+              transport === engine, ContinuousClock.now < deadline else { return fail(.cancelled) }
+        video.reservedRenderer = renderer
+        do { try await engine.resize(target, replacing: previous) }
+        catch {
+            if liveResize === change, !change.retiring { fail(.integrity) }
+        }
+    }
+
+    private func finishResizeIfPresented() {
+        guard let change = liveResize, !change.retiring, phase == .active, receiverInstalled else { return }
+        guard change.current(), authorized, video.isVisible, change.target.matchesTarget(layout),
+              confirmedDisplay?.layout == layout else { return fail(.cancelled) }
+        captureTimeout?.cancel()
+        captureTimeout = nil
+        liveResize = nil
+        change.completion(true)
+    }
+
+    /// A timeout can initiate cleanup, but cannot authorize a reconnect.
+    /// Require a verified release on the original control stream first.
+    private func recoverResize(_ change: LiveResize, unavailable: DesktopProtectedTransport.Unavailable?) async {
+        guard liveResize === change, !change.retiring else { return }
+        guard change.current(), authorized, let engine = transport,
+              phase == .waiting, !engine.terminalFailure else { return fail(.cancelled) }
+        change.retiring = true
+        captureTimeout?.cancel()
+        captureTimeout = nil
+        presentationDeadline = nil
+        let clean: Bool
+        if let unavailable {
+            clean = await engine.retireIfUnavailable(unavailable)
+        } else {
+            clean = await engine.retireResize(change.target)
+        }
+        guard liveResize === change else { return }
+        if !clean { releaseFailureStage = await engine.releaseFailureStage }
+        guard liveResize === change, clean, change.current(), authorized, transport === engine
+        else { return fail(.cancelled) }
+        video.retire()
+        await joinControl()
+        await video.join()
+        guard liveResize === change else { return }
+        guard video.drained, phase == .waiting, authorized, change.current() else { return fail(.cancelled) }
+        returnEnded = nil
+        seal()
+        phase = .recovering
+        change.completion(false)
+    }
+
     /// Called after the release barrier. No fresh input, decoder callbacks
     /// or saved frames may outlive the attachment that authorized release.
     func finishPause(_ session: DesktopProtectedSession, resizing: Bool) async -> Bool {
@@ -542,6 +686,10 @@ import RFBTransport
                         try self.beginCoveredCapture(generation: epoch)
                         self.metrics?.mark(.coveredCapture)
                     case .alternateSize(let size):
+                        if let change = self.liveResize {
+                            await self.recoverResize(change, unavailable: .geometry(size))
+                            return
+                        }
                         guard let target, let engine = self.transport else { throw CancellationError() }
                         await self.finishUnavailable(.geometry(size), engine: engine, target: target,
                                                      handoff: self.pendingHandoff)
@@ -549,12 +697,20 @@ import RFBTransport
                         guard self.phase == .waiting, self.coveredCapture, !self.receivedVideo,
                               self.confirmedDisplay == nil, let deadline = self.presentationDeadline,
                               ContinuousClock.now < deadline else { throw CancellationError() }
+                        if let change = self.liveResize {
+                            guard !change.retiring, change.current(), change.target.matchesTarget(display.layout)
+                            else { throw CancellationError() }
+                        }
                         self.layout = display.layout
                         self.confirmedDisplay = display
                         self.metrics?.mark(.layoutConfirmed)
                         self.coveredCapture = false
                         if let target { self.attachConfirmedDisplay(display, to: target) }
                     case .decoderUnavailable(let display):
+                        if let change = self.liveResize, self.confirmedDisplay == display {
+                            await self.recoverResize(change, unavailable: .decoder(display))
+                            return
+                        }
                         guard let target, let engine = self.transport, self.confirmedDisplay == display,
                               self.phase == .waiting, self.receivedVideo, !self.committed else {
                             throw CancellationError()
@@ -624,8 +780,9 @@ import RFBTransport
                                                   viewer: viewer, session: session, first: target.first)
                 guard !Task.isCancelled, self.confirmedDisplay == display else { return }
                 self.inputOwner = session as? DesktopProtectedSession
-                if self.inputOwner != nil { self.cursorClock.attach() }
+                if self.inputOwner != nil && self.liveResize == nil { self.cursorClock.attach() }
                 self.receiverInstalled = true
+                self.finishResizeIfPresented()
             } catch {
                 guard !Task.isCancelled, self.generation == source.generation else { return }
                 // The old viewer can disappear while the Mac owns a display.
@@ -972,7 +1129,14 @@ import RFBTransport
         guard phase == .waiting, presentationAllowed, receivedVideo, frame.attempt == owner.attempt, frame.generation == generation,
               frame.layout == layout, frame.attached, frame.complete, frame.displayed else { return }
         guard authorized, stream != nil else { return stop() }
-        guard let deadline = presentationDeadline, now < deadline else { return fail(.unknown) }
+        guard let deadline = presentationDeadline, now < deadline else {
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA
+            // The live resize timer owns cleanup. A late receipt must not
+            // short-circuit its release checks or commit the new size.
+            if liveResize != nil { return }
+#endif
+            return fail(.unknown)
+        }
         let visible = reveal()
         // Applying the viewport can synchronously retire the owner or replace
         // the surface. Never revive the old phase or commit a requested save.
@@ -984,6 +1148,9 @@ import RFBTransport
         pendingHandoff = nil
 #endif
         phase = .active
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA
+        if liveResize != nil { return finishResizeIfPresented() }
+#endif
         if !committed {
             committed = true
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
@@ -1038,6 +1205,7 @@ import RFBTransport
     private func seal(preserveControl: Bool = false) {
         video.reservedRenderer = nil
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
+        liveResize = nil
         retireInput()
         retireCoveredCapture()
 #endif
@@ -1116,7 +1284,8 @@ import RFBTransport
 
     /// The coordinator owns the SSH parent, including any concurrent Files
     /// transfer. A losing opener may retire only its freshly obtained child.
-    static func withReplacement(on parent: DesktopSSHSession, owner: Owner, isCurrent: () -> Bool,
+    static func withReplacement(on parent: DesktopSSHSession, owner: Owner,
+                                forResizeGreeting: Bool = false, isCurrent: () -> Bool,
                                 accept: (DirectDesktopSSHTunnel) -> Bool) async throws {
         func current() -> Bool {
             !Task.isCancelled && parent.id == owner.parent && parent.macID == owner.mac &&
@@ -1124,7 +1293,8 @@ import RFBTransport
         }
         guard current() else { throw CancellationError() }
         let next = try await parent.openDesktopStream()
-        guard current(), next.session === parent, next.remote.isActive, next.bridge.isActive, accept(next) else {
+        guard current(), next.session === parent,
+              forResizeGreeting || (next.remote.isActive && next.bridge.isActive), accept(next) else {
             guard await next.closeStream() else { throw DesktopKeyFailure.retirement }
             throw CancellationError()
         }

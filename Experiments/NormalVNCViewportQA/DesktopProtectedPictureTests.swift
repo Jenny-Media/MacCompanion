@@ -224,6 +224,21 @@ struct PictureVectors: Decodable {
             let result: Result
             let records, cornerClick: String?
         }
+        struct VirtualRestart: Decodable {
+            let listenerUnavailableMS, settleMS: Int
+            let greetingRetryMS, manualRetryStages: [Int]
+        }
+        struct LiveVirtualResize: Decodable {
+            struct Change: Decodable {
+                let previous, next: UInt64
+                let pixels: [Int]
+            }
+            let switches: [Change]
+            let firstVirtualGeneration: UInt64
+            let deadlineMS, maxConcurrentRequests, verifiedReconnectLimit: Int
+        }
+        let liveVirtualResize: LiveVirtualResize
+        let virtualRestart: VirtualRestart
         let virtualReconnect: [String: VirtualReconnect]
         struct ViewerInput: Decodable {
             let capacity: Int

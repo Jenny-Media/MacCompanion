@@ -471,8 +471,17 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
                               DirectAppLockV1.shared.canAccess, DirectClientPlatformV1.sessionAvailable else { throw CancellationError() }
                         viewer.finishMirrorCleanup()
                     }
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                    // Local release can finish before macOS accepts another
+                    // Screen Sharing viewer. Never stack this on a cleanup wait.
+                    if cleanupDeadline == nil, let request, request.resizingVirtual {
+                        try await Task.sleep(for: HighPerformanceStartup.VirtualResize.settle)
+                        guard viewer.canReplacePending(standard, preset: request.preset),
+                              request.policy.eligibility() == request.selection else { throw CancellationError() }
+                    }
+#endif
                     try Task.checkCancellation()
-                    guard generation == token, previous?.running != true, viewer.connectionForegroundAvailable, DirectAppLockV1.shared.canAccess,
+                    guard generation == token, viewer.session === standard, previous?.running != true, viewer.connectionForegroundAvailable, DirectAppLockV1.shared.canAccess,
                           DirectClientPlatformV1.sessionAvailable else { throw CancellationError() }
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
                     measurement?.mark(.sshStart)

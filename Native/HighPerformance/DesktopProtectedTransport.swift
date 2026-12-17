@@ -61,6 +61,8 @@ import RFBTransport
     private let report: Handler
     private let ended: @MainActor @Sendable () -> Void
     @MainActor private final class Configuration {
+        var expectedGeneration: UInt64 = 2
+        var requested: HighPerformanceLayout?
         var ready = false
         var covered = false
         var display: Display?
@@ -134,6 +136,9 @@ import RFBTransport
                 guard live() else { throw Failure.retired }
                 switch stage {
                 case let .cursor(rectangles, revision):
+                    // Cursor messages between two virtual layouts have no
+                    // current coordinate space. Never replay them on the new one.
+                    if configuration.requested != nil && configuration.display == nil { return }
                     guard let display = configuration.display else { throw Failure.invalidHandshake }
                     try await report(.cursor(display, rectangles, revision))
                 case .desktop: try await report(.desktop)
@@ -162,8 +167,9 @@ import RFBTransport
                     configuration.display = display
                     try await report(.display(display))
                 case let .virtualDisplay(width, height, generation, stream, source, preciseScroll):
+                    let layout = configuration.requested ?? layout
                     guard !layout.mirror, configuration.ready, configuration.covered, configuration.display == nil,
-                          generation == 2, source != 0, width == layout.width, height == layout.height
+                          generation == configuration.expectedGeneration, source != 0, width == layout.width, height == layout.height
                     else { throw Failure.invalidHandshake }
                     let confirmed = HighPerformanceLayout(id: UUID(), width: layout.width, height: layout.height,
                         scale: layout.scale, landscape: layout.landscape)
@@ -217,12 +223,13 @@ import RFBTransport
                             }
                             // Evaluate the reply with the original orientation
                             // and scale. It never replaces the requested layout.
+                            let requested = self.configuration.requested ?? self.layout
                             let candidate = HighPerformanceLayout(id: UUID(), width: Int(size.width),
-                                height: Int(size.height), scale: self.layout.scale, landscape: self.layout.landscape)
+                                height: Int(size.height), scale: requested.scale, landscape: requested.landscape)
                             guard self.current(), self.configuration.ready, self.configuration.covered,
                                   self.configuration.display == nil, self.picture == nil,
                                   self.configuration.alternate == nil, self.layout.isPendingMirror || candidate.fitsFixedProfile,
-                                  candidate.width != self.layout.width || candidate.height != self.layout.height
+                                  candidate.width != requested.width || candidate.height != requested.height
                             else { throw Failure.invalidHandshake }
                             self.configuration.alternate = size
                             try await self.report(.alternateSize(size))
@@ -293,6 +300,25 @@ import RFBTransport
             await close()
             throw failure
         }
+    }
+
+    /// The viewer has fenced ordinary input and drained held releases.
+    /// Keep the channel and sockets, but revoke every old decoder callback.
+    func resize(_ target: HighPerformanceLayout, replacing prior: Display) async throws {
+        guard current(), consumed, retirement == nil, !terminalFailure,
+              let picture, picture.active, !prior.layout.mirror, target.fitsFixedProfile,
+              !target.matchesTarget(prior.layout), configuration.display == prior,
+              prior.generation == configuration.expectedGeneration, prior.generation < .max,
+              configuration.alternate == nil, unavailableDecoder == nil else { throw Failure.retired }
+        configuration.display = nil
+        configuration.expectedGeneration += 1
+        configuration.requested = target
+        self.picture = nil
+        picture.revoke()
+        await Task.detached(priority: .userInitiated) { picture.stop() }.value
+        guard current(), retirement == nil else { throw Failure.retired }
+        try await session.resizeProtectedDisplay(stream: prior.stream, source: prior.source,
+            generation: prior.generation, width: UInt16(target.width), height: UInt16(target.height))
     }
 
     /// A layout is supplied by a separate authority. Never construct a
@@ -419,7 +445,17 @@ import RFBTransport
         return await retire(check: nil, presented: display, resizing: resizing)
     }
 
-    private func retire(check: Unavailable?, presented: Display? = nil, resizing: Bool = false) async -> Bool {
+    func retireResize(_ target: HighPerformanceLayout) async -> Bool {
+        guard retirement == nil, current(), !terminalFailure,
+              configuration.requested == target else { return false }
+        if let display = configuration.display {
+            return await retirePresented(display, resizing: true)
+        }
+        return await retire(check: nil, pendingResize: configuration.expectedGeneration)
+    }
+
+    private func retire(check: Unavailable?, presented: Display? = nil, resizing: Bool = false,
+                        pendingResize: UInt64? = nil) async -> Bool {
         if let retirement {
             _ = await retirement.value
             return false
@@ -441,7 +477,9 @@ import RFBTransport
             case .portOccupied, .silent:
                 safe = await session.retireBeforeCapture(portOccupied: check == .portOccupied)
             case nil:
-                if let presented {
+                if let pendingResize {
+                    safe = await session.retirePendingResize(generation: pendingResize)
+                } else if let presented {
                     safe = await session.retireConfirmedDisplay(stream: presented.stream, source: presented.source,
                                                                resizing: resizing)
                 } else {

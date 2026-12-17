@@ -32,6 +32,12 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) NSInteger videoChangeFailureStage;
 @property(nonatomic, readonly) BOOL requiresTrackpadConfirmation;
 - (BOOL)consumeTrackpadRelease;
+@property(nonatomic, readonly) BOOL supportsLiveVirtualResize;
+/// A YES result is a presented replacement. NO authorizes one verified
+/// reconnect after clean retirement. Other failures end the session.
+- (BOOL)resizeVirtualDisplayInViewer:(CompanionVNCViewer *)viewer pixels:(CGSize)pixels
+                          landscape:(BOOL)landscape completion:(void (^)(BOOL presented))completion
+    NS_SWIFT_NAME(resizeVirtualDisplay(in:pixels:landscape:completion:));
 /// Complete only after retirement. No login or new transport is supplied here.
 - (BOOL)retireForVideoChangeToVirtualSize:(BOOL)virtualSize completion:(void (^)(BOOL))completion
     NS_SWIFT_NAME(retireForVideoChange(toVirtualSize:completion:));
@@ -169,6 +175,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCRecoveryPhase) {
 /// Positive only during the connection handler for a fresh virtual request.
 @property(nonatomic, readonly) NSInteger freshVideoPreset;
 @property(nonatomic, readonly) BOOL freshVideoMirror;
+/// The user confirmed a size change on a protected virtual desktop.
+@property(nonatomic, readonly) BOOL restartingProtectedVirtualDisplay;
 /// The SSH query has consumed the original child. Keep the path check
 /// through first presentation even if Standard now owns the viewer.
 @property(nonatomic, copy, nullable) BOOL (^videoStartupCheck)(void);

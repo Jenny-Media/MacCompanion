@@ -108,7 +108,7 @@ import RFBTransport
     var waitingForReplacementVirtualImage: Bool { false }
     var waitingForVirtualStartupImage: Bool { established && !desktopFrameReady }
     func expiredVirtualDisplayHandoffStage(atTime now: TimeInterval) -> Int { 0 }
-    // Mirror and other sizes can be chosen through a deliberate reconnect.
+    // Protected virtual changes have their own confirmation and delivery path.
     // Never imply that a Standard live-resize command can be sent here.
     var desktopSizeAvailable: Bool { false }
     var desktopDisplayLayout: [AnyHashable: Any]! {
@@ -155,6 +155,63 @@ import RFBTransport
               !policy.replacement.stagesReplacement || eligibility.admitsVideo,
               presentedDisplay != nil, !localPointerInteractionActive, activeScroll == nil else { return false }
         return ordinaryControlInputAvailable && !returnRequested && displayChange == nil
+    }
+
+    private var resizing = false
+    var supportsLiveVirtualResize: Bool {
+        recoveryPolicy?.replacement.stagesReplacement == true && presentedDisplay?.layout.mirror == false
+    }
+
+    func resizeVirtualDisplay(in viewer: CompanionVNCViewer, pixels: CGSize, landscape: Bool,
+                              completion: @escaping (Bool) -> Void) -> Bool {
+        guard supportsLiveVirtualResize, videoChangeAvailable, viewer.session === self,
+              viewer.connectionForegroundAvailable, let policy = recoveryPolicy,
+              let selection = policy.eligibility(), selection.admitsVideo,
+              let width = Int(exactly: pixels.width), let height = Int(exactly: pixels.height) else { return false }
+        let target = HighPerformanceLayout(id: UUID(), width: width, height: height, scale: 2, landscape: landscape)
+        guard target.fitsFixedProfile, !target.matchesTarget(startup.layout) else { return false }
+        // Preflight while the old binding can still perform a normal release.
+        guard let renderer = startup.video.makeRenderer(target) else {
+            return retireForVideoChange(toVirtualSize: true) { [weak self] clean in
+                if clean { completion(false) }
+                else { self?.stateHandler?("Disconnected", ["failureStage": self?.videoChangeFailureStage ?? 123]) }
+            }
+        }
+        let deadline = ContinuousClock.now + policy.budget
+        let current: DesktopProtectedTransport.Current = { [weak self, weak viewer] in
+            guard let self, let viewer, viewer.session === self, viewer.connectionForegroundAvailable,
+                  self.resizing, !self.interrupted, !self.reviewing, self.stopDrain == nil,
+                  self.backgroundDrain == nil, policy.ownsConnection() else { return false }
+            return policy.eligibility() == selection
+        }
+        resizing = true
+        presentationMetrics?.finish(.displayChange)
+        invalidate()
+        changeTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            guard let self, self.resizing, self.writer != nil else { return }
+            self.startup.fail(.cancelled)
+        }
+        displayChange = Task { [weak self] in
+            guard let self else { return }
+            await joinInput()
+            changeTimeout?.cancel()
+            changeTimeout = nil
+            guard current(), !retired, held.releases(for: nil).isEmpty else { return startup.fail(.cancelled) }
+            cursor = DesktopProtectedCursor()
+            await startup.resizeVirtualDisplay(target, renderer: renderer, from: self, until: deadline,
+                                               current: current) { [weak self] presented in
+                guard let self, self.resizing else { return }
+                self.resizing = false
+                self.displayChange = nil
+                if presented {
+                    self.displayLayoutHandler?(self.desktopDisplayLayout)
+                    self.publishCursor()
+                } else { self.returnRequested = true }
+                completion(presented)
+            }
+        }
+        return true
     }
 
     func retireForVideoChange(toVirtualSize virtualSize: Bool, completion: @escaping (Bool) -> Void) -> Bool {
@@ -281,7 +338,7 @@ import RFBTransport
     private var held = Held()
 
     var composedTextReady: Bool {
-        running && !inputOnly && !displayHandoffInputBlocked && !interrupted && !reviewing &&
+        running && !resizing && !inputOnly && !displayHandoffInputBlocked && !interrupted && !reviewing &&
             startup.inputDisplay(for: self) != nil
     }
     var ordinaryControlInputAvailable: Bool { reservation == nil && composedTextReady }
@@ -508,6 +565,9 @@ import RFBTransport
         interrupted = true
         presentationMetrics?.finish(.interruption)
         invalidate()
+        // A later foreground notification must never revive an interrupted
+        // confirmation, even if it arrives before the next media callback.
+        if resizing { startup.fail(.cancelled) }
     }
     func resumeInputAfterInterruption() { interrupted = false }
     func joinInput() async { await writer?.value }
@@ -523,12 +583,13 @@ import RFBTransport
     }
     private func presentedSessionEnded() {
         guard backgroundDrain == nil, stopDrain == nil else { return }
+        let stage = resizing ? videoChangeFailureStage : 142
         stop(releaseInput: false)
         Task { [weak self] in
             guard let self else { return }
             await stopDrain?.value
             guard videoSurfaceHandler != nil, recoveryPolicy?.ownsConnection() == true else { return }
-            stateHandler?("Disconnected", ["failureStage": 142])
+            stateHandler?("Disconnected", ["failureStage": stage])
         }
     }
     func retire() {
@@ -544,6 +605,7 @@ import RFBTransport
 
     private func stop(releaseInput: Bool) {
         guard stopDrain == nil else { return }
+        resizing = false
         releasedSelection = nil
         changeTimeout?.cancel()
         changeTimeout = nil

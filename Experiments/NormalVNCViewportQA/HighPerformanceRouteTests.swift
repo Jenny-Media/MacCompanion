@@ -206,6 +206,54 @@ import UIKit
         XCTAssertEqual(trial.standards, 0)
     }
 
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA
+    func testLiveSizesRequireFreshPresentationEvenWhenReturningToOriginalPixels() throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
+        let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
+        let rule = vectors.iosTransportQA.liveVirtualResize
+        let trial = try Trial(Self.publicKey())
+        try trial.configure()
+        try trial.ready()
+        trial.video()
+        trial.present()
+        let start = trial.start
+        let initial = start.layout
+        var prior = initial
+        var media = rule.firstVirtualGeneration
+        let control = start.generation
+        for change in rule.switches {
+            XCTAssertEqual(change.previous, media)
+            XCTAssertEqual(change.next, media + 1)
+            media = change.next
+            guard change.pixels.count == 2 else { return XCTFail("Expected a width and height") }
+            let target = Start.Layout(id: UUID(), width: change.pixels[0], height: change.pixels[1], scale: 2,
+                                      landscape: change.pixels[0] >= change.pixels[1])
+            XCTAssertTrue(start.changeLayout(target, now: trial.time))
+            XCTAssertFalse(start.changeLayout(prior, now: trial.time))
+            start.authenticatedVideo(generation: control, layoutID: prior.id, now: trial.time)
+            trial.present()
+            XCTAssertFalse(start.policyAllowsInput)
+            trial.video()
+            for stale in [prior, initial] {
+                let frame = Start.Presentation(attempt: start.owner.attempt, generation: control, layout: stale,
+                                               attached: true, complete: true, displayed: true)
+                start.simulatePresentation(frame, now: trial.time) { XCTFail("Repeated save") }
+                XCTAssertFalse(start.policyAllowsInput)
+            }
+            trial.present()
+            XCTAssertTrue(start.policyAllowsInput)
+            XCTAssertEqual(start.generation, control)
+            XCTAssertEqual(start.layout, target)
+            prior = target
+        }
+        XCTAssertTrue(prior.matchesTarget(initial))
+        XCTAssertNotEqual(prior.id, initial.id)
+        XCTAssertEqual(trial.submits, 1)
+        XCTAssertEqual(trial.saves, 1)
+        XCTAssertEqual(trial.standards, 0)
+    }
+#endif
+
     func testCapabilityRequiresExactPositiveEvidence() throws {
         for row in try cases().capability {
             let result: String

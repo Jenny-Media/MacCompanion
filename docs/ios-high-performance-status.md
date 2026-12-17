@@ -1599,15 +1599,28 @@ revocation and Live Activity continuity remain open.
 ### Confirmed display changes
 
 The protected viewer exposes the confirmed single display after presentation.
-It uses the existing size menu and requires a deliberate reconnect for a
-different size. The current size needs no new stream. Changes to Mirror and
-Trackpad & Keyboard also require confirmation. A new transfer without a
-warning, stale size, owner replacement or access loss invalidates a request.
-The viewer waits for protected release, closed media sockets and drained
-input and video. It rechecks ownership, path, access and the requested
-size. The device trial can then reconnect for a confirmed virtual size
-change without waiting for the physical display to light up between
-sessions. This is not evidence of physical display or speaker recovery.
+The rotation shortcut and Desktop Size menu ask before changing the
+virtual desktop. The current size needs no request. An eligible High
+Performance session requests another size on its existing protected
+connection, keeping SSH and the media sockets open. A turn or fold alone
+does nothing to the remote desktop. A stale prompt leaves the current
+desktop running. A fold after confirmation cannot change the target.
+
+The viewer keeps a bounded preview when available. It blocks input while
+the old picture drains and waits for the Mac to confirm the requested
+layout and a new protected video source. Only a complete presentation
+for that layout enables input and saves the size. Successful live changes
+do not run the login or connected callbacks again.
+
+If the renderer cannot be reserved, the requested layout or decoder is
+unavailable, or the new picture misses its nine-second deadline, a clean
+release can authorize one reconnect. This includes closing media sockets,
+draining input and video, and checking the owner, access, path, confirmed
+size and any active transfer again. An interrupted change, broken
+verification or uncertain release stops the switch. The physical display
+need not light up between virtual sizes. Verify display and speaker
+restoration separately after disconnecting.
+
 Mirror waits for a new nonvirtual layout and matching Standard picture.
 Trackpad & Keyboard has no picture, so the trial asks the user to confirm
 that the Mac's screen is back on after release. Losing ownership or
