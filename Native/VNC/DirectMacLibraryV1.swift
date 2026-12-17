@@ -1067,7 +1067,8 @@ struct DirectMacEditorV1: View {
             .sheet(item: $sshSheet, onDismiss: { refreshSelectedKey() }) { selection in
                 switch selection {
                 case .shortcuts:
-                    DirectMacShortcutsSheet(macName: name, family: mac?.family ?? .unknown, custom: $customShortcuts)
+                    DirectMacShortcutsSheet(macName: name, family: mac?.family ?? .unknown,
+                                            displayMode: desktopSize == 0 ? .mirror : .virtual, custom: $customShortcuts)
                         .dynamicTypeSize(dynamicTypeSize)
                 case .keys(let mac): TerminalKeySettings(mac: mac)
                 case .install(let mac): TerminalKeyInstallView(mac: mac, changed: { refreshSelectedKey() })

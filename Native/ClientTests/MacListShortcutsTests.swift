@@ -55,16 +55,36 @@ import XCTest
         XCTAssertEqual(VNCSessionPreferences.appShortcuts(from: Data("bad".utf8)), DirectMacShortcuts())
     }
 
-    func testSecondSwipeIsOptionalAndFullSwipeAlwaysUsesFirst() throws {
+    func testOnlyOneEnabledActionAllowsFullSwipe() throws {
         let legacy = try JSONDecoder().decode(DirectMacDisplayShortcuts.self, from: Data(#"{"left":"mirror"}"#.utf8))
         XCTAssertEqual(legacy.leftActions(.desktop), .init(.mirror))
         XCTAssertEqual(legacy.rightActions(.trackpad), .init(.trackpad))
         let pair = DirectMacSwipeShortcuts(.mirror, second: .virtual)
+        XCTAssertFalse(DirectMacSwipeShortcuts(.disabled).allowsFullSwipe)
+        XCTAssertTrue(DirectMacSwipeShortcuts(.terminal).allowsFullSwipe)
+        XCTAssertFalse(pair.allowsFullSwipe)
+        XCTAssertFalse(pair.choosingFirst(.virtual).allowsFullSwipe)
         XCTAssertEqual(pair.choosingFirst(.virtual), .init(.virtual, second: .mirror))
         XCTAssertEqual(pair.choosingFirst(.terminal), .init(.terminal, second: .virtual))
         XCTAssertEqual(pair.choosingFirst(.disabled), .init(.disabled))
         XCTAssertNil(DirectMacSwipeShortcuts(.terminal, second: .terminal).second)
         XCTAssertNil(DirectMacSwipeShortcuts(.terminal, second: .disabled).second)
+    }
+
+    func testSavedDisplayPreviewFollowsMacWithoutRewritingOrCollapsingPairs() {
+        let shortcuts = DirectMacShortcuts(left: .init(.desktop, second: .virtual),
+                                           right: .init(.terminal, second: .desktop))
+        let mirror = shortcuts.preview(for: .mirror)
+        XCTAssertEqual(mirror.tap, .mirror)
+        XCTAssertEqual(mirror.left, .init(.mirror, second: .virtual))
+        XCTAssertEqual(mirror.right, .init(.terminal, second: .mirror))
+        let virtual = shortcuts.preview(for: .virtual)
+        XCTAssertEqual(virtual.tap, .virtual)
+        XCTAssertEqual(virtual.left, shortcuts.left)
+        XCTAssertFalse(virtual.left.allowsFullSwipe)
+        XCTAssertEqual(virtual.right, .init(.terminal, second: .virtual))
+        XCTAssertEqual(shortcuts.tap, .desktop)
+        XCTAssertEqual(shortcuts.right.second, .desktop)
     }
 
     func testResetAcrossFullLibraryLeavesEachMacDisplayAndSharedActionsAlone() throws {

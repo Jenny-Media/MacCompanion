@@ -602,9 +602,13 @@ inside Connection Options and preserves a saved Mac’s default display mode.
 Display mode changes ask for confirmation and fully
 retire the native/SSH owner before reconnecting with the active transient login.
 
-On iOS, My Macs offers both display modes as direct launch choices in Connect
-and in Tap & Swipe Shortcuts. Existing Screen Sharing shortcuts use the Mac's
-saved display setting. An explicit launch applies to that session and remembers
+On iOS, My Macs offers Mirror Mac Screen and Virtual Display directly in
+Connect and in Tap & Swipe Shortcuts. The default tap and older Screen Sharing
+assignments still follow each Mac's saved display setting. App Settings shows
+these as Saved Display until replaced. A Mac's editor previews the actual mode.
+New shortcut choices only offer the two explicit display modes, Terminal,
+Trackpad & Keyboard, and None for a single swipe. An explicit display launch
+applies to that session and remembers
 the last virtual size separately from mirroring. Gesture display overrides
 stay on the device. Shared Mac records use the Screen Sharing fallback, and
 local backups carry the overrides and virtual size as optional preferences.
@@ -628,13 +632,18 @@ including disabled swipes, explicit display modes and second actions, remain
 custom. Optional iCloud sync still carries per-Mac primary connection choices.
 The app defaults and the choice to follow them stay local.
 
-Each swipe direction on a saved Mac has one shortcut by default. In Tap &
-Swipe Shortcuts, add a second shortcut to reveal two buttons with a partial
-swipe. A full swipe always runs the first shortcut. Selecting the second
-action as the first swaps them. Choosing None for the first disables that
-direction and clears its second shortcut. The preview follows the same
-rules without connecting. Second shortcuts stay on this device and travel
-with local backups.
+Both editors show Tap in the center and each swipe on the edge it reveals.
+Paired shortcuts appear side by side in the same order as on the My Macs row.
+Narrow layouts use icons for pairs. At large text sizes each gesture gets
+its own row. Try It Here previews the gestures without connecting, including
+when a Mac follows app defaults.
+
+Each direction works independently. None disables the swipe. With one
+shortcut, swipe partway to reveal it or fully to open it. Choose Add Second
+Shortcut to make both partial and full swipes reveal two actions. Tap one
+to open it. Tap either tile in the editor to change it, swap positions or
+remove it. Removing one restores full swipe for the remaining shortcut.
+Second shortcuts stay on this device and travel with local backups.
 
 Virtual creation allows twenty seconds for layout, then up to thirty seconds for
 the first complete image while it continues to make progress. The image wait

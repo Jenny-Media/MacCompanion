@@ -84,8 +84,12 @@ enum DirectMacLaunchAction: String, Codable, CaseIterable, Identifiable {
     var displayMode: DirectDesktopLaunchMode? {
         switch self { case .mirror: .mirror; case .virtual: .virtual; default: nil }
     }
+    func preview(for mode: DirectDesktopLaunchMode) -> Self {
+        self == .desktop ? .init(.desktop, displayMode: mode) : self
+    }
     var title: String {
         switch self {
+        case .desktop: "Saved Display"
         case .mirror: "Mirror Mac Screen"
         case .virtual: "Virtual Display"
         default: fallback.title
@@ -100,11 +104,12 @@ enum DirectMacLaunchAction: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-/// The first action is always the full-swipe destination. An optional
-/// second action is local to the device, like an explicit display mode.
+/// The first action sits at the outside edge. Only a single shortcut can
+/// launch on full swipe. A pair always requires an explicit selection.
 struct DirectMacSwipeShortcuts: Codable, Equatable {
     let first: DirectMacLaunchAction
     let second: DirectMacLaunchAction?
+    var allowsFullSwipe: Bool { first != .disabled && second == nil }
 
     init(_ first: DirectMacLaunchAction, second: DirectMacLaunchAction? = nil) {
         self.first = first
@@ -115,6 +120,14 @@ struct DirectMacSwipeShortcuts: Codable, Equatable {
         // Choosing the existing second action swaps the pair.
         Self(action, second: action == second ? first : second)
     }
+
+    // For display only. A legacy shortcut follows the Mac's display setting.
+    // Keep both buttons if a legacy pair currently opens the same mode.
+    func preview(for mode: DirectDesktopLaunchMode) -> Self {
+        let outer = first.preview(for: mode)
+        let inner = second?.preview(for: mode)
+        return outer == inner ? self : Self(outer, second: inner)
+    }
 }
 
 /// A complete set of choices for My Macs. Only an explicit Mac customization
@@ -123,6 +136,11 @@ struct DirectMacShortcuts: Codable, Equatable {
     var tap: DirectMacLaunchAction = .desktop
     var left = DirectMacSwipeShortcuts(.terminal)
     var right = DirectMacSwipeShortcuts(.trackpad)
+
+    func preview(for mode: DirectDesktopLaunchMode) -> Self {
+        Self(tap: tap.preview(for: mode),
+             left: left.preview(for: mode), right: right.preview(for: mode))
+    }
 
     var isValid: Bool {
         tap != .disabled && left == .init(left.first, second: left.second)
