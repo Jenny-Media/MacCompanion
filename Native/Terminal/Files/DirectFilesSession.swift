@@ -182,6 +182,12 @@ private final class DirectFilesBackgroundObservation: @unchecked Sendable {
     private var connectionLease: UUID?
     #endif
     var isBorrowed: Bool { connection?.parent != nil }
+    // A standalone attempt can fail before a key or account is available.
+    // Leave an existing Files borrow and its diagnostics alone.
+    func beginStandaloneAttempt() {
+        guard !busy, phase != .ready, !isBorrowed else { return }
+        clearRouteDetails()
+    }
     func reportConnectionRecovery(_ reason: ConnectionRecovery.Reason, message: String, presentedIdentity: TerminalSecretStore.HostIdentity? = nil) {
         statusMessage = nil
         connectionRecovery = .init(reason: reason, message: message, presentedIdentity: presentedIdentity)

@@ -287,6 +287,7 @@ import RFBTransport
             let failure: Failure
             if !current() || retirement != nil { failure = .retired }
             else if let known = error as? Failure { failure = known }
+            else if error is MacAuthenticator.InvalidKeyResponse { failure = .key }
             else if case VNCProtocolError.authenticationFailed = error { failure = .denied }
             else { failure = .invalidHandshake }
             await close()

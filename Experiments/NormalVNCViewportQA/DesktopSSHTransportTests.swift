@@ -23,6 +23,13 @@ import Darwin
 private final class DesktopSSHRecord: @unchecked Sendable {
     private let lock = NSLock()
     private var values = [String: Int]()
+    private var challenge: (@Sendable () -> Void)?
+    func holdChallenge(_ send: @escaping @Sendable () -> Void) { lock.withLock { challenge = send } }
+    var challengeHeld: Bool { lock.withLock { challenge != nil } }
+    func deliverChallenge() {
+        let send = lock.withLock { defer { challenge = nil }; return challenge }
+        send?()
+    }
     func add(_ key: String, by amount: Int = 1) { lock.lock(); values[key, default: 0] += amount; lock.unlock() }
     func count(_ key: String) -> Int { lock.lock(); defer { lock.unlock() }; return values[key, default: 0] }
 }
@@ -157,7 +164,7 @@ private final class DesktopStandardPicture: @unchecked Sendable {
 }
 
 private final class DesktopSyntheticRFB: ChannelInboundHandler, @unchecked Sendable {
-    enum Greeting: Sendable { case normal, empty, version, partial, malformed, securityByte, rejected, silent, denied }
+    enum Greeting: Sendable { case normal, empty, version, partial, malformed, securityByte, rejected, silent, denied, delayedChallenge }
     var greeting: Greeting = .normal
     typealias InboundIn = SSHChannelData
     typealias OutboundOut = SSHChannelData
@@ -225,7 +232,14 @@ private final class DesktopSyntheticRFB: ChannelInboundHandler, @unchecked Senda
                     let start = hex.index(hex.startIndex, offsetBy: i)
                     return UInt8(hex[start..<hex.index(start, offsetBy: 2)], radix: 16)!
                 }
-                send([0, 2, 0, 128] + prime + [UInt8](repeating: 0, count: 127) + [2], context); stage = 2
+                let challenge: [UInt8] = [0, 2, 0, 128] + prime + [UInt8](repeating: 0, count: 127) + [2]
+                stage = 2
+                if greeting == .delayedChallenge {
+                    let channel = context.channel
+                    record.holdChallenge {
+                        channel.writeAndFlush(SSHChannelData(type: .channel, data: .byteBuffer(ByteBuffer(bytes: challenge))), promise: nil)
+                    }
+                } else { send(challenge, context) }
             case 2:
                 guard input.readBytes(length: 256) != nil else { return }
                 record.add("ardExchange")
@@ -1926,7 +1940,7 @@ extension DesktopSSHTransportTests {
         let policy = try JSONDecoder().decode(TransportProfile.self, from: Data(contentsOf: url)).iosTransportQA
         XCTAssertEqual(policy.displayCount, 1)
         XCTAssertEqual(policy.targetFrameRate, 60)
-        XCTAssertEqual(policy.sessions.count, 5)
+        XCTAssertEqual(policy.sessions.count, 7)
         for (name, expected) in policy.sessions.sorted(by: { $0.key < $1.key }) {
             try await exerciseIntegratedSession(name, expected: expected)
         }
@@ -1935,7 +1949,7 @@ extension DesktopSSHTransportTests {
     func testIntegratedHandshakeCannotAuthorizeMedia() async throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
         let policy = try JSONDecoder().decode(TransportProfile.self, from: Data(contentsOf: url)).iosTransportQA
-        XCTAssertEqual(policy.afterLogin.count, 8)
+        XCTAssertEqual(policy.afterLogin.count, 10)
         for (name, response) in policy.afterLogin.sorted(by: { $0.key < $1.key }) {
             let outcome = response.events.contains("desktop") ? "withheld" : "protocol"
             try await exerciseIntegratedSession(name, expected: .init(query: 27, login: 398, outcome: outcome),
@@ -1956,10 +1970,12 @@ extension DesktopSSHTransportTests {
         switch name {
         case "sameKeyRejected", "ownerRevoked", "differentPort", "observeOnly", "sessionSelection",
              "noDisplayCommand", "noProtectedOffer", "noCapabilities", "cancelAfterLogin", "sshLostAfterLogin",
-             "mediaBeforeProtection":
+             "mediaBeforeProtection", "legacyResize", "setupUpdateBudget":
             body = reply
         case "changedKey": body = try makePublicKeyQuery().reply
         case "invalidLength": body = [0, 0, 32, 1]
+        case "invalidTerminator": body = Array(reply.dropLast()) + [1]
+        case "invalidDER": body = [0, 0, 0, 8, 1, 0, 0, 0, 0, 1, 0, 0]
         default: return XCTFail("Unknown transport case")
         }
         let afterLogin = try boundary.map { boundary in
@@ -2036,6 +2052,10 @@ extension DesktopSSHTransportTests {
                         // The ordinary RFB update request can follow the media request.
                         let media = policy.initialViewer + policy.initialUpdate
                         XCTAssertEqual(setup.components(separatedBy: media).count, 2)
+                    case "legacyResize", "setupUpdateBudget":
+                        // Neither update may wait for pixel bytes or the ten-second
+                        // setup timeout. The latter is exactly 16 MiB before headers.
+                        try await wait("Rejected setup update: " + name) { stages.ended }
                     case "mediaBeforeProtection":
                         try await wait("Video setup arrived before protected control") { stages.ended }
                         let stopped = await adapter.setupForTesting
@@ -2069,6 +2089,7 @@ extension DesktopSSHTransportTests {
                 case .invalidHandshake: outcome = "protocol"
                 }
                 XCTAssertEqual(outcome, expected.outcome, name)
+                if expected.outcome == "key" { XCTAssertEqual(DirectDesktopSSHTunnel.failureStage(reason), 122, name) }
             }
             XCTAssertEqual(stages.events, boundary?.events ?? (expected.login == 398 ? ["key"] : []), name)
             try await wait("Direct transport did not retire") { counter.snapshot.closed }
@@ -2283,7 +2304,8 @@ extension DesktopSSHTransportTests {
         var damaged = try packet(last, 1)
         damaged[damaged.count - 1] ^= 1
         try udp.send(damaged, port: 5901)
-        try udp.send(packet(last, 2), port: 5900)
+        let misrouted = try packet(last, 2)
+        try udp.send(misrouted, port: 5900)
         if sources.count > 1 {
             XCTAssertEqual(sources.dropLast().count, profile.beforeLast)
             for source in sources.dropLast() { try udp.send(packet(source, 3), port: 5901) }
@@ -2295,7 +2317,8 @@ extension DesktopSSHTransportTests {
         XCTAssertEqual(peer.displayRequests, 0, name)
         XCTAssertEqual(startup.coveredCapture, sources.count > 1, name)
         checkCovered()
-        try udp.send(packet(last, 5), port: 5901)
+        // The wrong socket cannot consume the last source's first valid index.
+        try udp.send(misrouted, port: 5901)
         if expected == 0 {
             try await Task.sleep(for: .milliseconds(30))
         } else {
@@ -2641,6 +2664,12 @@ extension DesktopSSHTransportTests {
         try await coordinatorLaunch("fresh", vectors: vectors, retryAfterClose: true)
     }
 
+    func testChangedPathBeforeStandardChallengeDoesNotSubmitLogin() async throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
+        let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
+        try await coordinatorLaunch("standardOnly", vectors: vectors, phoneTrial: true, interruption: .beforeChallenge)
+    }
+
     func testChangedPathDuringStandardFallbackRefusesFirstPicture() async throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
         let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
@@ -2673,7 +2702,7 @@ extension DesktopSSHTransportTests {
         try await coordinatorLaunch("fresh", vectors: vectors, phoneTrial: true, interruption: .revokedPicture)
     }
 
-    private enum StartupInterruption { case duringQuery, revokedPicture }
+    private enum StartupInterruption { case duringQuery, revokedPicture, beforeChallenge }
     private enum MirrorHandoff: Equatable, Sendable {
         case busy(Int), pathChanged, cancelRetry, changeDuringRetry, stop(DesktopSyntheticRFB.Greeting)
     }
@@ -2749,6 +2778,7 @@ extension DesktopSSHTransportTests {
         case "keyMismatch": ssh.keyProbe = (query, try makePublicKeyQuery().reply)
         default: ssh.keyProbe = (query, reply)
         }
+        if interruption == .beforeChallenge { ssh.replacementGreeting = { _ in .delayedChallenge } }
         if interruption == .duringQuery { ssh.keyProbe = (query, [0, 0, 1]) }
         if retryAfterClose {
             ssh.returnProbe = (query, reply)
@@ -2881,6 +2911,17 @@ extension DesktopSSHTransportTests {
         }
         do {
             connect()
+            if interruption == .beforeChallenge {
+                try await wait("Standard waiting for ARD") { ssh.record.challengeHeld }
+                state.pathGeneration = nil
+                ssh.record.deliverChallenge()
+                try await wait("Rejected stale login") { state.ends == 1 && !viewer.session.running }
+                XCTAssertEqual(ssh.record.count("ardExchange"), 0)
+                XCTAssertEqual(ssh.record.count("forward"), 2)
+                XCTAssertEqual(state.ready, 0)
+                try await finish()
+                return
+            }
             if interruption == .duringQuery {
                 try await wait("Partial Screen Sharing query") { ssh.record.count("keyQuery") == 1 }
                 await viewer.background()
@@ -3927,12 +3968,12 @@ extension DesktopSSHTransportTests {
         }
     }
 
-    private enum Interruption { case exitWithHeldInput, inputFailure, backgroundDuringSwitch }
+    private enum Interruption { case exitWithHeldInput, inputFailure, inputFailureWithTransfer, backgroundDuringSwitch, backgroundInPlaceholder }
 
     func testProtectedExitAndInterruptedWritesAndSwitch() async throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
         let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
-        for scenario in [Interruption.exitWithHeldInput, .inputFailure, .backgroundDuringSwitch] {
+        for scenario in [Interruption.exitWithHeldInput, .inputFailure, .inputFailureWithTransfer, .backgroundDuringSwitch, .backgroundInPlaceholder] {
             try await checkProtectedStartup("switchLargerText", vectors: vectors, exercise: .transition,
                                             phoneTrial: true, interruption: scenario)
         }
@@ -4017,7 +4058,10 @@ extension DesktopSSHTransportTests {
             XCTAssertEqual(peer.inputs, vectors.iosTransportQA.viewerRecovery.releaseInputIndices.count)
             return
         }
-        if interruption == .inputFailure {
+        if interruption == .inputFailure || interruption == .inputFailureWithTransfer {
+            gate.files = interruption == .inputFailureWithTransfer
+            viewer.filesTransferActiveHandler = { gate.files }
+            defer { viewer.filesTransferActiveHandler = nil }
             original.observePresentedEnd()
             viewer.disconnectHandler = { gate.ends += 1 }
             defer { viewer.disconnectHandler = nil }
@@ -4025,6 +4069,14 @@ extension DesktopSSHTransportTests {
             original.videoSurface?.layer.removeFromSuperlayer()
             await original.joinInput()
             await original.stopDrain?.value
+            if gate.files {
+                try await wait("Media ended while Files is active") { viewer.value(forKey: "deferredDisplayFailure") != nil || gate.ends != 0 }
+                XCTAssertEqual(gate.ends, 0)
+                viewer.finishDeferredDisplayFailureAfterFiles()
+                XCTAssertEqual(gate.ends, 0)
+                gate.files = false
+                viewer.finishDeferredDisplayFailureAfterFiles()
+            }
             try await wait("Writer reports unexpected end") { gate.ends == 1 }
             try assertRetry(viewer, stage: 142)
             return
@@ -4127,6 +4179,16 @@ extension DesktopSSHTransportTests {
                 XCTAssertFalse(viewer.testAccept(prompt))
             }
             try await wait("Staged change finished") { gate.ends > 0 }
+            if interruption == .backgroundInPlaceholder {
+                XCTAssertEqual(gate.starts, 1)
+                viewer.prepareConnection(with: CompanionVNCSession())
+                await viewer.background()
+                viewer.foregrounded()
+                try assertRetry(viewer, stage: 123)
+                XCTAssertEqual(gate.starts, 1)
+                XCTAssertEqual(gate.ends, 2)
+                return
+            }
             XCTAssertFalse(gate.waiting)
         } else if trial.accepted {
             try await wait("Independent restoration check") { gate.waiting || gate.ends > 0 }
@@ -4401,7 +4463,12 @@ extension DesktopSSHTransportTests {
                 XCTAssertEqual(startup.layout.width, layout.width)
                 XCTAssertEqual(startup.layout.height, layout.height)
                 XCTAssertFalse(startup.acceptsVideo(source))
-                if name == "resumeCancelled" { await viewer.background() }
+                if name == "resumeCancelled" {
+                    // Return in the same turn before the wake/close task
+                    // can publish its terminal callback.
+                    viewer.background(completion: {})
+                    viewer.foregrounded()
+                }
             }
             if expected.presented {
                 XCTAssertTrue(next.ordinaryControlInputAvailable)

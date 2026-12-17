@@ -128,6 +128,9 @@ final class DesktopControlStream: Sendable {
         private var connecting = false
         private var openCompletion: Completion<SocketAddress>?
         private var readRequest: Read?
+        // A record or cursor can span multiple short reads. Only the
+        // parser's next empty boundary grants a new idle wait and budget.
+        private var partialExpiry: Instant?
         private var presented = false
         private var writeRequest: (expiry: Instant, completion: Completion<Void>)?
         private var input = ByteBuffer()
@@ -305,8 +308,9 @@ final class DesktopControlStream: Sendable {
                 return completion.resume(throwing: Failure.bounds)
             }
             guard readRequest == nil else { return completion.resume(throwing: Failure.overlap) }
+            if betweenRecords { partialExpiry = nil }
             readRequest = Read(count: exact ? count : min(chunkLimit, count), exact: exact, betweenRecords: betweenRecords,
-                               expiry: .now + budget, completion: completion)
+                               expiry: partialExpiry ?? (.now + budget), completion: completion)
             deliver()
             requestMore()
             schedule()
@@ -321,6 +325,9 @@ final class DesktopControlStream: Sendable {
             }
             if input.readableBytes == 0 { input = ByteBuffer() }
             else { input.discardReadBytes() }
+            if request.betweenRecords || (presented && partialExpiry == nil && !request.exact) {
+                partialExpiry = .now + budget
+            }
             readRequest = nil
             request.completion.resume(returning: data)
         }

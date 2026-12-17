@@ -670,6 +670,7 @@ struct DirectFilesView: View {
             if contextBlocked && session.busy { session.message = "A transfer is still running for " + session.account + ". Finish or cancel it before opening another account." }
         }
         guard accessAllowed(), sessionAvailable(), !session.busy, !session.isClosed, !session.macRemoved else { return }
+        if contextProvider == nil { session.beginStandaloneAttempt() }
         guard contextProvider == nil || context?.isCurrent() == true else {
             session.message = "Reconnect your Mac session, then reopen Files."
             return

@@ -52,7 +52,18 @@
      private let tcp: any RFBConnection
      /// Whether the connection was injected by the host instead of the default
      /// direct TCP path. Apple's High Performance media mode needs UDP
-@@ -684,6 +715,25 @@
+@@ -637,6 +668,10 @@
+     private var knownAppleDisplayLayout: [AppleDisplayInfo] = []
+     /// Set from a FramebufferUpdate header until the update is handed on.
+     private var readingFramebufferUpdate = false
++    // The ordinary parser retains every rectangle until the whole update
++    // is complete. Charge headers and payloads before reading any bytes.
++    private var setupUpdateRemaining: Int?
++    private var physicalExtent: (width: UInt16, height: UInt16)?
+     /// The answer timeout passed while an update was being read: adopt the
+     /// switch once that update is handed on, so it keeps the old geometry.
+     private var unansweredAppleDisplaySwitchDue = false
+@@ -684,6 +719,25 @@
      private let requiresProtectedHighPerformance: Bool
      private var probeVideoRTP: UInt64 = 0
      private var probeDatagrams: UInt64 = 0
@@ -78,7 +89,7 @@
      public var probeCounts: (Bool, Bool, UInt64, UInt64, UInt64) {
          (verifiedMediaControl, sentAppleMediaServerConfiguration && sentProtectedMediaKeys,
           probeDatagrams, probeVideoRTP, UInt64(appleMediaUnprotectFailures))
-@@ -694,8 +744,73 @@
+@@ -694,8 +748,73 @@
      private var sentProtectedMediaKeys = false
  
      private func requireProtectedInput() throws {
@@ -153,7 +164,7 @@
      }
      private var appleEncryptedControlChannel: AESCBCChannel?
      private var appleMediaComCryptionChannel: AppleComCryptionChannel?
-@@ -1053,43 +1168,33 @@
+@@ -1053,43 +1172,33 @@
  
      // MARK: - Init
  
@@ -221,7 +232,7 @@
          self.runtimeEnvironment = environment
          self.probeSecurityPolicy = securityPolicy
          self.directKeyCheck = directKeyCheck
-@@ -1118,9 +1223,9 @@
+@@ -1118,9 +1227,9 @@
          self.rctlEnabled = environment["ROOTSHELL_VNC_DISABLE_RCTL"] != "1"
          self.rateControlEnabled = !preferFullQualityVideo
              && environment["ROOTSHELL_VNC_DISABLE_RATE_CONTROL"] != "1"
@@ -233,7 +244,7 @@
          // Suppress the cursor shape encodings once, here, before anything is
          // derived from the list. `preferredEncodings` is caller-supplied and
          // the default list carries the portable shapes, so a host that builds
-@@ -1185,7 +1290,147 @@
+@@ -1185,7 +1294,147 @@
          let receive: @Sendable (borrowing ProtectedVideoBatch) -> Void
          let retire: @Sendable () -> Void
      }
@@ -372,8 +383,8 @@
 +
 +    private var inputSize: (pixelWidth: UInt16, pixelHeight: UInt16)? {
 +        if mirroring {
-+            guard activeDisplayReady else { return nil }
-+            return (primaryMirror?.width ?? fbWidth, primaryMirror?.height ?? fbHeight)
++            guard activeDisplayReady, let physicalExtent else { return nil }
++            return (primaryMirror?.width ?? physicalExtent.width, primaryMirror?.height ?? physicalExtent.height)
 +        }
 +        guard let size = lastSentRemoteDisplaySize else { return nil }
 +        return (size.pixelWidth, size.pixelHeight)
@@ -381,7 +392,7 @@
      private var boundVideoOffer = false
  
      public func installProtectedVideo(
-@@ -1193,16 +1438,354 @@
+@@ -1193,22 +1442,372 @@
          receive: @escaping @Sendable (borrowing ProtectedVideoBatch) -> Void,
          retire: @escaping @Sendable () -> Void
      ) throws {
@@ -545,8 +556,9 @@
 +        // Only a reply against a validated catalogue can have a stream
 +        // smaller than its monitor rectangles. A fresh layout has no such authority.
 +        let selected = primaryMirror != nil && long(10) != UInt32.max
-+        let extentWidth = selected ? fbWidth : word(6)
-+        let extentHeight = selected ? fbHeight : word(8)
++        guard let physicalExtent else { throw rejected(.originalState) }
++        let extentWidth = selected ? physicalExtent.width : word(6)
++        let extentHeight = selected ? physicalExtent.height : word(8)
 +        var origins = [Int]()
 +        var monitors = Set<Data>()
 +        var catalogue = [MirrorMonitor]()
@@ -599,7 +611,7 @@
 +                      count == primary.monitors.count, monitors == primary.monitors
 +                else { throw rejected(.displayState) }
 +                if !selected {
-+                    guard mirrorScale == nil, word(6) == fbWidth, word(8) == fbHeight
++                    guard mirrorScale == nil, word(6) == physicalExtent.width, word(8) == physicalExtent.height
 +                    else { throw rejected(.originalSize) }
 +                    return
 +                }
@@ -612,11 +624,11 @@
 +                mirrorScale = primary.scale
 +                return
 +            }
-+            guard word(6) == fbWidth, word(8) == fbHeight else { throw rejected(.originalSize) }
++            guard word(6) == physicalExtent.width, word(8) == physicalExtent.height else { throw rejected(.originalSize) }
 +            if mirroring {
 +                let singleStream = appleMediaDisplayCount == 1 && activeAppleMediaTilesPerFrame == 1
 +                let scale = count == 1 && singleStream ? Self.nativeScale(
-+                    width: fbWidth, height: fbHeight, pointsX: Int(word(2)), pointsY: Int(word(4))) : nil
++                    width: physicalExtent.width, height: physicalExtent.height, pointsX: Int(word(2)), pointsY: Int(word(4))) : nil
 +                if hasPhysicalLayout {
 +                    guard let scale, mirrorScale == scale else { throw rejected(.displayState) }
 +                    return
@@ -632,7 +644,7 @@
 +                        width: word(p + 14) - word(p + 10), height: word(p + 12) - word(p + 8), scale: scale,
 +                        pointWidth: word(2), pointHeight: word(4), monitors: monitors, catalogue: catalogue)
 +                } else {
-+                    alternateSize = AlternateSize(width: fbWidth, height: fbHeight)
++                    alternateSize = AlternateSize(width: physicalExtent.width, height: physicalExtent.height)
 +                }
 +            }
 +            hasPhysicalLayout = true
@@ -738,7 +750,24 @@
      }
  
      private var protectedMediaReady: Bool {
-@@ -1219,8 +1802,26 @@
+         !disconnectRequested && !isDisconnecting && !terminalDisconnectHandled &&
+         verifiedMediaControl && protectedEpoch.confirmed && sentProtectedMediaKeys &&
+         sentAppleMediaServerConfiguration && udpChannels.count == 2 && pendingAdoptions == 0
++    }
++
++    private var negotiatedRoutes: [AppleMediaSRTPDecryptor.Route] {
++        guard udpChannels.count == 2, appleMediaFeedbackRoutes.count == 1,
++              let video = appleMediaFeedbackRoutes.first, video.streamIndex == 1 else { return [] }
++        var routes = [AppleMediaSRTPDecryptor.Route(channel: ObjectIdentifier(udpChannels[1]),
++                                                    payload: 100, context: video.receiveContext)]
++        if let audio = appleMediaAudioFeedbackRoute {
++            routes.append(.init(channel: ObjectIdentifier(udpChannels[0]), payload: 101, context: audio.receiveContext))
++        }
++        return routes
+     }
+
+     private func acceptsMediaRoute(_ packet: Data, _ context: AppleSRTPContext, _ channel: PosixUDPChannel) -> Bool {
+@@ -1219,8 +1818,26 @@
              guard udpChannels[1] === channel, appleMediaFeedbackRoutes.count == 1,
                    appleMediaFeedbackRoutes[0].streamIndex == 1,
                    appleMediaFeedbackRoutes[0].receiveContext === context else { return false }
@@ -767,7 +796,7 @@
          case 101:
              return udpChannels[0] === channel && appleMediaAudioFeedbackRoute?.receiveContext === context
          default:
-@@ -1363,6 +1964,9 @@
+@@ -1363,6 +1980,9 @@
  
          // Perform handshake
          try await performHandshake()
@@ -777,7 +806,7 @@
          handshakeComplete = true
          milestones?.add("RFB handshake complete")
          connectionEstablishedNanos = DispatchTime.now().uptimeNanoseconds
-@@ -2221,14 +2825,149 @@
+@@ -2221,14 +2841,149 @@
      }
  
      /// Disconnect from the server.
@@ -928,7 +957,18 @@
          // A second disconnect must not leave the first one waiting.
          finishVirtualDisplayRelease(confirmed: false)
          isDisconnecting = true
-@@ -2652,7 +3391,11 @@
+@@ -2639,6 +3394,10 @@
+             name: name
+         )
+
++        if requiresProtectedHighPerformance {
++            guard physicalExtent == nil else { throw ProtectedControlEpoch.invalid }
++            physicalExtent = (width, height)
++        }
+         self.fbWidth = width
+         self.fbHeight = height
+         usesDeferredAppleDisplayLayout = width == 0 || height == 0
+@@ -2652,7 +3411,11 @@
  
          // High Performance answers the Mac's session question after
          // an account login too. Unread, the question was taken for screen data.
@@ -941,7 +981,7 @@
          if appleSessionPreference == .separateSession, !announcesSessionChoice {
              log.info("Separate session wanted, but the Mac asks no session question; connecting to the screen")
          }
-@@ -2807,6 +3550,7 @@
+@@ -2807,6 +3570,7 @@
              do {
                  if acceptedAppleMediaStream, hasEncryptedAppleMediaControl {
                      try await drainAppleMediaControlRecord()
@@ -949,16 +989,20 @@
                      continue
                  }
  
-@@ -2996,7 +3740,7 @@
+@@ -2996,7 +3760,11 @@
          guard count >= 0 else {
              throw VNCProtocolError.protocolViolation("Negative read length")
          }
 -        guard count <= TCPConnection.maxExactReadBytes else {
++        if let remaining = setupUpdateRemaining {
++            guard count <= remaining else { throw ProtectedControlEpoch.invalid }
++            setupUpdateRemaining = remaining - count
++        }
 +        guard count <= Self.maxExactReadBytes else {
              throw VNCProtocolError.protocolViolation(
                  "Server demanded a \(count)-byte read; refusing "
                      + "(stream desynchronized or hostile)")
-@@ -3030,7 +3774,13 @@
+@@ -3030,7 +3798,13 @@
              try await fillDecryptedControlBuffer(channel: channel)
              return consumeControlBuffer(min(controlBufferedCount, maxCount))
          }
@@ -973,7 +1017,7 @@
          noteControlChannelActivity(byteCount: data.count)
          return data
      }
-@@ -3055,20 +3805,20 @@
+@@ -3055,20 +3829,20 @@
      /// Framebuffer payloads scale with the negotiated screen, so the limit
      /// does too: twice the current full-screen raw size, floored generously
      /// for the pre-ServerInit window and mid-negotiation format changes, and
@@ -998,7 +1042,7 @@
      }
  
      /// Cursors, cursor caches, and cut text are small auxiliary payloads.
-@@ -3089,7 +3839,8 @@
+@@ -3089,7 +3863,8 @@
      /// its turn comes: a stateful cipher's records must reach the wire in the
      /// order they were encrypted, even across actor reentrancy or a
      /// transport that suspends before writing.
@@ -1008,7 +1052,7 @@
          if controlSendInFlight {
              await withCheckedContinuation { controlSendWaiters.append($0) }
          }
-@@ -3103,6 +3854,9 @@
+@@ -3103,6 +3878,9 @@
          }
          if let encryptedWriteFailure { throw encryptedWriteFailure }
  
@@ -1018,7 +1062,7 @@
          var wire = try build()
          if let channel = standardStreamChannel {
              // The plaintext switch command leads the first encrypted write.
-@@ -3117,6 +3871,11 @@
+@@ -3117,6 +3895,11 @@
          guard !wire.isEmpty else { return }
          let chainsCipherState = standardStreamChannel != nil || appleMediaComCryptionChannel != nil
          do {
@@ -1030,7 +1074,45 @@
              try await tcp.send(wire)
          } catch {
              if chainsCipherState {
-@@ -4098,6 +4857,16 @@
+@@ -3223,20 +4006,22 @@
+
+     private func handleFramebufferUpdate() async throws {
+         readingFramebufferUpdate = true
+-        defer { readingFramebufferUpdate = false }
++        if requiresProtectedHighPerformance { setupUpdateRemaining = 16 * 1024 * 1024 - 1 }
++        defer { readingFramebufferUpdate = false; setupUpdateRemaining = nil }
+         // padding(1) + numberOfRectangles(2) = 3 bytes
+         let headerData = try await readControlChannel(exactly: 3)
+         let rectCount = UInt16(headerData[headerData.startIndex + 1]) << 8
+                       | UInt16(headerData[headerData.startIndex + 2])
+
+         var rectsWithData: [(FramebufferRect, Data)] = []
+-        rectsWithData.reserveCapacity(Int(rectCount))
++        rectsWithData.reserveCapacity(min(Int(rectCount), 4096))
+         var pendingResize: FramebufferRect?
+         var classicAppleDisplayLayout: [AppleDisplayInfo] = []
+         var completeAppleDisplayLayout: [AppleDisplayInfo]?
+         var emittedLayoutEvent = false
+
+-        for _ in 0..<rectCount {
++        for index in 0..<rectCount {
++            if requiresProtectedHighPerformance && index >= 4096 { throw ProtectedControlEpoch.invalid }
+             let rectData = try await readControlChannel(exactly: FramebufferRect.wireSize)
+             var reader = MessageReader(data: rectData)
+             let rect = try FramebufferRect(reader: &reader)
+@@ -3319,9 +4104,11 @@
+                 pixelData = try await readControlChannel(exactly: 4)
+
+             case .desktopSize:
++                if requiresProtectedHighPerformance { throw rejected(.displayState) }
+                 pixelData = Data()
+
+             case .extendedDesktopSize:
++                if requiresProtectedHighPerformance { throw rejected(.displayState) }
+                 // ExtendedDesktopSize is not payload-free: one count byte and
+                 // three padding bytes are followed by 16 bytes per screen.
+                 // Consume it in full or the next RFB message begins mid-layout.
+@@ -4098,6 +4885,16 @@
                      pending.append(ClientMessage.setEncodings(encodings).serialize())
                      noteAdvertisedEncodings(encodings)
                      log.debug("Queued SetEncodings (\(encodings.count) encodings)")
@@ -1047,7 +1129,7 @@
                      if !pending.isEmpty {
                          try await sendClientPayload(pending)
                          pending = Data()
-@@ -4365,7 +5134,8 @@
+@@ -4365,7 +5162,8 @@
                  "Apple AVC message 2 accepted offer lengths "
                      + "audio=\(lengths[0]) video=\(lengths[1]) video2=\(lengths[2])")
          }
@@ -1057,7 +1139,7 @@
          guard !sentAppleMediaPostAnswerViewerInfo else { return }
          let viewerInfo = appleMediaStreamConfiguration(localPort: appleMediaConfigurationUDPPort())
          try await sendAppleMediaControlPayload(viewerInfo)
-@@ -4374,17 +5144,24 @@
+@@ -4374,17 +5172,24 @@
  
      }
  
@@ -1087,7 +1169,7 @@
          do {
              log.info(
                  "Initial Apple video source live; applying coalesced staged virtual display "
-@@ -4392,9 +5169,7 @@
+@@ -4392,9 +5197,7 @@
                      + "\(pendingRemoteDisplaySize.pixelHeight)")
              try await sendAppleVirtualDisplaySize(pendingRemoteDisplaySize)
          } catch {
@@ -1098,7 +1180,7 @@
          }
      }
  
-@@ -4512,6 +5287,8 @@
+@@ -4512,6 +5315,8 @@
      }
  
      private func handleAppleMediaDisplayInfo2(_ payload: Data) async throws {
@@ -1107,7 +1189,15 @@
          emitAppleRemoteSessionState(
              from: payload,
              source: "High Performance 0x451")
-@@ -5397,7 +6174,11 @@
+@@ -5148,6 +5953,7 @@
+     /// resend that same understood control message with the new dimensions;
+     /// this keeps the existing media session and decoder timeline intact.
+     private func acceptFramebufferResize(width: UInt16, height: UInt16) async throws {
++        guard !requiresProtectedHighPerformance else { throw rejected(.displayState) }
+         guard width > 0, height > 0 else { return }
+         guard width != fbWidth || height != fbHeight else { return }
+
+@@ -5397,7 +6203,11 @@
          pendingRemoteDisplaySize = nil
          let controlPrefix = holdAbsoluteControlForDisplayChange()
          do {
@@ -1120,7 +1210,7 @@
          } catch {
              fbWidth = previousWidth
              fbHeight = previousHeight
-@@ -5446,7 +6227,7 @@
+@@ -5446,7 +6256,7 @@
      /// Get the Mac ready to remove this viewer's virtual display the moment
      /// the connection closes, with its display awake. A Mac that removes one
      /// while its display sleeps can fail to bring the physical display back.
@@ -1129,7 +1219,7 @@
          guard sentAppleVirtualDisplay, handshakeComplete,
                !isDisconnecting, !terminalDisconnectHandled,
                !virtualDisplayReleaseRequested else { return }
-@@ -5463,8 +6244,20 @@
+@@ -5463,8 +6273,20 @@
              // itself, and SetEncodings wakes its display.
              let encodings = ClientMessage.setEncodings(
                  appleMediaPostAcceptEncodings()).serialize()
@@ -1152,7 +1242,7 @@
              return
          }
  
-@@ -5749,10 +6542,11 @@
+@@ -5749,10 +6571,11 @@
      }
  
      private func sendAppleMediaControlPayload(
@@ -1165,7 +1255,7 @@
                  if requiresProtectedHighPerformance {
                      guard verifiedMediaControl, protectedEpoch.confirmed, protectedEpoch.cipher === channel,
                            appleMediaClientPacketID < UInt32.max - 1 else { throw ProtectedControlEpoch.invalid }
-@@ -5772,7 +6566,7 @@
+@@ -5772,7 +6595,7 @@
              }
              return
          }
@@ -1174,7 +1264,7 @@
          let payload = try build()
          dumpAppleMediaClientRecordIfRequested(payload)
  
-@@ -5838,33 +6632,198 @@
+@@ -5838,33 +6661,198 @@
          appleEncryptedControlChannel = try AESCBCChannel(sendKey: key, recvKey: key)
      }
  
@@ -1374,7 +1464,7 @@
              protectedEpoch.invalidate()
              revokeProtectedMedia()
              throw error
-@@ -6025,7 +6984,7 @@
+@@ -6025,7 +7013,7 @@
               AppleFileTransferProtocol.uploadRequestMessageType,
               AppleFileTransferProtocol.dragMessageType,
               AppleFileTransferProtocol.fileCopyMessageType:
@@ -1383,7 +1473,18 @@
          default:
              return
          }
-@@ -6368,7 +7327,15 @@
+@@ -6219,8 +7207,10 @@
+             case .copyRect:
+                 pixelDataLength = 4
+             case .desktopSize:
++                if requiresProtectedHighPerformance { throw rejected(.displayState) }
+                 pixelDataLength = 0
+             case .extendedDesktopSize:
++                if requiresProtectedHighPerformance { throw rejected(.displayState) }
+                 guard offset + ExtendedDesktopSizePayload.headerWireSize
+                         <= appleDecryptedRFBBuffer.endIndex else { return false }
+                 pixelDataLength = ExtendedDesktopSizePayload.wireSize(
+@@ -6368,7 +7358,15 @@
          if requiresProtectedHighPerformance {
              guard let session = appleSessionKey else { throw ProtectedControlEpoch.invalid }
              revokeProtectedMedia()
@@ -1400,7 +1501,7 @@
              boundVideoOffer = true
              appleInputEncryptionKey = inputKey
              appleMediaComCryptionChannel = protectedEpoch.cipher
-@@ -7246,6 +8213,15 @@
+@@ -7246,6 +8244,15 @@
              sentProtectedMediaKeys = true
          }
          sentAppleMediaServerConfiguration = true
@@ -1416,7 +1517,7 @@
          milestones?.add("Media configuration sent")
          log.debug("Sent Apple media server configuration message length=\(configuration.count)")
      }
-@@ -7418,6 +8394,8 @@
+@@ -7418,6 +8425,8 @@
          pixelWidth: Int,
          pixelHeight: Int
      ) -> Int {
@@ -1425,7 +1526,7 @@
          // A Mac encodes one picture in mode 5 whatever the offer asks for.
          if effectiveAppleMediaBandwidthProfile == .constrained {
              return 1
-@@ -7490,6 +8468,7 @@
+@@ -7490,6 +8499,7 @@
          let entersThroughMessageOne = !acceptedAppleMediaStream
          if requiresProtectedHighPerformance,
             entersThroughMessageOne || !verifiedMediaControl || !protectedEpoch.confirmed {
@@ -1433,7 +1534,7 @@
              milestones?.add("Media setup without protected offer")
              throw VNCProtocolError.protocolViolation("The Mac did not negotiate protected media control")
          }
-@@ -7533,6 +8512,9 @@
+@@ -7533,6 +8543,9 @@
          log.debug("Opening symmetric media sockets")
          if requiresProtectedHighPerformance {
              try await startAppleMediaStreamUDPIfNeeded(bindings: bindings)
@@ -1443,7 +1544,7 @@
          } else {
              await openAppleMediaUDPOrReportUnavailable(bindings: bindings)
          }
-@@ -7825,6 +8807,9 @@
+@@ -7825,6 +8838,9 @@
          }
          let channel: PosixUDPChannel
          if let datagramProvider {
@@ -1453,7 +1554,16 @@
              milestones?.add("Opening direct UDP")
              let fd = try await datagramProvider(
                  appleMediaRemoteHost,
-@@ -7929,7 +8914,7 @@
+@@ -7876,7 +8892,7 @@
+                             datagrams,
+                             from: channel)
+                     } else {
+-                        let decryptedBatch = decryptor.decryptBatch(datagrams)
++                        let decryptedBatch = decryptor.decryptBatch(datagrams, from: channel)
+                         await self?.handleAppleMediaDecryptedBatch(
+                             decryptedBatch,
+                             from: channel)
+@@ -7929,7 +8945,7 @@
          _ datagrams: [PosixUDPDatagram],
          from channel: PosixUDPChannel
      ) {
@@ -1462,7 +1572,7 @@
          let processingStart = DispatchTime.now().uptimeNanoseconds
          for datagram in datagrams {
              handleAppleMediaUDPDatagram(
-@@ -7952,7 +8937,7 @@
+@@ -7952,7 +8968,7 @@
          _ batch: AppleMediaSRTPDecryptor.DecryptedBatch,
          from channel: PosixUDPChannel
      ) {
@@ -1471,7 +1581,16 @@
          let items = batch.items
          guard !items.isEmpty else { return }
          let generationMatches = batch.generation == appleMediaSRTPDecryptorGeneration
-@@ -8387,7 +9372,20 @@
+@@ -8232,7 +9248,7 @@
+         }
+         appleMediaSRTPDecryptorGeneration = appleMediaSRTPDecryptor.configure(
+             contexts: appleMediaSRTPContexts,
+-            expectsSRTP: appleMediaExpectsSRTP)
++            expectsSRTP: appleMediaExpectsSRTP, routes: negotiatedRoutes)
+         log.debug(
+             "Configured \(appleMediaSRTPContexts.count) Apple media SRTP receive contexts, "
+                 + "videoFeedbackRoutes=\(appleMediaFeedbackRoutes.count)")
+@@ -8387,7 +9403,20 @@
      private func emitAppleMediaRTPBatch(_ packets: [(data: Data, displayIndex: Int?)]) {
          guard !packets.isEmpty else { return }
          if requiresProtectedHighPerformance {
@@ -1493,7 +1612,35 @@
              let video = packets.compactMap { packet -> Data? in
                  guard packet.displayIndex == 0, let header = parseAppleMediaRTPHeader(packet.data),
                        header.payloadType == 100, receiver.sources.contains(header.ssrc) else { return nil }
-@@ -8628,6 +9626,20 @@
+@@ -8456,7 +9485,7 @@
+
+         if isAppleMediaRTCPPacket(datagram) {
+             handleAppleMediaServerSenderReport(
+-                datagram,
++                datagram, channel: channel,
+                 arrivalNanos: arrivalNanos)
+             if !requiresProtectedHighPerformance { continuation?.yield(.udpDatagram(datagram)) }
+             return
+@@ -8484,7 +9513,9 @@
+         }
+
+         // Fast path: SSRC already bound to a context.
++        let routes = negotiatedRoutes
+         if let context = appleMediaSRTPContextBySSRC[ssrc],
++           routes.contains(where: { $0.allows(datagram, on: channel, using: context) }),
+            let packet = try? context.unprotect(datagram) {
+             guard acceptsMediaRoute(packet, context, channel) else { return }
+             bindAppleMediaFeedbackRouteIfAvailable(
+@@ -8499,7 +9530,7 @@
+         }
+
+         // Otherwise find the context whose key authenticates this SSRC.
+-        for context in appleMediaSRTPContexts {
++        for context in appleMediaSRTPContexts where routes.contains(where: { $0.allows(datagram, on: channel, using: context) }) {
+             if let packet = try? context.unprotect(datagram) {
+                 guard acceptsMediaRoute(packet, context, channel) else { return }
+                 appleMediaSRTPContextBySSRC[ssrc] = context
+@@ -8628,6 +9659,20 @@
              if updateAppleMediaReceptionStats(
                  ssrc: header.ssrc,
                  sequence: header.sequenceNumber) {
@@ -1514,7 +1661,7 @@
                  appleRCTLAudioPacketsReceived &+= 1
                  appleRCTLTotalBytesReceived &+= UInt64(max(0, wireByteCount))
                  startAppleMediaAudioRTCPFeedbackLoop()
-@@ -8662,10 +9674,7 @@
+@@ -8662,10 +9707,7 @@
              * appleMediaDisplayCount
          if !completedInitialAppleMediaNegotiation,
             appleMediaVideoSSRCChannels.count >= requiredInitialSources {
@@ -1526,6 +1673,27 @@
          }
          if let awaitedGeneration = appleDisplayReconfigurationGeneration,
             appleMediaGenerationTracker.generation >= awaitedGeneration,
+@@ -9124,7 +10166,7 @@
+     /// Parse the server's SRTCP Sender Report to capture the LSR/DLSR round-trip
+     /// timestamp the server needs to estimate RTT.
+     private func handleAppleMediaServerSenderReport(
+-        _ datagram: Data,
++        _ datagram: Data, channel: PosixUDPChannel,
+         arrivalNanos: UInt64
+     ) {
+         var decoded: Data?
+@@ -9132,7 +10174,10 @@
+         if let appleMediaAudioFeedbackRoute {
+             routes.append(appleMediaAudioFeedbackRoute)
+         }
+-        for route in routes {
++        let permitted = negotiatedRoutes
++        for route in routes where permitted.contains(where: {
++            $0.channel == ObjectIdentifier(channel) && $0.context === route.receiveContext
++        }) {
+             if let rtcp = try? route.receiveRTCPContext.unprotect(datagram) {
+                 decoded = rtcp
+                 break
 --- a/Sources/RFBTransport/Connection/PosixUDPChannel.swift
 +++ b/Sources/RFBTransport/Connection/PosixUDPChannel.swift
 @@ -178,7 +178,7 @@
@@ -1724,3 +1892,120 @@
              } catch {
                  log.warning("Failed to configure HEVC format: \(error.localizedDescription)")
              }
+--- a/Sources/RFBTransport/Crypto/MacAuthenticator.swift
++++ b/Sources/RFBTransport/Crypto/MacAuthenticator.swift
+@@ -41,6 +41,9 @@
+         self.password = password
+     }
+
++    /// Reject the key envelope separately from a submitted login.
++    public struct InvalidKeyResponse: Error {}
++
+     /// Whether the security type byte has already been sent by the caller.
+     /// If false, MacAuthenticator will prepend it to the first message.
+     public var securityTypeAlreadySent = false
+@@ -214,13 +217,12 @@
+         log.info("Server RSA response length: \(responseLen)")
+
+         guard (7...8192).contains(responseLen) else {
+-            throw VNCProtocolError.protocolViolation("Unexpected RSA key response length")
++            throw InvalidKeyResponse()
+         }
+         let responseBody = try await connection.read(exactly: Int(responseLen))
+
+         guard responseBody.count >= 7 else {
+-            throw VNCProtocolError.authenticationFailed(
+-                "Mac Auth: server RSA response too short (\(responseBody.count) bytes)")
++            throw InvalidKeyResponse()
+         }
+
+         let versionHigh = UInt16(responseBody[0]) << 8
+@@ -236,14 +238,13 @@
+         log.debug("Server version: \(version), RSA key length: \(keyLen)")
+
+         guard keyLen > 0, 7 + keyLen == responseBody.count, responseBody.last == 0 else {
+-            throw VNCProtocolError.authenticationFailed(
+-                "Mac Auth: invalid RSA key length \(keyLen)")
++            throw InvalidKeyResponse()
+         }
+
+         let derKeyData = responseBody[6..<6 + keyLen]
+-        let rsaKey = try RSAPublicKey(derData: Data(derKeyData))
+-        guard DesktopRSAEnvelope.matches(Data(derKeyData), version: version, key: rsaKey.secKey) else {
+-            throw VNCProtocolError.protocolViolation("Unexpected RSA key size")
++        guard let rsaKey = try? RSAPublicKey(derData: Data(derKeyData)),
++              DesktopRSAEnvelope.matches(Data(derKeyData), version: version, key: rsaKey.secKey) else {
++            throw InvalidKeyResponse()
+         }
+         return (rsaKey, Data(derKeyData))
+     }
+--- a/Sources/RFBTransport/Session/AppleMediaRTPIngress.swift
++++ b/Sources/RFBTransport/Session/AppleMediaRTPIngress.swift
+@@ -83,14 +83,30 @@
+     }
+
+     private let lock = NSLock()
++    // Snapshot the negotiated route with its keys. A packet arriving
++    // on another socket must never consume the correct route's index.
++    struct Route: Sendable {
++        let channel: ObjectIdentifier
++        let payload: UInt8
++        let context: AppleSRTPContext
++
++        func allows(_ data: Data, on socket: PosixUDPChannel, using key: AppleSRTPContext) -> Bool {
++            guard channel == ObjectIdentifier(socket), context === key, data.count >= 12 else { return false }
++            let base = data.startIndex
++            return (data[base] == 0x80 || data[base] == 0x90) && data[base + 1] & 0x7f == payload
++        }
++    }
++
++    private var routes: [Route] = []
+     private var contexts: [AppleSRTPContext] = []
+     private var contextBySSRC: [UInt32: AppleSRTPContext] = [:]
+     private var expectsSRTP = false
+     private var generation: UInt64 = 0
+
+     @discardableResult
+-    func configure(contexts newContexts: [AppleSRTPContext], expectsSRTP: Bool) -> UInt64 {
++    func configure(contexts newContexts: [AppleSRTPContext], expectsSRTP: Bool, routes: [Route] = []) -> UInt64 {
+         lock.lock()
++        self.routes = routes
+         contexts = newContexts
+         contextBySSRC.removeAll(keepingCapacity: true)
+         self.expectsSRTP = expectsSRTP
+@@ -109,6 +125,7 @@
+     @discardableResult
+     func clear() -> UInt64 {
+         lock.lock()
++        routes.removeAll()
+         contexts.removeAll(keepingCapacity: false)
+         contextBySSRC.removeAll(keepingCapacity: false)
+         expectsSRTP = false
+@@ -118,8 +135,9 @@
+         return activeGeneration
+     }
+
+-    func decryptBatch(_ datagrams: [PosixUDPDatagram]) -> DecryptedBatch {
++    func decryptBatch(_ datagrams: [PosixUDPDatagram], from channel: PosixUDPChannel) -> DecryptedBatch {
+         lock.lock()
++        let activeRoutes = routes
+         let activeContexts = contexts
+         let activeGeneration = generation
+         var localBySSRC = contextBySSRC
+@@ -160,6 +178,7 @@
+                 | UInt32(data[base + 11])
+
+             if let cached = localBySSRC[ssrc],
++               activeRoutes.contains(where: { $0.allows(data, on: channel, using: cached) }),
+                let packet = try? cached.unprotect(data) {
+                 items.append(.decrypted(
+                     rtp: packet,
+@@ -171,7 +190,7 @@
+             }
+
+             var matched = false
+-            for context in activeContexts {
++            for context in activeContexts where activeRoutes.contains(where: { $0.allows(data, on: channel, using: context) }) {
+                 if let packet = try? context.unprotect(data) {
+                     localBySSRC[ssrc] = context
+                     newlyBound.append((ssrc, context))

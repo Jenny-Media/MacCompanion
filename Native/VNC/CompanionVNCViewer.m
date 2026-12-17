@@ -106,6 +106,7 @@ static CGRect CompanionVNCNormalizedDisplayRect(NSDictionary *display) {
 @property(nonatomic, copy) NSDictionary *monitorTarget;
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
 @property BOOL requiresVerifiedVirtualLayout;
+@property BOOL protectedSwitch;
 #endif
 @property NSUInteger attempts, outcome, cleanupRemaining, recoveryAttempts;
 @property NSMutableArray<NSNumber *> *observedLayouts;
@@ -255,6 +256,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 @property(nonatomic, readwrite) BOOL freshVideoMirror;
 @property BOOL replacingPendingSession;
 @property NSInteger interruptedVideoStage;
+@property BOOL waitingForInterruptedReturn;
 #endif
 @property BOOL restoringStreamViewport;
 @property BOOL immersiveChrome;
@@ -427,7 +429,13 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     }
     [self restoreSavedDisplay];
     if (self.selectedDisplay) {
-        if (self.displayHandoff.monitorTarget) { [self applyMonitorTarget]; return; }
+        if (self.displayHandoff.monitorTarget) {
+            // The new layout arrives before its first framebuffer. Do not
+            // discard a valid target by comparing it to the previous image.
+            if (![self localMonitorLayoutAvailable] && self.displayViews.count &&
+                [CompanionVNCDisplayPicker displayForTarget:self.displayHandoff.monitorTarget inDisplays:self.displayViews]) return;
+            [self applyMonitorTarget]; return;
+        }
         NSDictionary *replacement = nil;
         for (NSDictionary *display in self.displayViews) {
             if ([display[@"id"] isEqual:self.selectedDisplay[@"id"]]) { replacement = display; break; }
@@ -967,6 +975,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     newAttempt = !self.replacingPendingSession;
     self.videoStartupCheck = nil;
     self.interruptedVideoStage = 0;
+    self.waitingForInterruptedReturn = NO;
 #endif
     if (newAttempt) [self.displayHandoff prepareReplacement];
     self.backgroundRetiredVirtualSource = nil;
@@ -1066,6 +1075,20 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
             && [strong.session.diagnosticCounters[@"probeInterrupted"] boolValue]) return;
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
         if (![strong validateVideoStartup]) return;
+        if (strong.waitingForInterruptedReturn && !owner.running && [state isEqualToString:@"Disconnected"]) {
+            // Recovery has joined the wake and close. End the SSH owner
+            // exactly once, even if foregrounding beat that completion.
+            strong.waitingForInterruptedReturn = NO;
+            [strong retireDisplayModeOwner];
+            if (strong.foreground) {
+                NSInteger stage = strong.interruptedVideoStage;
+                strong.interruptedVideoStage = 0;
+                [strong showConnectionFailureStage:stage];
+            }
+            return;
+        }
+        if (!owner.running && strong.protectedVideo && [stats[@"failureStage"] integerValue] == 142
+            && [strong deferDisplayFailureForFiles:142 workingSizePreset:0]) return;
 #endif
         if (!strong.session.running) [strong retireSessionMenu];
         [strong.connectionProgress recordNativeState:state];
@@ -1617,6 +1640,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
     // The placeholder may still own a key query, or a Standard child may
     // have taken over. Neither can cross an interruption before admission.
+    if (self.displayHandoff.active && self.displayHandoff.protectedSwitch) self.interruptedVideoStage = 123;
     if (self.interruptedVideoStage || self.videoStartupCheck || (self.protectedVideo && self.displayHandoff.active)) {
         if (!self.interruptedVideoStage) self.interruptedVideoStage = 102;
         self.videoStartupCheck = nil;
@@ -1625,8 +1649,10 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         if (completion) completion();
         return;
     }
-    if (self.protectedVideo && self.recoveryPhase == CompanionVNCRecoveryPhaseBackgroundResumable && self.starting)
+    if (self.protectedVideo && self.recoveryPhase == CompanionVNCRecoveryPhaseBackgroundResumable && self.starting) {
         self.interruptedVideoStage = 102;
+        self.waitingForInterruptedReturn = self.session.established;
+    }
 #endif
     if (self.session.established) { [self.session pauseWithCompletion:completion]; [self.session resumeInputAfterReview]; }
     else {
@@ -1656,6 +1682,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.foreground = YES; self.inputInactive = NO;
     [self.credentialState resumeWithActive:YES allowed:self.credentialState.accessAllowed]; [self renderCredentialForm];
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    if (self.waitingForInterruptedReturn) return;
     if (self.interruptedVideoStage) {
         NSInteger stage = self.interruptedVideoStage;
         self.interruptedVideoStage = 0;
@@ -1899,6 +1926,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (resized) { [self.localPointerTargets removeAllObjects]; [self releasePointer]; self.zoomGeneration++; self.smartZoomed = NO; self.smartZoomPending = NO; [self invalidateCursorPosition]; }
     self.framebufferSize = pixels;
     if (restoring) [self restoreViewport];
+    else if (resized && self.selectedDisplay && self.displayHandoff.monitorTarget &&
+             !self.displayHandoff.active && [self localMonitorLayoutAvailable]) [self applyMonitorTarget];
     else { [self restoreSavedDisplay]; [self renderFramebuffer:resized]; }
     if (restoring && !self.restoreViewportPending && self.session.connected && self.currentFrameReady && self.session.stateHandler) {
         self.session.stateHandler(@"Connected", self.latestCounters ?: @{});
@@ -3765,9 +3794,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (!change.warnedFiles && self.filesTransferActiveHandler && self.filesTransferActiveHandler()) return NO;
     if (change.kind == CompanionVNCDisplayConfirmationInputOnly) return YES;
     // A monitor handoff can stay in Mirror while changing engines.
-    if (change.kind == CompanionVNCDisplayConfirmationSwitchMode) {
-        return change.targetPreset == 0 || CompanionVNCDesktopPresetValid((int)change.targetPreset);
-    }
+    if (change.kind == CompanionVNCDisplayConfirmationSwitchMode && change.targetPreset == 0) return YES;
     NSInteger preset = change.targetPreset;
     CompanionVNCDesktopSize size;
     return [self resolveDesktopSizePreset:preset viewportPixels:change.confirmedViewport size:&size]
@@ -3796,7 +3823,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         && CompanionVNCDesktopPresetValid((int)change.targetPreset);
     // Validate against the live viewport now. After release starts a fold
     // can refit the viewer, but cannot change the accepted desktop size.
-    if (virtualSize && CompanionVNCDesktopUsesDeviceSize((int)change.targetPreset))
+    if ((virtualSize || change.kind == CompanionVNCDisplayConfirmationSwitchMode)
+        && CompanionVNCDesktopUsesDeviceSize((int)change.targetPreset))
         change.confirmedViewport = [self deviceDesktopViewportPixelsForPreset:change.targetPreset];
     if (![self videoChangeIsCurrent:change]) return NO;
     self.closingVideo = change;
@@ -3857,12 +3885,22 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     BOOL filesActive = self.filesTransferActiveHandler && self.filesTransferActiveHandler();
     NSString *message = preset > 0 ? @"Your connection will restart. Your Mac’s screen may go dark."
         : @"Your connection will restart to show your Mac’s displays.";
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    CGSize targetPixels = CGSizeZero;
+    if (self.protectedVideo && preset > 0) {
+        CompanionVNCDesktopSize size;
+        if (![self resolveDesktopSizePreset:preset viewportPixels:[self deviceDesktopViewportPixelsForPreset:preset] size:&size]) return nil;
+        targetPixels = CGSizeMake(size.width * 2, size.height * 2);
+        message = [message stringByAppendingFormat:@" Desktop size: %ld × %ld px.", (long)targetPixels.width, (long)targetPixels.height];
+    }
+#endif
     if (filesActive) message = [message stringByAppendingString:@" File transfers using this connection will stop."];
     UIAlertController *alert = [self displayConfirmation:CompanionVNCDisplayConfirmationSwitchMode preset:preset
                                title:preset > 0 ? @"Switch to Virtual Display?" : @"Switch to Mirror Mac Screen?"
                              message:message action:@"Switch & Reconnect"];
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
     self.displayConfirmation.warnedFiles = filesActive;
+    self.displayConfirmation.targetPixels = targetPixels;
 #endif
     return alert;
 }
@@ -3981,7 +4019,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self discardPendingDisplayPreferences];
     [self retireDisplayModeStream];
     if (self.retireDesktopStreamHandler) self.retireDesktopStreamHandler();
-    self.status.text = @"Display switch stopped. Waiting for Files…";
+    self.status.text = stage == 142 ? @"Desktop disconnected. Waiting for Files…" : @"Display switch stopped. Waiting for Files…";
     self.status.hidden = NO;
     [self updateStatusPresentation];
     [self reportDiagnostics:self.latestCounters];
@@ -4075,6 +4113,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     CGSize fallbackPixels = fallbackFrom ? self.displayHandoff.fallbackPixels : CGSizeZero;
     self.displayHandoff = [CompanionVNCDisplayHandoff new];
     self.displayHandoff.monitorTarget = monitor;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    self.displayHandoff.protectedSwitch = approvedVideo || retryingStoppedVideo;
+#endif
     self.displayHandoff.fallbackFromPreset = fallbackFrom;
     self.displayHandoff.fallbackPixels = fallbackPixels;
     self.displayHandoff.previousPreset = self.restoredDesktopSizePreset;

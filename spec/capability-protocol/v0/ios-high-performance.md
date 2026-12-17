@@ -52,7 +52,10 @@ remembered engine choice is required.
   untouched Standard channel. Once the query starts, stop on path change
   through first presentation, including during cleanup and fallback.
   Access revocation always stops. Do not redial, move the media sockets
-  or start another login on a stale path.
+  or start another login on a stale path. The Standard worker must
+  recheck the same attempt immediately before releasing credentials.
+  A malformed direct RSA envelope fails verification at stage 122 before
+  login. Only a submitted login can be reported as rejected.
 - A path observation alone cannot switch the engine of a presented
   desktop. Keep the verified peer and protected streams while they are
   healthy. An actual connection failure uses recovery. On foreground
@@ -162,6 +165,8 @@ replacement. A failed startup or Standard connection emits no such sample.
    socket exactly once and close on every failed transfer. Authenticate SRTP
    and SRTCP per direction, generation and source. Reject duplicates, retired
    contexts and invalid packets before changing playback or replay state.
+   Check the UDP socket, payload type and negotiated receive context
+   before consuming a packet index, including in batched and buffered input.
    Keep readiness, codec and pending frame queues bounded. Discard isolated
    invalid packets. A confirmed integrity failure cannot become a timeout.
 6. For Virtual Display request one exact size. For Mirror leave the
@@ -213,6 +218,13 @@ parent or remote close still interrupts the idle read. A replacement
 connection starts with its own deadlines. A short read must never reorder
 bytes left over from a longer receive. Limit exact transfers to 16 MiB,
 individual receive chunks and unsolicited read-ahead to 64 KiB each.
+During protected negotiation, cap each ordinary framebuffer update at
+16 MiB including headers and 4,096 rectangles, counting actual rectangles
+through LastRect. Reject legacy resize encodings. Preserve ServerInit
+dimensions for protected physical layout checks and derive input bounds
+only from the confirmed display. The first fragment after an empty
+protected boundary starts one operation budget. Subsequent reads share
+that deadline until both record and message parsing are complete.
 Backpressure must not block the opposite direction. The first local close
 or cancellation fences further writes, interrupts outstanding work and
 joins socket retirement. Local close must not emit an unsolicited loss.
@@ -330,6 +342,9 @@ An interruption after the SSH reference query begins, including before
 a Standard fallback presents its first picture, must end that attempt.
 An interrupted display change or a second interruption during recovery
 must leave an explicit retry on return. Never replay a display change.
+This includes the time spent waiting for the previous display to close
+and establishing the new SSH connection. Retirement of an interrupted
+owner must finish even if the viewer has already removed its surface.
 Keep the verified address and encryption details during a replacement
 on the same SSH parent. A new parent must establish its own details.
 

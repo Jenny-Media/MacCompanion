@@ -104,11 +104,15 @@ import Network
         }
         desktop = viewer.freshVideoMirror ? .mirror : .virtual
         rule = DesktopTrialAdmission(selectedMac: macID)
-        monitor.pathUpdateHandler = { [weak self] path in
+        monitor.pathUpdateHandler = { [weak self, weak viewer] path in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.observedPath.observe(path)
                 self.wifi = path.status == .satisfied && path.usesInterfaceType(.wifi)
+                // Stop a fallback even if its worker is waiting on the Mac.
+                // The viewer clears this check on presentation. An old path
+                // monitor cannot revoke the next attempt's owner.
+                if self.observedPath.changed { _ = viewer?.validateVideoStartup() }
             }
         }
         monitor.start(queue: .main)

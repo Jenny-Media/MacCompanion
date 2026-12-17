@@ -102,6 +102,8 @@ def restrict_transport(files):
     with tempfile.TemporaryDirectory() as temp:
         paths = ('Sources/RFBTransport/Session/TransportSession.swift',
                  'Sources/RFBTransport/Connection/PosixUDPChannel.swift',
+                 'Sources/RFBTransport/Crypto/MacAuthenticator.swift',
+                 'Sources/RFBTransport/Session/AppleMediaRTPIngress.swift',
                  'Sources/RFBRendering/Video/HEVCDecoder.swift',
                  'Sources/RFBRendering/Video/VideoStreamManager.swift')
         for name in paths:

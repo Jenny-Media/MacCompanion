@@ -227,6 +227,13 @@ import UIKit
                   DirectAppLockV1.shared.canAccess, DirectClientPlatformV1.sessionAvailable else { return false }
             return request.policy.eligibility() == request.selection
         }
+        standard.authorizeFallbackLogin = { [weak viewer, weak standard] in
+            MainActor.assumeIsolated {
+                guard let viewer, let standard, viewer.session === standard,
+                      viewer.connectionForegroundAvailable else { return false }
+                return viewer.videoStartupCheck?() == true
+            }
+        }
         phase = .ended
         takeStandard(child)
         metrics?.mark(.standardStarted)

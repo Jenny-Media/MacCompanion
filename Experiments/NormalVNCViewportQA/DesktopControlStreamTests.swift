@@ -69,7 +69,7 @@ final class DesktopControlPeer: @unchecked Sendable {
         let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url)).controlStream
         XCTAssertEqual(fixture.transferLimit, Stream.transferLimit)
         XCTAssertEqual(fixture.chunkLimit, Stream.chunkLimit)
-        XCTAssertEqual(fixture.outcomes.count, 19)
+        XCTAssertEqual(fixture.outcomes.count, 21)
         for (name, expected) in fixture.outcomes.sorted(by: { $0.key < $1.key }) {
             let peer = DesktopControlPeer()
             let destination = try await peer.start(name == "orderedIPv6" ? "::1" : "127.0.0.1")
@@ -141,6 +141,25 @@ final class DesktopControlPeer: @unchecked Sendable {
             let data = try await read.value
             XCTAssertEqual(data, Data([71]))
             return "complete"
+        case "presentedFragmentDrip", "presentedNewRecord":
+            try await server.writeAndFlush(ByteBuffer(bytes: [1])).get()
+            _ = try await stream.readNextProtectedRecord(upTo: 64)
+            try await Task.sleep(for: .milliseconds(320))
+            try await server.writeAndFlush(ByteBuffer(bytes: [2])).get()
+            _ = try await stream.read(upTo: 64)
+            let next = Task {
+                if name == "presentedNewRecord" { return try await stream.readNextProtectedRecord(upTo: 64) }
+                return try await stream.read(upTo: 64)
+            }
+            try await Task.sleep(for: .milliseconds(320))
+            try? await server.writeAndFlush(ByteBuffer(bytes: [3])).get()
+            if name == "presentedNewRecord" {
+                let byte = try await next.value
+                XCTAssertEqual(byte, Data([3]))
+                return "complete"
+            }
+            await expect(.deadline) { _ = try await next.value }
+            return "deadline"
         case "presentedPartialRead":
             try await server.writeAndFlush(ByteBuffer(bytes: [1])).get()
             let first = try await stream.readNextProtectedRecord(upTo: 64)

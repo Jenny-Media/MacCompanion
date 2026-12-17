@@ -1756,8 +1756,20 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
 }
 - (rfbCredential *)credential:(int)type {
     if (type != rfbCredentialTypeUser) return NULL;
+#if TARGET_OS_IOS && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    BOOL (^authorize)(void) = self.authorizeFallbackLogin;
+    if (authorize) {
+        __block BOOL allowed = NO;
+        if (NSThread.isMainThread) allowed = authorize();
+        else dispatch_sync(dispatch_get_main_queue(), ^{ allowed = authorize(); });
+        if (!allowed) return NULL;
+    }
+#endif
+    [_lock lock];
+    if (_stopping || !_running || _paused) { [_lock unlock]; return NULL; }
     protocolStage = 3;
-    [_lock lock]; _handshakeStage = 3; _credentialRequests++; [_lock unlock];
+    _handshakeStage = 3; _credentialRequests++;
+    [_lock unlock];
 
     [self report:@"Authenticating with macOS"];
     rfbCredential *credential = calloc(1, sizeof(rfbCredential));

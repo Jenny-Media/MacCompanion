@@ -761,6 +761,13 @@
       "complete": false
     }
   ],
+  "protectedSetupLimits": {
+    "framebufferUpdateBytes": 16777216,
+    "rectangles": 4096,
+    "legacyResize": "reject",
+    "malformedDirectKeyStage": 122,
+    "misroutedVideo": "discardBeforeReplay"
+  },
   "controlStream": {
     "transferLimit": 16777216,
     "chunkLimit": 65536,
@@ -774,6 +781,8 @@
       "presentedPendingBoundary": "complete",
       "presentedNextBoundary": "complete",
       "presentedPartialRead": "deadline",
+      "presentedFragmentDrip": "deadline",
+      "presentedNewRecord": "complete",
       "presentedBlockedWriter": "deadline",
       "presentedRemoteClose": "closed",
       "presentedLocalClose": "silent",

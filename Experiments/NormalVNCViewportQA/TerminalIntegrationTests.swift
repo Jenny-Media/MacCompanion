@@ -1823,6 +1823,13 @@ private final class HeldParentWrite: ChannelOutboundHandler, Sendable {
         XCTAssertFalse(text.contains("Screen Sharing"))
         XCTAssertFalse(text.contains("verified"))
         XCTAssertFalse(text.contains("synthetic-only"))
+        files.beginStandaloneAttempt()
+        files.reportConnectionRecovery(.missingLogin, message: "Key unavailable")
+        let missing = files.connectionSummary
+        XCTAssertNil(missing.username)
+        XCTAssertTrue(missing.attempted.isEmpty && missing.reports.isEmpty)
+        XCTAssertFalse(missing.text(name: mac.name, addresses: mac.addresses,
+                                    sshPort: mac.sshPort, screenPort: nil).contains("reader"))
         files.connect(username: "reader", password: "synthetic-only", key: nil, remember: false)
         try await wait { files.phase != .connecting }
         XCTAssertTrue(files.connectionSummary.technicalDetailsExpanded())
