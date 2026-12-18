@@ -46,6 +46,7 @@ import UIKit
 #endif
     private var draining: Task<Void, Never>?
     private var redraw: Task<Void, Never>?
+    private var mirrorReveal: Task<Void, Never>?
     var reservedRenderer: Renderer?
     var makeRenderer: @MainActor (HighPerformanceLayout) -> Renderer? = { Renderer($0) }
     private(set) var surface: DesktopVideoSurface?
@@ -194,7 +195,7 @@ import UIKit
 #endif
 
     private func presented(_ surface: DesktopVideoSurface, binding: Binding,
-                           update: UInt64, time: TimeInterval, first: () -> Void) {
+                           update: UInt64, time: TimeInterval, first: @escaping () -> Void) {
         let source = binding.source
         guard self.binding == binding, self.surface === surface,
               let startup, startup.acceptsVideo(source), startup.receivedVideo,
@@ -210,6 +211,23 @@ import UIKit
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
             (session as? DesktopProtectedSession)?.presentationMetrics?.finish(.hidden)
 #endif
+            return
+        }
+        // Keep the connecting UI until the Mac accepts pointer movement.
+        // A static desktop may never produce a second frame. Recheck the
+        // same attached drawable and owner at the end of the window.
+        if startup.phase == .waiting, source.layout.mirror,
+           let deadline = startup.mirrorInputReadyAt, ContinuousClock.now < deadline {
+            if mirrorReveal == nil {
+                mirrorReveal = Task { [weak self, weak surface] in
+                    do { try await Task.sleep(until: deadline, clock: .continuous) }
+                    catch { return }
+                    guard let self, let surface, !Task.isCancelled, self.binding == binding,
+                          self.startup?.phase == .waiting else { return }
+                    self.mirrorReveal = nil
+                    self.presented(surface, binding: binding, update: update, time: time, first: first)
+                }
+            }
             return
         }
         if startup.phase == .active {
@@ -236,6 +254,8 @@ import UIKit
             }
             redraw?.cancel()
             redraw = nil
+            mirrorReveal?.cancel()
+            mirrorReveal = nil
         }
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
         // The viewer can synchronously replace the binding during reveal.
@@ -265,6 +285,8 @@ import UIKit
         observeRetirement = nil
 #endif
         reservedRenderer = nil
+        mirrorReveal?.cancel()
+        mirrorReveal = nil
         redraw?.cancel()
         redraw = nil
         guard let surface else { return }

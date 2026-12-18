@@ -1,6 +1,6 @@
 # Automatic High Performance readiness
 
-Updated 14 December 2026. The shipping client still uses Standard. The
+Updated 17 December 2026. The shipping client still uses Standard. The
 [conditional route contract](../spec/capability-protocol/v0/ios-high-performance.md)
 starts with no admitted configurations. Key and engine choices must be made
 again on each new launch. No changes to the macOS handoff, legacy grants or
@@ -898,9 +898,22 @@ The initial silence window starts when UDP is ready and ends on authenticated
 capture. The old twelve-second window could outlast the ten-second control
 read. Build 238 used 1.5 seconds. Build 243 allows one second plus
 twice the duration of this launch's SSH reference exchange, up to 1.5
-seconds. If timing is unavailable the full window applies. The separate
-ten-second presentation budget is unchanged. Measure these windows on
-physical networks before release.
+seconds. If timing is unavailable the full window applies.
+
+On an iPhone 17 Pro Max connected through a test relay to a macOS guest,
+losing the opening video burst left several seconds without another video
+packet. The staged trial now allows five extra seconds once if authenticated
+audio has already arrived at the initial cutoff. Total silence keeps the
+short window. The separate ten-second presentation budget is unchanged.
+Dropping 12 packets from the first Virtual Display picture also reproduced
+stage 129. While waiting for the first complete decode, the receiver can
+request a fresh keyframe up to three times, 900 ms apart.
+
+The guest also ignored pointer movement just after establishing Mirror.
+Keep the cover in place for two seconds from media setup, overlapping
+decoding, and recheck the current presentation before enabling input.
+Do not delay Virtual Display or replay early input. Verify these timings
+on additional physical Macs and unrelayed networks before release.
 
 The iPhone 17 simulator and signed-in, host-only macOS guest produced
 the following results.
@@ -1467,7 +1480,7 @@ this path. A complete first physical layout and protected answer must
 arrive with no partial record, display request or decoder binding. The
 engine closes the direct session and rechecks both UDP channels after
 shutdown. The [audio-only case](../Experiments/HighPerformanceRouteProbe/EVIDENCE.md#verified-audio-without-video)
-uses the same deadline. Only authenticated packets on the audio context
+uses the bounded wait described above. Only authenticated packets on the audio context
 from one source can account for reads on the first socket. The second
 socket must remain empty. Any unexplained traffic blocks this fallback.
 The first accepted video switches to a separate presentation wait.

@@ -39,6 +39,7 @@ import RFBTransport
     private let layout: HighPerformanceLayout
     private let configuration: Configuration
     private var picture: DesktopProtectedPicture?
+    private var firstPictureRecovery: Task<Void, Never>?
     // Revoking a failed picture must not reopen input while its display
     // is still being released on the original control stream.
     private var retiredFailedPicture = false
@@ -315,6 +316,7 @@ import RFBTransport
         configuration.requested = target
         self.picture = nil
         picture.revoke()
+        await cancelFirstPictureRecovery()?.value
         await Task.detached(priority: .userInitiated) { picture.stop() }.value
         guard current(), retirement == nil else { throw Failure.retired }
         try await session.resizeProtectedDisplay(stream: prior.stream, source: prior.source,
@@ -338,7 +340,13 @@ import RFBTransport
 #endif
         }
         let binding = try DesktopProtectedPicture(session: session, layout: confirmed, streamID: streamID,
-            regions: regions, current: current, authenticated: authenticated, deliver: deliver)
+            regions: regions, current: current, authenticated: { [weak self] in
+                authenticated()
+                self?.watchFirstPicture()
+            }, deliver: { [weak self] update in
+                self?.cancelFirstPictureRecovery()
+                deliver(update)
+            })
         picture = binding
         binding.observeTerminalFailure { [weak self, weak binding] in
             guard let self, let binding, self.picture === binding, binding.active, binding.terminalFailure,
@@ -373,6 +381,31 @@ import RFBTransport
             await close()
             throw Failure.retired
         }
+    }
+
+    /// Receiving authenticated packets doesn't guarantee a complete HEVC
+    /// reference picture. Ask for a new one on the existing protected stream
+    /// only while the first complete update is missing. Keep the normal
+    /// presentation deadline and never retry login or a failed decoder here.
+    private func watchFirstPicture() {
+        guard firstPictureRecovery == nil, let picture, configuration.display != nil else { return }
+        firstPictureRecovery = Task { [weak self, weak picture] in
+            for _ in 0..<3 {
+                do { try await Task.sleep(for: .milliseconds(900)) }
+                catch { return }
+                guard let self, let picture, !Task.isCancelled, self.current(), self.picture === picture,
+                      self.retirement == nil, picture.active, !picture.terminalFailure,
+                      self.unavailableDecoder == nil else { return }
+                await self.session.requestVideoKeyframe()
+            }
+        }
+    }
+
+    @discardableResult private func cancelFirstPictureRecovery() -> Task<Void, Never>? {
+        guard let recovery = firstPictureRecovery else { return nil }
+        firstPictureRecovery = nil
+        recovery.cancel()
+        return recovery
     }
 
     /// The transport rechecks the exact cause before and after shutdown.
@@ -464,10 +497,12 @@ import RFBTransport
         monitor = nil
         retiredFailedPicture = terminalFailure
         picture?.revoke()
+        let recovery = cancelFirstPictureRecovery()
         // A live, configured session may still own a virtual display. Its
         // protected wake message needs the original stream on normal stop.
         if check == nil && presented == nil && (!configuration.ready || !current()) { stream.cancel() }
         let task = Task { [session, stream, picture] in
+            await recovery?.value
             let safe: Bool
             switch check {
             case .geometry(let size):

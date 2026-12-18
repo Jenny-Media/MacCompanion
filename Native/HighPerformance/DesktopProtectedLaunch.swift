@@ -32,6 +32,10 @@ import UIKit
                   let reference, reference >= .zero, reference < .milliseconds(250) else { return media }
             return min(media, .seconds(1) + reference * 2)
         }
+        // With the opening video burst lost, a static Mac desktop took
+        // over five seconds to send another packet. Only extend the
+        // deadline when authenticated audio proves media is arriving.
+        var audioLeadGrace: Duration { replacement.stagesReplacement ? .seconds(5) : .zero }
 #if targetEnvironment(simulator)
         var loopbackSocket: ((SocketAddress, Int) throws -> DesktopMediaSocket)?
 #endif
@@ -189,6 +193,7 @@ import UIKit
             do {
                 try await startup.connectProtected(password: password, until: deadline, operationBudget: policy.operation,
                     mediaBudget: mediaBudget, presentationBudget: policy.presentation,
+                    audioLeadGrace: policy.audioLeadGrace,
                     presenting: target, onMediaUnavailable: handoff)
                 return true
             } catch DesktopControlStream.Failure.refused {

@@ -13,6 +13,7 @@ import RFBProtocol
 /// No test service is exposed on the LAN. The test provider substitutes
 /// connected ephemeral loopback pairs for both negotiated UDP port pairs.
 @MainActor final class PictureDatagrams {
+    private(set) var refreshRequests = 0
     private var senders: [Int: Int32] = [:]
     private var readers: [SocketAddress] = []
     private(set) var opened = [Int]()
@@ -70,6 +71,11 @@ import RFBProtocol
                 if length < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) { break }
                 guard length >= 2, length < bytes.count else { throw PictureError.transport }
                 pending -= 1
+                // Full Intra Request, distinct from ordinary loss feedback.
+                if bytes[0] == 0x84 && bytes[1] == 206 {
+                    XCTAssertEqual(port, 5901)
+                    refreshRequests += 1
+                }
                 // RTCP APP with a 32-byte body and the negotiated SRTCP trailer.
                 guard bytes[1] == 204, length == 46 else { continue }
                 guard port == 5901 else {
@@ -845,6 +851,18 @@ extension DesktopSSHTransportTests {
 }
 
 extension PictureWindow {
+    func sendIncompletePicture(_ peer: PictureControlPeer, vectors: PictureVectors) throws {
+        // Only the parameter set survives the first burst. No image can be
+        // decoded before the peer answers the request for a fresh picture.
+        let units = try SyntheticPictureSupport.makePicture(width: Int32(startup.layout.width),
+            height: Int32(startup.layout.height), .standard)
+        let packet = try peer.packet(source: vectors.iosTransportQA.displayTransition.source,
+            timestamp: vectors.videoDelivery.timestamp &- 3000, sequence: nextSequence,
+            nal: XCTUnwrap(units.first), last: false)
+        try udp.send(packet, port: 5901)
+        nextSequence += 1
+    }
+
     func sendReplacementPicture(_ peer: PictureControlPeer, vectors: PictureVectors, wrongSize: Bool = false) throws {
         let rule = vectors.iosTransportQA.displayTransition
         let units = try SyntheticPictureSupport.makePicture(width: Int32(startup.layout.width - (wrongSize ? 16 : 0)),
@@ -862,10 +880,10 @@ extension PictureWindow {
         }
         for (index, unit) in units.enumerated() {
             let packet = try peer.packet(source: rule.source, timestamp: vectors.videoDelivery.timestamp,
-                sequence: Self.firstPictureSequence + UInt16(index), nal: unit, last: index == units.count - 1)
+                sequence: nextSequence + UInt16(index), nal: unit, last: index == units.count - 1)
             try udp.send(packet, port: 5901)
         }
-        nextSequence = Self.firstPictureSequence + UInt16(units.count)
+        nextSequence += UInt16(units.count)
     }
 
     func checkFeedback(_ peer: PictureControlPeer, vectors: PictureVectors,

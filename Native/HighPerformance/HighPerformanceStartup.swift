@@ -43,6 +43,11 @@ import RFBTransport
     let owner: Owner
     let route: HighPerformanceRoute
     private(set) lazy var video = HighPerformanceVideo(startup: self)
+    // screensharingd ignores pointer motion for about two seconds after
+    // setting the initial cursor on a physical desktop. Count setup and
+    // decoding toward that window. Never retain user input for replay.
+    private static let mirrorInputWindow: Duration = .seconds(2)
+    private(set) var mirrorInputReadyAt: ContinuousClock.Instant?
     private(set) var generation = UUID()
     private(set) var phase = Phase.idle {
         didSet {
@@ -628,6 +633,7 @@ import RFBTransport
     /// authenticated parent from prepare() may own the engine and its ports.
     func connectProtected(password: String, until deadline: ContinuousClock.Instant,
                           operationBudget: Duration, mediaBudget: Duration, presentationBudget: Duration,
+                          audioLeadGrace: Duration = .zero,
                           presenting target: ViewerTarget? = nil,
                           onMediaUnavailable handoff: MediaHandoff? = nil) async throws {
         guard phase == .connecting, transport == nil, control == nil,
@@ -680,7 +686,7 @@ import RFBTransport
                         guard self.phase == .waiting else { throw CancellationError() }
                         self.metrics?.mark(.udpReady)
                         if let target {
-                            try self.armInitialVideoDeadline(generation: epoch, target: target)
+                            try self.armInitialVideoDeadline(generation: epoch, target: target, audioLeadGrace: audioLeadGrace)
                         }
                     case .initialCapture:
                         try self.beginCoveredCapture(generation: epoch)
@@ -863,7 +869,7 @@ import RFBTransport
 
     /// Arm at configuration, before a source or decoder can exist. A
     /// positive capture cancels this task and owns a different deadline.
-    private func armInitialVideoDeadline(generation epoch: UUID, target: ViewerTarget) throws {
+    private func armInitialVideoDeadline(generation epoch: UUID, target: ViewerTarget, audioLeadGrace: Duration) throws {
         guard generation == epoch, phase == .waiting, !receivedVideo, mediaTimeout == nil,
               let deadline = mediaDeadline, let engine = transport else { throw CancellationError() }
         // A decoder can still fail after the first authenticated packet.
@@ -874,6 +880,18 @@ import RFBTransport
             guard let self, let engine, !Task.isCancelled, self.generation == epoch,
                   self.phase == .waiting, self.transport === engine, !self.receivedVideo,
                   self.mediaDeadline == deadline else { return }
+            // Authenticated audio can precede the first video burst. Give
+            // it one bounded grace period, never a rolling idle timeout.
+            var cutoff = deadline
+            if audioLeadGrace > .zero, let audio = await self.initialAudio, audio.packets > 0 {
+                cutoff += audioLeadGrace
+                self.mediaDeadline = cutoff
+                do { try await Task.sleep(until: cutoff, clock: .continuous) }
+                catch { return }
+            }
+            guard !Task.isCancelled, self.generation == epoch, self.phase == .waiting,
+                  self.transport === engine, !self.coveredCapture, !self.receivedVideo,
+                  self.mediaDeadline == cutoff else { return }
             // Remove the timer before joining the transport to avoid a self-join.
             self.mediaTimeout = nil
             await self.finishUnavailable(.silent, engine: engine, target: target, handoff: self.pendingHandoff)
@@ -1066,6 +1084,7 @@ import RFBTransport
               route.allowsMedia(localPort: local, remote: remote), budget > .zero,
               presentationBudget > .zero else { return stop() }
         self.presentationBudget = presentationBudget
+        mirrorInputReadyAt = layout.isPendingMirror ? now + Self.mirrorInputWindow : nil
         mediaDeadline = now + budget
         phase = .waiting
     }

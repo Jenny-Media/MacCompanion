@@ -3618,6 +3618,8 @@ extension DesktopSSHTransportTests {
         XCTAssertEqual(policy.initialMediaBudget(network: .validatedLAN, reference: nil), .milliseconds(1500))
         XCTAssertEqual(policy.initialMediaBudget(network: .validatedVPN, reference: .milliseconds(1)), .milliseconds(1500))
         XCTAssertEqual(policy.initialMediaBudget(network: .untested, reference: .milliseconds(1)), .milliseconds(1500))
+        XCTAssertEqual(policy.audioLeadGrace, .seconds(5))
+        XCTAssertLessThan(policy.media + policy.audioLeadGrace, policy.operation)
         XCTAssertEqual(policy.presentation, .seconds(10))
         XCTAssertEqual(policy.cleanup, .seconds(4))
 
@@ -3625,6 +3627,7 @@ extension DesktopSSHTransportTests {
             setup: policy.setup, operation: policy.operation, media: policy.media,
             presentation: policy.presentation, cleanup: policy.cleanup)
         XCTAssertEqual(independent.initialMediaBudget(network: .validatedLAN, reference: .zero), policy.media)
+        XCTAssertEqual(independent.audioLeadGrace, .zero)
         let shorter = DesktopProtectedLaunch.Policy(eligibility: { nil }, replacement: .staged,
             setup: policy.setup, operation: policy.operation, media: .milliseconds(700),
             presentation: policy.presentation, cleanup: policy.cleanup)
@@ -5385,9 +5388,28 @@ extension DesktopSSHTransportTests {
                     try await wait("Conflicting source retired") { startup.phase == .stopped }
                     XCTAssertEqual(window.decoded, 0)
                 } else {
+                    if name == "confirmed" {
+                        XCTAssertNil(startup.mirrorInputReadyAt)
+                        try window.sendIncompletePicture(peer, vectors: vectors)
+                        let deadline = ContinuousClock.now + .seconds(2)
+                        while udp.refreshRequests == 0 && ContinuousClock.now < deadline {
+                            try await Task.sleep(for: .milliseconds(40))
+                            _ = try udp.ratePackets()
+                        }
+                        XCTAssertEqual(udp.refreshRequests, 1)
+                        XCTAssertEqual(window.decoded, 0)
+                        XCTAssertFalse(startup.admitsInput)
+                    }
                     if name != "firstPicture" { try window.sendReplacementPicture(peer, vectors: vectors) }
                     try await wait("Complete replacement decoded") { window.decoded > 0 || peer.ended }
                     XCTAssertEqual(window.decoded, rule.updates)
+                    if name == "confirmed" {
+                        // Waiting for the viewer is not a reason to ask the
+                        // decoder for another keyframe.
+                        try await Task.sleep(for: .seconds(1))
+                        _ = try udp.ratePackets()
+                        XCTAssertEqual(udp.refreshRequests, 1)
+                    }
                     XCTAssertTrue(startup.receivedVideo)
                     XCTAssertEqual(startup.phase, .waiting)
                     if name == "noPresentation" {
@@ -5623,6 +5645,7 @@ extension DesktopSSHTransportTests {
             try await startup.connectProtected(password: "synthetic-only", until: .now + .seconds(10),
                 operationBudget: .seconds(15), mediaBudget: .milliseconds(mediaBudget),
                 presentationBudget: presentationBudget,
+                audioLeadGrace: name == "audioSingle" ? .seconds(1) : .zero,
                 presenting: .init(viewer: window.viewer, session: window.session,
                     first: { [weak window] in
                         guard testInput else { return XCTFail("Simulator cannot confirm physical presentation") }
@@ -5683,6 +5706,7 @@ extension DesktopSSHTransportTests {
                     try udp.send(packet, port: 5901)
                     try await wait("Native receiver") { startup.receiverInstalled || peer.ended }
                     XCTAssertEqual(startup.confirmedDisplay?.generation, 1)
+                    XCTAssertNotNil(startup.mirrorInputReadyAt)
                     XCTAssertTrue(startup.layout.fitsMirror)
                     let pixels: [Int]
                     switch name {
@@ -5848,6 +5872,11 @@ extension DesktopSSHTransportTests {
                         XCTAssertEqual(received?.packets, sent.packets, name)
                         XCTAssertEqual(received?.wireBytes, sent.wireBytes, name)
                         XCTAssertFalse(startup.coveredCapture || startup.receivedVideo || startup.admitsInput)
+                        if name == "audioSingle" {
+                            try await Task.sleep(for: .milliseconds(mediaBudget + 100))
+                            XCTAssertEqual(startup.phase, .waiting)
+                            XCTAssertNil(replacement)
+                        }
                     }
                 }
                 if name == "badTag" {

@@ -334,8 +334,13 @@ Give authenticated decode and display progress their own bounded interval.
 For a fresh local trial, time the current SSH reference exchange. After UDP
 readiness allow one second plus twice that elapsed time, capped at 1.5 seconds,
 for initial capture. Use the full 1.5 seconds if timing is unavailable. Never
-reuse a measurement across attempts. This timer can only request the existing
-verified silent-media handoff. Positive capture cancels that window. Preserve the separate ten-second display and decoder budget.
+reuse a measurement across attempts. If the staged device trial has received
+authenticated audio from the current initial exchange but no video by this
+cutoff, allow five additional seconds once, measured from that cutoff.
+Later audio must never renew the timer. Total silence receives no extension.
+This timer can only request the existing verified silent-media handoff.
+Positive capture cancels that window. Preserve the separate ten-second
+display and decoder budget.
 Set production budgets from paired physical measurements.
 
 An interruption after the SSH reference query begins, including before
@@ -442,8 +447,17 @@ before submitting an update. At presentation, check the exact surface,
 session, layer, active scene and viewer window. Verify that the viewer
 actually removed its cover for that frame before publishing readiness or
 permitting input. Recheck ownership after synchronous viewer callbacks.
+For a physical Mirror session, keep the cover and input gate through
+the first two seconds from media readiness. Count decoding toward this
+window. Recheck the presented surface and owner before revealing it.
+Never queue or replay user input during the wait.
 Retire an old binding immediately on replacement, key rotation, resize or
 failure. Await all outstanding GPU work before handing off to Standard.
+
+If an authenticated, confirmed video stream has not delivered its first
+complete picture, the client may request a keyframe on that stream up to
+three times at 900 ms intervals. Stop on first complete decode, failure,
+replacement or retirement. Do not extend the presentation deadline.
 
 For decoded bands, use the agreed source-to-region mapping and require
 the same stream, media generation and RTP timestamp for an update. Never
@@ -829,8 +843,9 @@ including a malformed or unverified one, prevents the inference of total
 silence. A missing answer, decoder timeout or renderer failure cannot
 establish network unavailability. Stop on ambiguous evidence.
 
-Treat verified audio without video separately from total silence. Keep
-the same deadline, original owner and completed first exchange. Every
+Treat verified audio without video separately from total silence. Use
+the bounded initial wait defined above, keeping the original owner and
+completed first exchange. Every
 observed datagram must be fresh authenticated RTP for one nonzero audio
 source on the negotiated audio socket and context, with payload type
 101. Count qualifying packets and wire bytes only after the first answer
