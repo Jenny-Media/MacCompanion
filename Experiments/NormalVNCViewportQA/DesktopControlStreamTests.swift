@@ -47,6 +47,62 @@ final class DesktopControlPeer: @unchecked Sendable {
 
 @MainActor final class DesktopControlStreamTests: XCTestCase {
     private typealias Stream = DesktopControlStream
+
+    func testOnlySilentServerInitCanTriggerOneGreetingOnTheSamePeer() async throws {
+        for partial in [false, true] {
+            let peer = DesktopControlPeer()
+            let address = try await peer.start(partial ? "::1" : "127.0.0.1")
+            let stream = Stream(target: address, until: .now + .seconds(6),
+                                operationBudget: .seconds(4), live: { true })
+            do {
+                try await stream.connect()
+                try await stream.claim(expected: address)
+                let original = try await peer.connection()
+                let header = Data(repeating: 42, count: 24)
+                let result = Task { try await stream.readServerInitHeader(exactly: header.count) }
+                if partial {
+                    try await original.writeAndFlush(ByteBuffer(bytes: header.prefix(1))).get()
+                    try await Task.sleep(for: .milliseconds(1800))
+                } else {
+                    let greeting = try await peer.connection(index: 1)
+                    try await greeting.writeAndFlush(ByteBuffer(bytes: "RFB 003.889\n".utf8)).get()
+                }
+                try await original.writeAndFlush(ByteBuffer(bytes: header.dropFirst(partial ? 1 : 0))).get()
+                let received = try await result.value
+                XCTAssertEqual(received, header)
+                XCTAssertEqual(peer.accepted, partial ? 1 : 2)
+                let active = await stream.peer()
+                XCTAssertEqual(active, address)
+            } catch {
+                XCTFail("ServerInit handoff failed: \(error)")
+            }
+            await stream.close()
+            await peer.close()
+        }
+    }
+
+    func testCancelledServerInitCannotOpenAnotherConnection() async throws {
+        let peer = DesktopControlPeer()
+        let address = try await peer.start("127.0.0.1")
+        let stream = Stream(target: address, until: .now + .seconds(6),
+                            operationBudget: .seconds(4), live: { true })
+        do {
+            try await stream.connect()
+            try await stream.claim(expected: address)
+            _ = try await peer.connection()
+            let read = Task { try await stream.readServerInitHeader(exactly: 24) }
+            try await Task.sleep(for: .milliseconds(80))
+            await stream.close()
+            await expect(.closed) { _ = try await read.value }
+            try await Task.sleep(for: .milliseconds(1500))
+            XCTAssertEqual(peer.accepted, 1)
+        } catch {
+            XCTFail("Failed to run cancelled handoff: \(error)")
+        }
+        await stream.close()
+        await peer.close()
+    }
+
     private struct Fixture: Decodable {
         struct Control: Decodable {
             let transferLimit, chunkLimit: Int

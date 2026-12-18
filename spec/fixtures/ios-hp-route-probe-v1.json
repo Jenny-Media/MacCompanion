@@ -11,18 +11,18 @@
     "DesktopRSAEnvelope.swift": "dac9928f0dce68bcc7486570b164cfc0867632727d9f96e7e15424d1ce05a17c",
     "DesktopReplayWindow.swift": "c49d091647ab3f79574dbdfea675f95dc16c95a347c59f7f35bb406fd813d47c",
     "Sources": "abd48c0507f6ce93434d1541662b542dde86f91874d8e57628650b490d23aca3",
-    "Tests": "724e593dc0615e4f1ef625e7497532f0d4fc972b42b0ad2243399b268ed3231c",
+    "Tests": "351b999eb44f4485b9f631c0a24375e9128d704262540807425f18e03be5c6f0",
     "video.patch": "dc7e62ad13b95ddfa30e58b85d39ef364ed2f52e1c2897b156cb0afb480f72ca",
     "TaggedVideoTests.swift": "d9f548d6a1150ed365405d81adc6489ec5e73a389219a9624875387d43cf3f48",
-    "DesktopVideoUpdates.swift": "cf394aa6af1c45e9de855fb4c75f4dd6b45362bf5ae75c233a360f001eb5ab04",
-    "DesktopHEVCDecoder.swift": "6e48a4b4f1c50c672d8cd0cbafa666a70dce3ee598e8bb9c933bab8cf965428e",
+    "DesktopVideoUpdates.swift": "7446438fbac9a47e543b52ba3cd2cbc54ca2ad8eb53d8d315209d64b8a9f0152",
+    "DesktopHEVCDecoder.swift": "5c7ca945fb761256935d7f72bfcb82701a32668f977e610526294f118644b959",
     "delivery.patch": "a56856eb576505be1b1ad7edb9b9fd634d5b4ddcec55c06b344a8a7fe82d5660",
     "ProtectedTransportTests.swift": "6aa5e79d4ca8aec64935a6379d885837e27faca14c9bb57793cde8b2c9c32935",
     "privacy.patch": "04233c45f7785e673a252e002ab3a7def98fccbb4e0e83e9a4263b822e615208",
     "control.patch": "f4826d49403e8574c05d9a3ad93c1d334169a1d016e68d32105f0265675da209",
     "ControlSocketTests.swift": "667220938a96ab8df08c96554baa6f7f9f15c645a2d2f6808a58c154041ce2e5",
-    "DesktopControlStream.swift": "4bbaa4105e1eec9512b41788eec35be1607a52d7675f50570b7d9cfc23160d72",
-    "DesktopRFBControl.swift": "22381e6a68712cad106de953a1e92470715044ea9f370cf4ee69f6ab906b0b46",
+    "DesktopControlStream.swift": "dad030098a447a371b6394733d77b78d79a503981039786451c73db2a958d2ee",
+    "DesktopRFBControl.swift": "6c3be1d1c7871b294d51566d5bc4d76abdccd6057e35a08d8523f7c0c9d6238a",
     "ScreenSharingKeyQuery.swift": "3545aeceb589813a15e5a2c911a34a517e27ab6b5e5842fb71944b81ef8b5868"
   },
   "opticalObservation": {
@@ -1866,7 +1866,7 @@
         "outcome": "peer"
       }
     },
-    "packageSHA256": "cdfa79a6e11fe60a0b592508eca5bb949185fc642cc154b66eecb613e27da842",
+    "packageSHA256": "0e81c56b5daf9263ae194b7ff23113ac16cfc8472e2c0300d610a98672dee668",
     "initialProtection": "120000010001000100000001",
     "initialViewer": "2100003e0001000000020000000600000002000000000000001a0000000300000001b0000c03b0000000004000000000000000000000000000000000000000000000",
     "initialUpdate": "0a000001",
@@ -1938,7 +1938,7 @@
         ]
       }
     },
-    "patchSHA256": "1d50b7cbae9447760e8d0d8b8b13fe67963dfb6e1167bde6286759f5415cb36f",
+    "patchSHA256": "1fce0437a3e44ff4bfe8845fdbdf1b8529044cc6673e56561ebd45d68d6786a3",
     "picture": {
       "width": 2560,
       "height": 1600,
@@ -3375,6 +3375,30 @@
       ],
       "rotatedServerKey": "resumeBeforeCleanup"
     },
+    "serverInitRecovery": {
+      "silentMS": 1500,
+      "greetingBudgetMS": 500,
+      "maximumGreetings": 1,
+      "applicationBytesSent": 0,
+      "requires": ["verifiedPeer", "authenticated", "clientInitSent", "noHeaderBytes"],
+      "suppress": ["loginPending", "partialHeader", "expired", "cancelled", "lostAuthority"],
+      "useOriginalStreamOnly": true
+    },
+    "firstPresentationRecovery": {
+      "replaceLayerOnRedraw": 3,
+      "maximumReplacements": 1,
+      "requires": ["currentAttachment", "covered", "gpuDrained", "noPositivePresentation"],
+      "preserve": ["binding", "cover", "deadline", "stream"],
+      "reject": ["retiredLayer", "zeroTimestamp", "gpuCompletion"]
+    },
+    "videoLossRecovery": {
+      "observationMS": 350,
+      "minimumNewSubmissions": 3,
+      "repeatDelaysMS": [700, 1400],
+      "finalWaitMS": 2100,
+      "ignore": ["noGap", "idle", "decoderAdvancing", "retiredBinding"],
+      "resumeInput": "newCompletePresentationOnSameBinding"
+    },
     "viewerSwitch": {
       "currentPreset": 2,
       "sizes": [
@@ -3385,6 +3409,10 @@
         5
       ],
       "mirrorDelaySeconds": 16,
+      "virtualCleanup": {
+        "elapsedSeconds": 4,
+        "remainingSeconds": { "sameRecord": 12, "samePinAndScreenPort": 12, "differentPin": 0, "differentScreenPort": 0, "untrustedAlias": 0 }
+      },
       "protectedModeSwitch": {
         "delayMilliseconds": 0,
         "freshLogins": { "active": 0, "closedBeforeForward": 1, "uncertainRetirement": 0, "deniedForward": 0, "partialKey": 0, "changedTrust": 0, "failedRecovery": 1 }

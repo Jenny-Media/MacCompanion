@@ -94,6 +94,17 @@ final class ProtectedDesktopDecoder: Sendable {
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
     var terminalFailure: Bool { decoder.manager.hasLatchedDecoderFailure }
 
+    var videoProgress: DesktopVideoLossRecovery.Progress {
+        let progress = decoder.manager.decodeProgress
+        let loss = decoder.manager.lossStatsSnapshot
+        return .init(submitted: progress.submittedFrameCount + UInt64(loss.framesDroppedWhileGated),
+                     decoded: progress.decoderOutputCount, complete: output.completedCount, gaps: loss.gapsDetected)
+    }
+
+    func observeLoss(_ notify: @escaping @Sendable () -> Void) {
+        decoder.manager.onLossDetected = { _ in notify() }
+    }
+
     func observeTerminalFailure(_ notify: @escaping @Sendable () -> Void) {
         decoder.manager.onDecoderFailure = { _ in notify() }
     }

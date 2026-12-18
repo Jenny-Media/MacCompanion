@@ -2,6 +2,58 @@
 import Foundation
 import RFBTransport
 
+/// One observation per binding, armed only by a decoder loss notification.
+/// Submissions, decoder output, assembled updates and displayed updates
+/// are different clocks. A blocked renderer cannot be repaired by an IDR.
+struct DesktopVideoLossRecovery {
+    struct Progress: Sendable {
+        let submitted, decoded, complete: UInt64
+        let gaps: Int
+    }
+    enum Action { case observe, refresh, finish, exhausted }
+    static let interval: Duration = .milliseconds(350)
+    private static let waits = [2, 4, 6]  // Samples after each request.
+    private var baseline: Progress
+    private var stableSamples = 0
+    private var requests = 0
+    private var remaining = 0
+    private var frozenAt: UInt64?
+    var blocksInput: Bool { frozenAt != nil }
+
+    init(_ progress: Progress) { baseline = progress }
+
+    mutating func presented(_ number: UInt64) {
+        guard let frozenAt, number > frozenAt else { return }
+        self.frozenAt = nil
+        requests = 0
+        remaining = 0
+    }
+
+    mutating func sample(_ progress: Progress) -> Action {
+        // The decoder coalesces gap callbacks for one second. Keep observing
+        // across that interval even if one in-flight picture got through.
+        stableSamples = progress.gaps == baseline.gaps ? stableSamples + 1 : 0
+        if progress.decoded != baseline.decoded || progress.complete != baseline.complete {
+            baseline = progress
+            remaining = 0
+            return !blocksInput && stableSamples >= 4 ? .finish : .observe
+        }
+        if remaining > 0 {
+            remaining -= 1
+            guard remaining == 0 else { return .observe }
+        } else {
+            // The startup watcher owns the first complete picture. Do not
+            // turn a static desktop or an isolated missing packet into a stall.
+            guard progress.complete > 0, progress.submitted >= baseline.submitted + 3 else { return .observe }
+        }
+        guard requests < Self.waits.count else { return .exhausted }
+        frozenAt = progress.complete
+        remaining = Self.waits[requests]
+        requests += 1
+        return .refresh
+    }
+}
+
 /// A receiver belongs to a single verified media configuration. Its gate
 /// fences main-actor work synchronously when the transport retires it.
 final class DesktopProtectedPicture: Sendable {
@@ -61,6 +113,16 @@ final class DesktopProtectedPicture: Sendable {
 
     var active: Bool { gate.active }
     var terminalFailure: Bool { decoder.terminalFailure }
+    var videoProgress: DesktopVideoLossRecovery.Progress { decoder.videoProgress }
+
+    func observeLoss(_ notify: @escaping @MainActor @Sendable () -> Void) {
+        decoder.observeLoss { [gate] in
+            Task { @MainActor in
+                guard gate.active else { return }
+                notify()
+            }
+        }
+    }
 
     func observeTerminalFailure(_ notify: @escaping @MainActor @Sendable () async -> Void) {
         decoder.observeTerminalFailure { [gate] in

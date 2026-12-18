@@ -62,6 +62,19 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
 }
 @synthesize pixelSize = _pixelSize, retired = _retired;
 
+- (CAMetalLayer *)newVideoLayer {
+    CAMetalLayer *layer = [CAMetalLayer layer];
+    layer.device = _commands.device;
+    layer.framebufferOnly = NO;
+    layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+    layer.opaque = YES;
+    CGColorSpaceRef color = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    layer.colorspace = color;
+    CGColorSpaceRelease(color);
+    layer.drawableSize = _pixelSize;
+    return layer;
+}
+
 - (instancetype)initWithPixelSize:(CGSize)size generation:(NSUUID *)generation {
     if (!ValidPixels(size) || !generation) return nil;
     if ((self = [super init])) {
@@ -75,15 +88,7 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
         _work = dispatch_group_create();
         _context = [CIContext contextWithMTLCommandQueue:_commands options:@{kCIContextCacheIntermediates: @NO}];
         if (!_context) return nil;
-        _display = [CAMetalLayer layer];
-        _display.device = device;
-        _display.framebufferOnly = NO;
-        _display.pixelFormat = MTLPixelFormatBGRA8Unorm;
-        _display.opaque = YES;
-        _display.drawableSize = size;
-        CGColorSpaceRef color = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-        _display.colorspace = color;
-        CGColorSpaceRelease(color);
+        _display = [self newVideoLayer];
     }
     return self;
 }
@@ -174,6 +179,19 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
     // indefinitely. Ignore receipts from before this redraw, including
     // ones for the same decoder update. Never queue a third picture.
     _drawEpoch++;
+    // A stuck drawable pool can skip every submission, even after the GPU
+    // has drained. Preserve the cover's position and the surface binding.
+    // The epoch also fences callbacks that are already on the main queue.
+    if (_drawEpoch == 3 && !_presentedCount) {
+        CAMetalLayer *replacement = [self newVideoLayer];
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        replacement.frame = _display.frame;
+        replacement.drawableSize = _pixelSize;
+        [_display.superlayer replaceSublayer:_display with:replacement];
+        _display = replacement;
+        [CATransaction commit];
+    }
     [_pending removeAllObjects];
     _pending[@(_lastSubmitted)] = _coveredImage;
     [self scheduleLatest];
@@ -196,14 +214,14 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self->_retired || epoch != self->_drawEpoch || !self->_pending[@(update)]) return;
             if (self->_coveredImage) [self presented:update time:0];
-            else [self failed:update];
+            else [self failed:update epoch:epoch];
         });
         dispatch_group_leave(_work);
         return;
     }
     id<MTLCommandBuffer> buffer = [_commands commandBuffer];
     if (![self encodeImage:image texture:drawable.texture commandBuffer:buffer]) {
-        [self failed:update];
+        [self failed:update epoch:epoch];
         dispatch_group_leave(_work);
         return;
     }
@@ -216,16 +234,16 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
         });
     }];
     [buffer addCompletedHandler:^(id<MTLCommandBuffer> result) {
-        if (result.status != MTLCommandBufferStatusCompleted) [self failed:update];
+        if (result.status != MTLCommandBufferStatusCompleted) [self failed:update epoch:epoch];
         dispatch_group_leave(self->_work);
     }];
     [buffer presentDrawable:drawable];
     [buffer commit];
 }
 
-- (void)failed:(uint64_t)update {
+- (void)failed:(uint64_t)update epoch:(uint64_t)epoch {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (self->_retired || !self->_pending[@(update)]) return;
+        if (self->_retired || epoch != self->_drawEpoch || !self->_pending[@(update)]) return;
         void (^failure)(DesktopVideoSurface *) = self.didFail;
         [self retire];
         if (failure) failure(self);

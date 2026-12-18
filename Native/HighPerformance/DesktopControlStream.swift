@@ -44,6 +44,28 @@ final class DesktopControlStream: Sendable {
         try await driver.perform { $0.receive(count, exact: true, $1) }
     }
 
+    /// Called only by the authenticated ClientInit → ServerInit transition.
+    /// A fresh accept can wake screensharingd when it missed the handoff to
+    /// its reader. Only the original socket can supply the desktop header.
+    func readServerInitHeader(exactly count: Int) async throws -> Data {
+        async let _ = checkSilentHandoff()
+        return try await read(exactly: count)
+    }
+
+    private func checkSilentHandoff() async {
+        do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
+        guard !Task.isCancelled,
+              let check = await driver.onLoop({ $0.greetingForSilentHeader() }) else { return }
+        // No writes, even if the greeting is unexpected. The structured
+        // child is cancelled and joined when the header read returns.
+        do {
+            try Task.checkCancellation()
+            try await check.connect()
+            _ = try await check.read(exactly: 12)
+        } catch { /* A failed greeting has no bearing on the original stream. */ }
+        await check.close()
+    }
+
     func read(upTo count: Int) async throws -> Data {
         try await driver.perform { $0.receive(count, exact: false, $1) }
     }
@@ -128,6 +150,8 @@ final class DesktopControlStream: Sendable {
         private var connecting = false
         private var openCompletion: Completion<SocketAddress>?
         private var readRequest: Read?
+        private var checkedHandoff = false
+        private weak var handoffGreeting: DesktopControlStream?
         // A record or cursor can span multiple short reads. Only the
         // parser's next empty boundary grants a new idle wait and budget.
         private var partialExpiry: Instant?
@@ -197,6 +221,7 @@ final class DesktopControlStream: Sendable {
             let notify = remote && consumed && !connecting && !locallyClosed && openCompletion == nil
                 && readRequest == nil && writeRequest == nil ? handler : nil
             terminal = reason
+            handoffGreeting?.cancel()
             handler = nil
             timer?.cancel()
             timer = nil
@@ -253,6 +278,21 @@ final class DesktopControlStream: Sendable {
         }
 
         var ready: Bool { check() && !connecting && channel?.isActive == true }
+
+        func greetingForSilentHeader() -> DesktopControlStream? {
+            guard !checkedHandoff, claimed, ready, !presented, let setup,
+                  let read = readRequest, read.exact, read.count == 24,
+                  input.readableBytes == 0, channel?.remoteAddress == target else { return nil }
+            checkedHandoff = true
+            let limit = min(setup, read.expiry, .now + .milliseconds(500))
+            let greeting = DesktopControlStream(target: target, until: limit, operationBudget: .milliseconds(500),
+                                               live: { [weak self] in
+                guard let self else { return false }
+                return !self.locallyClosed && self.live()
+            })
+            handoffGreeting = greeting
+            return greeting
+        }
 
         func open(_ completion: Completion<SocketAddress>) {
             guard check() else { return completion.resume(throwing: failure) }
@@ -340,6 +380,7 @@ final class DesktopControlStream: Sendable {
 
         func channelRead(context: ChannelHandlerContext, data: NIOAny) {
             guard check() else { return }
+            handoffGreeting?.cancel()
             var bytes = unwrapInboundIn(data)
             guard bytes.readableBytes <= chunkLimit, input.readableBytes <= transferLimit else {
                 return finish(.bounds, remote: true)

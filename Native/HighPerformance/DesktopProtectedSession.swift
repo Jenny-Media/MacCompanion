@@ -27,6 +27,7 @@ import RFBTransport
     }
 
     func recordPresentation(update: UInt64, time: TimeInterval) {
+        startup.presentedVideo(update, from: self)
         guard let presentationMetrics else { return }
         guard running, !interrupted, !reviewing, !displayHandoffInputBlocked,
               startup.committed, startup.phase == .active, startup.video.isVisible else {
@@ -553,6 +554,13 @@ import RFBTransport
         queue.removeAll()
         decline(dropped)
         if !retired { barrier(completion) }
+    }
+    func suspendInputForVideoLoss() {
+        // Invalidate queued actions and drain held keys/buttons through the
+        // original display. The transport owns the fence until presentation.
+        guard running, startup.phase == .active, !resizing, !displayHandoffInputBlocked,
+              !interrupted, !reviewing else { return }
+        invalidate()
     }
     func suspendInput(forReview completion: (() -> Void)!) -> Bool {
         guard let completion, composedTextReady else { return false }

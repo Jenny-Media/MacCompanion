@@ -49,6 +49,7 @@ final class DesktopVideoUpdates: @unchecked Sendable {
     private var partial: [UInt32: [UInt32: CVPixelBuffer]] = [:]
     private var discardThrough: UInt32?
     private var sequence: UInt64 = 0
+    var completedCount: UInt64 { lock.withLock { sequence } }
     private var queued: Complete?
     private var deliver: (@MainActor @Sendable (Complete) -> Void)?
 #if MACCOMPANION_DEVICE_TRIAL && DEBUG

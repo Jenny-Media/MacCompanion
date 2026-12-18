@@ -12,7 +12,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)init NS_UNAVAILABLE;
 @end
 
-/// One Metal layer per layout generation. Attach before submitting a frame.
+/// One surface per layout generation. Attach before submitting a frame.
+/// A covered surface may replace its layer before its first presentation.
 /// All calls and notifications are main-thread only. Rendering is serialized
 /// off the main thread. No readback takes place during ordinary presentation.
 @interface DesktopVideoSurface : NSObject <CompanionDesktopVideoSurface>

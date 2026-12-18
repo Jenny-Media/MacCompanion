@@ -285,7 +285,15 @@ import RFBTransport
         return true
     }
 
-    var admitsInput: Bool { policyAllowsInput && video.isVisible }
+    private var videoInputBlocked: Bool {
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA
+        transport?.videoInputBlocked == true
+#else
+        false
+#endif
+    }
+
+    var admitsInput: Bool { policyAllowsInput && !videoInputBlocked && video.isVisible }
 
     func acceptsVideo(_ source: HighPerformanceVideo.Source) -> Bool {
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
@@ -431,6 +439,11 @@ import RFBTransport
     let cursorClock = DesktopCursorClock()
     private var inputDrain: Task<Void, Never>?
 
+    func presentedVideo(_ update: UInt64, from session: DesktopProtectedSession) {
+        guard videoInputBlocked, inputOwner === session, phase == .active, video.isVisible else { return }
+        transport?.presentedVideo(update)
+    }
+
     func inputDisplay(for session: DesktopProtectedSession, releasing: Bool = false) -> DesktopProtectedTransport.Display? {
         guard inputOwner === session, receiverInstalled, let display = confirmedDisplay,
               display.layout == layout, transport != nil, phase == .active, presentationAllowed else { return nil }
@@ -439,7 +452,7 @@ import RFBTransport
         if let exitRelease {
             return releasing && exitRelease == display && verifiedParent?.isActive == true ? display : nil
         }
-        guard policyAllowsInput,
+        guard policyAllowsInput, releasing || !videoInputBlocked,
               releasing ? (releaseOwner === session || video.ownsPresentedSurface(session)) : video.isVisible
         else { return nil }
         return display
@@ -811,6 +824,8 @@ import RFBTransport
             try await engine.installVideo(confirmed: source.layout, streamID: streamID, regions: regions,
                 authenticated: { [weak self] in
                     self?.authenticatedVideo(generation: source.generation, layoutID: source.layout.id, now: .now)
+                }, stalled: { [weak self] in
+                    self?.inputOwner?.suspendInputForVideoLoss()
                 }, deliver: { [weak self] update in
                     // Delivery already requires a complete decoded update. A
                     // drawable can still be unavailable or the renderer busy.

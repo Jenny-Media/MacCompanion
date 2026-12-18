@@ -86,6 +86,12 @@ actor DesktopRFBControl: RFBConnection {
 
 #if os(iOS) && MACCOMPANION_PROTECTED_TRANSPORT_QA
 extension DesktopRFBControl: ProtectedRecordConnection {
+    func readServerInitHeader(exactly count: Int) async throws -> Data {
+        guard state == .connected else { throw VNCProtocolError.connectionClosed }
+        do { return try await stream.readServerInitHeader(exactly: count) }
+        catch { throw Self.failure(error) }
+    }
+
     func readNextProtectedRecord(upTo count: Int) async throws -> Data {
         guard state == .connected else { throw VNCProtocolError.connectionClosed }
         do { return try await stream.readNextProtectedRecord(upTo: count) }

@@ -260,6 +260,36 @@
     XCTAssertFalse([surface retryCoveredUpdate]);
     XCTAssertEqual(surface.pendingCount, 0u);
 }
+- (void)testMissingFirstPresentationReplacesOnlyTheCoveredLayerOnce {
+    CGRect full = CGRectMake(0, 0, 64, 48);
+    DesktopVideoSurface *surface = [[DesktopVideoSurface alloc] initWithPixelSize:full.size generation:self.generation];
+    CALayer *host = [CALayer layer], *cover = [CALayer layer], *original = surface.layer;
+    original.frame = CGRectOffset(full, -8, -12);
+    [host addSublayer:original];
+    [host addSublayer:cover];
+    XCTAssertTrue([surface enqueue:@[[self band:full red:YES update:1]]]);
+    for (int i = 0; i < 3; i++) {
+        [surface presented:1 time:0];
+        XCTAssertEqual(surface.layer, original);
+        XCTAssertTrue([surface retryCoveredUpdate]);
+        XCTAssertFalse(surface.presented);
+    }
+    CALayer *replacement = surface.layer;
+    XCTAssertNotEqual(replacement, original);
+    XCTAssertNil(original.superlayer);
+    XCTAssertEqualObjects(host.sublayers, (@[replacement, cover]));
+    XCTAssertTrue(CGRectEqualToRect(original.frame, replacement.frame));
+    XCTAssertTrue(CGSizeEqualToSize(((CAMetalLayer *)replacement).drawableSize, full.size));
+    XCTAssertTrue([surface retryCoveredUpdate]);
+    XCTAssertEqual(surface.layer, replacement);
+    XCTAssertFalse(surface.presented);
+    [surface presented:1 time:2];
+    XCTAssertTrue(surface.presented);
+    [self assertImage:[surface snapshotForCrop:full maximumDimension:0] red:YES];
+    XCTAssertFalse([surface retryCoveredUpdate]);
+    [surface retire];
+    XCTAssertEqualObjects(host.sublayers, (@[cover]));
+}
 - (void)testVideoUsesSharedCanvasWithoutPerFrameSnapshots {
     UIWindowScene *scene = (UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject;
     XCTAssertNotNil(scene);

@@ -1,4 +1,5 @@
 #if os(iOS) && MACCOMPANION_VNC_DEVELOPMENT
+import CryptoKit
 import Observation
 import SwiftUI
 import UIKit
@@ -9,13 +10,31 @@ import UIKit
 struct PendingVirtualReleases {
     private let file: URL
     private let interval: TimeInterval
-    private var deadlines: [UUID: ContinuousClock.Instant] = [:]
+    // This key can only add a wait. Each record must still verify its own
+    // SSH pin and the Screen Sharing service before it can open a desktop.
+    struct Service {
+        fileprivate let timingID: String
+
+        init?(key: String?, port: Int) {
+            guard let key, let identity = TerminalSecretStore.HostIdentity(key: key),
+                  (1...65535).contains(port) else { return nil }
+            let scope = "virtual-release-v1\0\(identity.keyType)\0\(identity.fingerprint)\0\(port)"
+            timingID = "service:" + Data(SHA256.hash(data: Data(scope.utf8))).base64EncodedString()
+        }
+    }
+    private var deadlines: [String: ContinuousClock.Instant] = [:]
 
     init(file: URL, interval: TimeInterval, date: Date = .now, now: ContinuousClock.Instant = .now) {
         self.file = file
         self.interval = interval
-        guard let data = try? Data(contentsOf: file),
-              let saved = try? JSONDecoder().decode([UUID: Date].self, from: data) else { return }
+        guard let data = try? Data(contentsOf: file) else { return }
+        let decoder = JSONDecoder()
+        let saved: [String: Date]
+        if let entries = try? decoder.decode([String: Date].self, from: data) {
+            saved = entries
+        } else if let legacy = try? decoder.decode([UUID: Date].self, from: data) {
+            saved = Dictionary(uniqueKeysWithValues: legacy.map { ($0.key.uuidString, $0.value) })
+        } else { return }
         for (id, expiry) in saved {
             let remaining = expiry.timeIntervalSince(date)
             if remaining > 0, remaining <= interval { deadlines[id] = now + .seconds(remaining) }
@@ -23,14 +42,21 @@ struct PendingVirtualReleases {
         if deadlines.count != saved.count { persist(date: date, now: now) }
     }
 
-    func deadline(for id: UUID, now: ContinuousClock.Instant = .now) -> ContinuousClock.Instant? {
-        guard let until = deadlines[id], until > now else { return nil }
-        return until
+    func deadline(for id: UUID, service: @autoclosure () -> Service? = nil,
+                  now: ContinuousClock.Instant = .now) -> ContinuousClock.Instant? {
+        guard deadlines.values.contains(where: { $0 > now }) else { return nil }
+        let record = deadlines[id.uuidString] ?? now
+        let shared = service().flatMap { deadlines[$0.timingID] } ?? now
+        let until = max(record, shared)
+        return until > now ? until : nil
     }
 
-    mutating func record(_ id: UUID, date: Date = .now, now: ContinuousClock.Instant = .now) {
+    mutating func record(_ id: UUID, service: Service? = nil, date: Date = .now,
+                         now: ContinuousClock.Instant = .now) {
         deadlines = deadlines.filter { $0.value > now }
-        deadlines[id] = now + .seconds(interval)
+        let until = now + .seconds(interval)
+        deadlines[id.uuidString] = until
+        if let service { deadlines[service.timingID] = until }
         persist(date: date, now: now)
     }
 
@@ -229,6 +255,7 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
         private static var retiringVirtualDisplays = PendingVirtualReleases(
             file: URL.cachesDirectory.appending(path: "PendingVirtualReleases-v1.json"),
             interval: CompanionVNCViewer.virtualDisplayReleaseDelay)
+        @ObservationIgnored private var verifiedHostKey: String?
         @ObservationIgnored private weak var standardDesktop: CompanionVNCSession?
         let files: DirectFilesSession
         let mac: DirectMacRecordV1
@@ -267,7 +294,6 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
             }
         }
         @ObservationIgnored private weak var pendingSwitch: ModeSwitch?
-        @ObservationIgnored private var verifiedHostKey: String?
 #if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA
         @ObservationIgnored private weak var activePath: DesktopDeviceTrial.PathObservation?
 #endif
@@ -566,7 +592,8 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
 #endif
                     if needsCleanup && mirrorGrace > 0 {
                         cleanupDeadline = .now + .seconds(mirrorGrace)
-                    } else if needsCleanup, let until = Self.retiringVirtualDisplays.deadline(for: mac.id) {
+                    } else if needsCleanup, let until = Self.retiringVirtualDisplays.deadline(
+                        for: mac.id, service: .init(key: try? TerminalSecretStore.hostKey(mac.id), port: mac.port)) {
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
                         let needsPhysicalLayout = request != nil
 #else
@@ -869,9 +896,7 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
                 do { try TerminalSecretStore.approveHostKey(key, id: mac.id) }
                 catch TerminalSecretStore.Failure.changedKey { throw TerminalSecretStore.HostKeyMismatch(key: key) }
             }
-#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
             verifiedHostKey = key
-#endif
             viewer?.showConnectionProgress("Verifying SSH server…")
         }
         func answerTrust(_ accepted: Bool) {
@@ -891,7 +916,6 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
             launchMetrics = nil
             let offer = offerModeSwitch()
             pendingSwitch = offer
-            verifiedHostKey = nil
             (viewer?.session as? DesktopProtectedSession)?.reserveDisplayRelease()
 #endif
             let pendingConnection = work
@@ -902,8 +926,9 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
             // layout of the outgoing desktop can require a release interval.
             if let standardDesktop, native === standardDesktop,
                (standardDesktop.diagnosticCounters?["layoutVirtual"] as? NSNumber)?.boolValue == true {
-                Self.retiringVirtualDisplays.record(mac.id)
+                Self.retiringVirtualDisplays.record(mac.id, service: .init(key: verifiedHostKey, port: mac.port))
             }
+            verifiedHostKey = nil
             standardDesktop = nil
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
             videoLaunch?.cancel()

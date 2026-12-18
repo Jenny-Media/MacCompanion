@@ -151,6 +151,16 @@ replacement. A failed startup or Standard connection emits no such sample.
    Apple ARD (30) over SSH. Require an unambiguous authorized existing session
    for the intended user. Do not switch users, choose another session,
    unlock the Mac, approve a prompt or start a new login session implicitly.
+   For a direct High Performance connection only, after successful Mac
+   Authentication, successful SecurityResult and the original ClientInit,
+   a completely silent ServerInit header read may trigger one TCP greeting
+   check after 1500 ms. A new accept can wake a stalled Screen Sharing
+   service. Use only the same numeric peer and port on the still-authorized
+   route. Send zero application bytes and discard the greeting. Close within
+   500 ms or the earlier original deadline. Cancel on progress or retirement.
+   Never transfer the new socket, accept its data as a desktop response,
+   repeat credentials, extend a deadline or authorize fallback. The original
+   connection alone must complete every handshake and verification step.
 4. Key equality alone is insufficient. Require cryptographic confirmation
    of possession and binding of fresh protected control and media to that
    same successful login. Validate authenticated control before trusting
@@ -439,6 +449,13 @@ visible attachment. Require a fresh positive presentation before reveal.
 Bound retries by count and the original presentation deadline. Never infer
 permission for Standard from a missing presentation.
 
+If the first two covered redraws still yield no positive presentation,
+the third may replace the Metal layer once, in place under the same
+cover. Keep the same surface owner, layout, protected stream, retained
+picture and retry budget. Drain GPU work first. Discard callbacks from
+the old layer, including failures for a resubmitted picture. Never replace
+a layer that has presented or credit the replacement itself as a receipt.
+
 Bind the decoder output to the attempt, protected generation and verified
 host layout before submitting buffers. Use a new surface identity for each
 binding even when the dimensions repeat. A delivered callback cannot
@@ -458,6 +475,20 @@ If an authenticated, confirmed video stream has not delivered its first
 complete picture, the client may request a keyframe on that stream up to
 three times at 900 ms intervals. Stop on first complete decode, failure,
 replacement or retirement. Do not extend the presentation deadline.
+
+After first decode, an authenticated loss notification may arm one
+observer for that display binding. A gap alone, idle video, or continued
+decoder output with no presentation does not justify a refresh. After
+at least 350 ms with at least three more submissions but no decoder
+output, fence ordinary input, discard queued actions and release held
+input. Request a fresh reference on the same protected stream. If output
+remains stalled, retry after 700 ms and 1400 ms, then allow 2100 ms for
+recovery before ending through normal failure handling. Never extend
+startup deadlines, reopen a connection, or change engine on this path.
+Stop requests when decoding resumes. Require presentation of a newer
+complete picture on the same current surface before lifting the input
+fence. Replaying an old drawable cannot authorize input. Revoke recovery
+with its binding, including on resize, owner change and retirement.
 
 For decoded bands, use the agreed source-to-region mapping and require
 the same stream, media generation and RTP timestamp for an update. Never
@@ -1120,9 +1151,14 @@ the retiring transport must enforce this distinction.
 After leaving a Standard virtual desktop, a viewer that requires an
 initial physical layout must honor the remainder of the existing
 16-second no-viewer interval for the same saved Mac even after a clean
-app restart. Cache only a local record ID and expiration, never a route,
-credential or trust decision. Ignore expired or implausible deadlines.
-This delay grants no authority. Still require a verified initial layout.
+app restart. Also record the same expiration under a domain-separated
+digest of the outgoing verified SSH key identity and Screen Sharing port.
+A different entry with its own matching pin and port observes the later
+of the live deadlines, without extending either. Keep record-only
+deadlines readable. Cache only timing identifiers and expirations, never
+a route, host key, credential or trust decision. Ignore expired or
+implausible deadlines. A match can only delay connection. Independently
+verify trust, login, Screen Sharing identity and initial layout as usual.
 
 During verified release of an authenticated replacement display,
 including a decoder or geometry failure and an explicit mode switch,

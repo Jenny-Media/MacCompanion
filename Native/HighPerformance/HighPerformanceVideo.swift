@@ -47,6 +47,7 @@ import UIKit
     private var draining: Task<Void, Never>?
     private var redraw: Task<Void, Never>?
     private var mirrorReveal: Task<Void, Never>?
+    private var coveredMirrorReceipt: (update: UInt64, time: TimeInterval)?
     var reservedRenderer: Renderer?
     var makeRenderer: @MainActor (HighPerformanceLayout) -> Renderer? = { Renderer($0) }
     private(set) var surface: DesktopVideoSurface?
@@ -218,14 +219,18 @@ import UIKit
         // same attached drawable and owner at the end of the window.
         if startup.phase == .waiting, source.layout.mirror,
            let deadline = startup.mirrorInputReadyAt, ContinuousClock.now < deadline {
+            // Recovery can finish under the cover. The first receipt may
+            // predate the stall and the recovered Mac may now be static.
+            coveredMirrorReceipt = (update, time)
             if mirrorReveal == nil {
                 mirrorReveal = Task { [weak self, weak surface] in
                     do { try await Task.sleep(until: deadline, clock: .continuous) }
                     catch { return }
                     guard let self, let surface, !Task.isCancelled, self.binding == binding,
-                          self.startup?.phase == .waiting else { return }
+                          self.startup?.phase == .waiting, let receipt = self.coveredMirrorReceipt else { return }
                     self.mirrorReveal = nil
-                    self.presented(surface, binding: binding, update: update, time: time, first: first)
+                    self.coveredMirrorReceipt = nil
+                    self.presented(surface, binding: binding, update: receipt.update, time: receipt.time, first: first)
                 }
             }
             return
@@ -256,6 +261,7 @@ import UIKit
             redraw = nil
             mirrorReveal?.cancel()
             mirrorReveal = nil
+            coveredMirrorReceipt = nil
         }
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
         // The viewer can synchronously replace the binding during reveal.
@@ -287,6 +293,7 @@ import UIKit
         reservedRenderer = nil
         mirrorReveal?.cancel()
         mirrorReveal = nil
+        coveredMirrorReceipt = nil
         redraw?.cancel()
         redraw = nil
         guard let surface else { return }

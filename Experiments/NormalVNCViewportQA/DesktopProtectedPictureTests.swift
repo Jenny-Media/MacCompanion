@@ -231,11 +231,21 @@ struct PictureVectors: Decodable {
                 let freshLogins: [String: Int]
             }
             let protectedModeSwitch: ProtectedModeSwitch
+            struct Cleanup: Decodable {
+                let elapsedSeconds: Int
+                let remainingSeconds: [String: Int]
+            }
+            let virtualCleanup: Cleanup
             let currentPreset, mirrorDelaySeconds: Int
             let virtualRelease: [Release]
             let sizes: [Int]
             let cases: [String: Trial]
         }
+        struct VideoLoss: Decodable {
+            let observationMS, minimumNewSubmissions, finalWaitMS: Int
+            let repeatDelaysMS: [Int]
+        }
+        let videoLossRecovery: VideoLoss
         let viewerSwitch: ViewerSwitch
         struct VirtualReconnect: Decodable {
             enum Result: String, Decodable { case protected, standard, fallback, keyMismatch, lostControl }
@@ -822,6 +832,81 @@ final class PictureControlPeer: ChannelInboundHandler, @unchecked Sendable {
 }
 
 extension DesktopSSHTransportTests {
+    func testVideoLossWaitsForStalledDecodeThenNewPresentation() throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
+        let rule = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url)).iosTransportQA.videoLossRecovery
+        typealias Recovery = DesktopVideoLossRecovery
+        XCTAssertEqual(Recovery.interval, .milliseconds(rule.observationMS))
+        let start = Recovery.Progress(submitted: 10, decoded: 10, complete: 10, gaps: 1)
+        var idle = Recovery(start)
+        for _ in 0..<30 { XCTAssertEqual(idle.sample(start), .observe) }
+        XCTAssertFalse(idle.blocksInput)
+        var flowing = Recovery(start)
+        for i: UInt64 in 1...4 {
+            // Even with no newly assembled or presented frame, decoder
+            // progress rules out a missing-reference stall.
+            let next = Recovery.Progress(submitted: 10 + i * 6, decoded: 10 + i, complete: 10, gaps: 1)
+            XCTAssertEqual(flowing.sample(next), i == 4 ? .finish : .observe)
+        }
+        var loss = Recovery(start)
+        let count = 10 + UInt64(rule.minimumNewSubmissions)
+        XCTAssertEqual(loss.sample(.init(submitted: count - 1, decoded: 10, complete: 10, gaps: 1)), .observe)
+        let stuck = Recovery.Progress(submitted: count, decoded: 10, complete: 10, gaps: 1)
+        XCTAssertEqual(loss.sample(stuck), .refresh)
+        XCTAssertTrue(loss.blocksInput)
+        loss.presented(10)
+        XCTAssertTrue(loss.blocksInput)
+        var missing = loss
+        for wait in rule.repeatDelaysMS + [rule.finalWaitMS] {
+            for _ in 1..<(wait / rule.observationMS) { XCTAssertEqual(missing.sample(stuck), .observe) }
+            XCTAssertEqual(missing.sample(stuck), wait == rule.finalWaitMS ? .exhausted : .refresh)
+            XCTAssertTrue(missing.blocksInput)
+        }
+        let renewed = Recovery.Progress(submitted: count + 1, decoded: 11, complete: 11, gaps: 1)
+        for _ in 0..<10 { XCTAssertEqual(loss.sample(renewed), .observe) }
+        loss.presented(10)
+        XCTAssertTrue(loss.blocksInput)
+        loss.presented(11)
+        XCTAssertFalse(loss.blocksInput)
+        XCTAssertEqual(loss.sample(.init(submitted: count + 2, decoded: 12, complete: 12, gaps: 1)), .finish)
+    }
+
+    func testVirtualReleaseUsesOnlyPinAndScreenPortAcrossRecords() throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
+        let rule = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url)).iosTransportQA.viewerSwitch
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let mac = UUID(), alias = UUID(), date = Date.now, now = ContinuousClock.now
+        let duration = TimeInterval(rule.mirrorDelaySeconds)
+        let elapsed = TimeInterval(rule.virtualCleanup.elapsedSeconds)
+        let check = now + .seconds(elapsed)
+        typealias Service = PendingVirtualReleases.Service
+        func syntheticPin() -> String {
+            "ssh-ed25519 " + Data(UUID().uuidString.utf8).base64EncodedString()
+        }
+        let key = syntheticPin(), other = syntheticPin()
+        let service = try XCTUnwrap(Service(key: key, port: 5900))
+        var store = PendingVirtualReleases(file: file, interval: duration, date: date, now: now)
+        store.record(mac, service: service, date: date, now: now)
+        let data = try Data(contentsOf: file)
+        XCTAssertNil(data.range(of: Data(key.utf8)))
+        let loaded = PendingVirtualReleases(file: file, interval: duration, date: date.addingTimeInterval(elapsed), now: check)
+        func remaining(_ id: UUID, _ pin: String?, _ port: Int) -> Int {
+            let until = loaded.deadline(for: id, service: Service(key: pin, port: port), now: check)
+            return Int(check.duration(to: until ?? check) / .seconds(1))
+        }
+        XCTAssertEqual(["sameRecord": remaining(mac, nil, 5900),
+                        "samePinAndScreenPort": remaining(alias, key, 5900),
+                        "differentPin": remaining(alias, other, 5900),
+                        "differentScreenPort": remaining(alias, key, 5901),
+                        "untrustedAlias": remaining(alias, nil, 5900)], rule.virtualCleanup.remainingSeconds)
+        XCTAssertNil(loaded.deadline(for: alias, service: service, now: now + .seconds(duration)))
+        try JSONEncoder().encode([mac: date.addingTimeInterval(duration)]).write(to: file)
+        let legacy = PendingVirtualReleases(file: file, interval: duration, date: date, now: now)
+        XCTAssertEqual(legacy.deadline(for: mac, now: now), now + .seconds(duration))
+        XCTAssertNil(legacy.deadline(for: alias, service: service, now: now))
+    }
+
     func testProtectedVideoStartLimits() throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
         let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))

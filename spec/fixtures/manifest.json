@@ -849,7 +849,7 @@
       "path": "ios-hp-route-probe-v1.json",
       "kind": "experiment.iosHPRoute.v1",
       "expect": "valid",
-      "canonicalSHA256": "a8b2759c26a6bfcc3b005654d684910aeb6777439ba8b7753421cab1b9055624"
+      "canonicalSHA256": "0834d80c41cb5111c97a6452b05185de8843e731bcf2005f3655ea4890651dd8"
     },
     {
       "path": "ios-high-performance-v1.json",

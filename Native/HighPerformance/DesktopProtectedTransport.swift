@@ -40,6 +40,14 @@ import RFBTransport
     private let configuration: Configuration
     private var picture: DesktopProtectedPicture?
     private var firstPictureRecovery: Task<Void, Never>?
+    private var lossObserver: Task<Void, Never>?
+    private var lossRecovery: DesktopVideoLossRecovery?
+    var videoInputBlocked: Bool { lossRecovery?.blocksInput == true }
+
+    func presentedVideo(_ update: UInt64) {
+        guard videoInputBlocked, current(), retirement == nil, picture?.active == true else { return }
+        lossRecovery?.presented(update)
+    }
     // Revoking a failed picture must not reopen input while its display
     // is still being released on the original control stream.
     private var retiredFailedPicture = false
@@ -316,7 +324,9 @@ import RFBTransport
         configuration.requested = target
         self.picture = nil
         picture.revoke()
+        let observer = cancelLossObserver()
         await cancelFirstPictureRecovery()?.value
+        await observer?.value
         await Task.detached(priority: .userInitiated) { picture.stop() }.value
         guard current(), retirement == nil else { throw Failure.retired }
         try await session.resizeProtectedDisplay(stream: prior.stream, source: prior.source,
@@ -327,6 +337,7 @@ import RFBTransport
     /// source map from packet arrival order or a decoded buffer's size.
     func installVideo(confirmed: HighPerformanceLayout, streamID: UInt32, regions: [UInt32: CGRect],
                       authenticated: @escaping @MainActor @Sendable () -> Void,
+                      stalled: @escaping @MainActor @Sendable () -> Void = {},
                       deliver: @escaping @MainActor @Sendable (DesktopVideoUpdates.Complete) -> Void) async throws {
         guard current(), retirement == nil, consumed, configuration.ready, picture == nil else { throw Failure.retired }
         if let display = configuration.display {
@@ -348,6 +359,11 @@ import RFBTransport
                 deliver(update)
             })
         picture = binding
+        binding.observeLoss { [weak self, weak binding] in
+            guard let self, let binding, self.picture === binding, self.current(),
+                  self.retirement == nil, !binding.terminalFailure else { return }
+            self.watchLoss(binding, stalled: stalled)
+        }
         binding.observeTerminalFailure { [weak self, weak binding] in
             guard let self, let binding, self.picture === binding, binding.active, binding.terminalFailure,
                   self.current(), self.retirement == nil else { return }
@@ -406,6 +422,53 @@ import RFBTransport
         firstPictureRecovery = nil
         recovery.cancel()
         return recovery
+    }
+
+    /// A gap can heal without intervention. Coalesce further notifications,
+    /// and fence input only if new compressed pictures fail to decode.
+    private func watchLoss(_ binding: DesktopProtectedPicture,
+                           stalled: @escaping @MainActor @Sendable () -> Void) {
+        guard lossObserver == nil, configuration.display != nil else { return }
+        lossRecovery = DesktopVideoLossRecovery(binding.videoProgress)
+        lossObserver = Task { [weak self, weak binding] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: DesktopVideoLossRecovery.interval) }
+                catch { return }
+                guard let self, let binding, !Task.isCancelled, self.current(), self.picture === binding,
+                      self.retirement == nil, binding.active, !binding.terminalFailure,
+                      self.unavailableDecoder == nil else { return }
+                // A gap can precede delivery of the first queued picture.
+                // Let startup own requests until then, but retain the signal.
+                if self.firstPictureRecovery != nil { continue }
+                let wasBlocked = self.videoInputBlocked
+                switch self.lossRecovery?.sample(binding.videoProgress) {
+                case .observe: continue
+                case .refresh:
+                    if !wasBlocked { stalled() }
+                    guard !Task.isCancelled, self.current(), self.picture === binding,
+                          self.retirement == nil, binding.active, !binding.terminalFailure else { return }
+                    await self.session.requestVideoKeyframe()
+                case .exhausted:
+                    // Retirement joins this task, so relinquish its handle first.
+                    self.lossObserver = nil
+                    await self.close(releasing: self.configuration.display)
+                    self.ended()
+                    return
+                case .finish, nil:
+                    self.lossObserver = nil
+                    self.lossRecovery = nil
+                    return
+                }
+            }
+        }
+    }
+
+    private func cancelLossObserver() -> Task<Void, Never>? {
+        let observer = lossObserver
+        lossObserver = nil
+        lossRecovery = nil
+        observer?.cancel()
+        return observer
     }
 
     /// The transport rechecks the exact cause before and after shutdown.
@@ -498,11 +561,13 @@ import RFBTransport
         retiredFailedPicture = terminalFailure
         picture?.revoke()
         let recovery = cancelFirstPictureRecovery()
+        let observer = cancelLossObserver()
         // A live, configured session may still own a virtual display. Its
         // protected wake message needs the original stream on normal stop.
         if check == nil && presented == nil && (!configuration.ready || !current()) { stream.cancel() }
         let task = Task { [session, stream, picture] in
             await recovery?.value
+            await observer?.value
             let safe: Bool
             switch check {
             case .geometry(let size):
