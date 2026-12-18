@@ -82,7 +82,7 @@ def configure_trial(spec, evidence, path):
             'MARKETING_VERSION': data['version'], 'CURRENT_PROJECT_VERSION': data['build']})
 
 
-def build(base, compiler, decoder, transport=None, device_trial=None):
+def build(base, compiler, decoder, transport=None, device_trial=None, *, stress=None):
     report = json.loads((base / 'build-report.json').read_text())
     if (not report.get('managedBuildCache') or report.get('sdk') != 'iphoneos'
             or report['profile'] != 'maccompanion.normal-ios-direct-screen-sharing-development.v1'
@@ -125,6 +125,10 @@ def build(base, compiler, decoder, transport=None, device_trial=None):
         app['settings']['base']['WRAPPER_NAME'] = WRAPPER
         widget = spec['targets']['MacCompanionSessionActivity']
         widget['settings']['base']['PRODUCT_BUNDLE_IDENTIFIER'] = bundle + '.session-status'
+    if stress is not None:
+        if not transport or decoder or device_trial or spec['configs'] != {'Debug': 'debug'}:
+            raise ValueError('Stress testing requires the isolated Debug transport target.')
+        stress(spec, app, evidence)
     project = qa / 'project.json'
     project.write_text(json.dumps(spec, indent=2))
     shutil.copyfile(project, evidence / project.name)
@@ -139,7 +143,9 @@ def build(base, compiler, decoder, transport=None, device_trial=None):
         subprocess.run(['xcodebuild', '-project', xcodeproj, '-scheme', 'MacCompanionIOS',
                         '-configuration', 'Debug', '-sdk', 'iphoneos', '-destination', 'generic/platform=iOS',
                         '-derivedDataPath', derived, '-onlyUsePackageVersionsFromResolvedFile',
-                        '-skipPackagePluginValidation', *([] if device_trial else ['CODE_SIGNING_ALLOWED=NO']), 'build'],
+                        '-skipPackagePluginValidation', '-parallel-testing-enabled', 'NO',
+                        '-maximum-concurrent-test-simulator-destinations', '1',
+                        *([] if device_trial or stress else ['CODE_SIGNING_ALLOWED=NO']), 'build'],
                        check=True, stdout=log, stderr=subprocess.STDOUT)
     if json.loads(lock.read_bytes())['pins'] != report['terminalPackagePins'] or inputs != verify_inputs(report, derived)[0]:
         raise SystemExit('QA inputs changed while building.')
@@ -150,7 +156,7 @@ def build(base, compiler, decoder, transport=None, device_trial=None):
         raise SystemExit('Unexpected physical trial linkage.')
     if 'DesktopDeviceTrial' in plistlib.loads((product / 'Info.plist').read_bytes()):
         raise SystemExit('A device build must not embed a test destination or host key.')
-    if device_trial:
+    if device_trial or stress:
         subprocess.run(['codesign', '--verify', '--deep', '--strict', product], check=True)
     if not all(s in symbols for s in (b'_OBJC_CLASS_$_DesktopVideoSurface', b'HighPerformanceStartup', b'HighPerformanceVideo')):
         raise SystemExit('The QA renderer or startup policy was not linked.')
@@ -174,7 +180,8 @@ def build(base, compiler, decoder, transport=None, device_trial=None):
     (evidence / 'report.json').write_text(json.dumps({
         'inputs': inputs, 'standardEvidence': str(base), 'binarySHA256': digest(binary),
         'sdk': 'iphoneos', 'installed': False, 'releaseAdmitted': False, 'decoderPackageSHA256': package_digest,
-        'transportPackageSHA256': transport_digest, 'deviceTrial': bool(device_trial)
+        'transportPackageSHA256': transport_digest, 'deviceTrial': bool(device_trial),
+        'isolatedStress': stress is not None
     }, indent=2, sort_keys=True))
     print('Generic iOS video QA build passed. Evidence at', evidence)
 

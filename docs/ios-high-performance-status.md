@@ -768,9 +768,12 @@ Opening a new Mirror viewer immediately after closing a Standard virtual
 desktop failed on this guest. A protected start also encountered an
 existing virtual layout before requesting its own. A new viewer for the
 same saved Mac now honors the remaining part of the existing 16-second
-release interval when it needs the physical layout. A protected local
-cache preserves only the saved Mac ID and expiry across app restarts.
-It stores no network outcome. Ordinary Standard
+release interval when it needs the physical layout. Another saved entry
+with the same independently pinned SSH identity and Screen Sharing port
+also waits for the remaining time. The protected local cache stores
+expirations under the record ID and a separate digest of the verified
+service identity. A match can only add a wait. Each entry still needs its
+own trust and login checks. Ordinary Standard
 virtual reuse and starts following a protected session do not set up
 another wait. Only the outgoing session's observed layout counts. A draft
 virtual preset on a departing Mirror session must not trigger a wait.
@@ -910,6 +913,16 @@ Dropping 12 packets from the first Virtual Display picture also reproduced
 stage 129. While waiting for the first complete decode, the receiver can
 request a fresh keyframe up to three times, 900 ms apart.
 
+After that first decode, a video gap starts a separate check on the
+current display. If three or more new submissions produce no decoder
+output over 350 ms, the app releases held input and asks for a fresh
+reference picture. While stalled it can retry after 700 ms and then
+1400 ms. After a final 2100 ms without output the session ends through
+normal recovery. A quiet desktop or a renderer falling behind a working
+decoder does not trigger those requests. Input remains blocked until
+the current viewer presents a newer complete picture. A resize or
+disconnect cancels the old display's recovery work.
+
 The guest also ignored pointer movement just after establishing Mirror.
 Keep the cover in place for two seconds from media setup, overlapping
 decoding, and recheck the current presentation before enabling input.
@@ -973,6 +986,44 @@ controlled viewer tests simulate presentation receipts.
 These VM checks do not establish physical presentation, protected input,
 speaker recovery or whether a real display has lit up. Confirm those on
 hardware along with interruption timing and active protected rotation.
+
+### Physical iPhone recovery checks
+
+On 18 December 2026 the [isolated stress viewer](../Experiments/DesktopStress/README.md)
+ran on a USB-connected iPhone 17 Pro Max. A Wi-Fi relay connected the
+phone to a signed-in macOS VM and applied the scheduled packet changes.
+The two groups from seed 255 took 2 hours 29 minutes, including one
+separate control launch. Every scheduled case passed on its first run.
+
+| Exercise | Passed | What the test checked |
+| --- | ---: | --- |
+| Disconnect and recovery | 150/150 | 25 cancellations, 25 cold opens and 100 timed reopens after Standard Virtual Display, split equally between the original record and another record for the same Mac |
+| Video packet impairment | 150/150 | 15 sessions each for four packet delays, one reordered burst, a 12-packet loss, a two-second pause and three spaced loss rates |
+
+The guest confirmed all 1,250 pointer responses across 400 scheduled
+launches. All 45 spaced-loss sessions recovered. The longest interval
+from a refresh request to a new presentation was 2.31 seconds. No pointer
+motion was sent during those intervals. Both SSH and Screen Sharing
+connections closed and the guest returned to its original layout.
+
+* **Stage 130.** If the viewer still has no confirmed presentation on
+  its third covered redraw, it replaces the Metal layer once after GPU
+  work drains. The cover and input restrictions remain until a real
+  presentation. All 30 surfaces that reached a third redraw showed live
+  video. A separate test withholding usable receipts on the first layer
+  passed 40/40 times.
+* **Stage 146.** If the Mac sends no desktop header bytes for 1.5 seconds
+  after login, the app can open one short-lived connection to the same
+  verified endpoint. It sends no application data and discards the greeting.
+  Only the original connection can supply the header. In three separate
+  controlled tests the relay released the held header when it saw this
+  second connection. Partial headers needed no extra connection. A
+  permanently silent peer still timed out. No spontaneous stall recurred
+  in the two groups, so recovery from a real macOS stall remains unconfirmed.
+
+The two groups exercised repeated short sessions. Continuous one-hour
+and eight-hour sessions and direct testing against a physical Mac remain
+separate checks.
 
 ### Live media announcements after a size change in build 238
 
