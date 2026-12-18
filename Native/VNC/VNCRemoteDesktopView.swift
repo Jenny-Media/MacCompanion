@@ -3,6 +3,47 @@ import Observation
 import SwiftUI
 import UIKit
 
+/// Standard can leave its virtual desktop alive after the viewer exits.
+/// Preserve the remaining quiet interval across relaunch, never a route
+/// or login. A missing cache doesn't change the required layout checks.
+struct PendingVirtualReleases {
+    private let file: URL
+    private let interval: TimeInterval
+    private var deadlines: [UUID: ContinuousClock.Instant] = [:]
+
+    init(file: URL, interval: TimeInterval, date: Date = .now, now: ContinuousClock.Instant = .now) {
+        self.file = file
+        self.interval = interval
+        guard let data = try? Data(contentsOf: file),
+              let saved = try? JSONDecoder().decode([UUID: Date].self, from: data) else { return }
+        for (id, expiry) in saved {
+            let remaining = expiry.timeIntervalSince(date)
+            if remaining > 0, remaining <= interval { deadlines[id] = now + .seconds(remaining) }
+        }
+        if deadlines.count != saved.count { persist(date: date, now: now) }
+    }
+
+    func deadline(for id: UUID, now: ContinuousClock.Instant = .now) -> ContinuousClock.Instant? {
+        guard let until = deadlines[id], until > now else { return nil }
+        return until
+    }
+
+    mutating func record(_ id: UUID, date: Date = .now, now: ContinuousClock.Instant = .now) {
+        deadlines = deadlines.filter { $0.value > now }
+        deadlines[id] = now + .seconds(interval)
+        persist(date: date, now: now)
+    }
+
+    private func persist(date: Date, now: ContinuousClock.Instant) {
+        let saved = deadlines.mapValues { until in
+            date.addingTimeInterval(now.duration(to: until) / .seconds(1))
+        }
+        if let data = try? JSONEncoder().encode(saved) {
+            try? data.write(to: file, options: [.atomic, .completeFileProtection])
+        }
+    }
+}
+
 // UIKit owns keyboard occlusion and restores the desktop viewport. Keep its
 // controller at the container size instead of also shrinking it in SwiftUI.
 extension View {
@@ -185,10 +226,9 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
     }
 
     @MainActor @Observable final class Coordinator {
-        // A Standard virtual display can outlive its viewer on the Mac.
-        // A new viewer has no handoff object from that earlier connection.
-        // Retain only the local teardown time, never a route or login.
-        private static var retiringVirtualDisplays: [UUID: ContinuousClock.Instant] = [:]
+        private static var retiringVirtualDisplays = PendingVirtualReleases(
+            file: URL.cachesDirectory.appending(path: "PendingVirtualReleases-v1.json"),
+            interval: CompanionVNCViewer.virtualDisplayReleaseDelay)
         @ObservationIgnored private weak var standardDesktop: CompanionVNCSession?
         let files: DirectFilesSession
         let mac: DirectMacRecordV1
@@ -526,7 +566,7 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
 #endif
                     if needsCleanup && mirrorGrace > 0 {
                         cleanupDeadline = .now + .seconds(mirrorGrace)
-                    } else if needsCleanup, let until = Self.retiringVirtualDisplays[mac.id], until > .now {
+                    } else if needsCleanup, let until = Self.retiringVirtualDisplays.deadline(for: mac.id) {
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
                         let needsPhysicalLayout = request != nil
 #else
@@ -862,9 +902,7 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
             // layout of the outgoing desktop can require a release interval.
             if let standardDesktop, native === standardDesktop,
                (standardDesktop.diagnosticCounters?["layoutVirtual"] as? NSNumber)?.boolValue == true {
-                let now = ContinuousClock.now
-                Self.retiringVirtualDisplays = Self.retiringVirtualDisplays.filter { $0.value > now }
-                Self.retiringVirtualDisplays[mac.id] = now + .seconds(CompanionVNCViewer.virtualDisplayReleaseDelay)
+                Self.retiringVirtualDisplays.record(mac.id)
             }
             standardDesktop = nil
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT

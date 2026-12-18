@@ -1025,7 +1025,8 @@ requests, unverified input and preference changes while switching.
 
 The first virtual media generation is 2. A live request names the exact
 current stream, source and generation. Require the last authenticated
-source, encrypted control, unchanged reject baseline and no pending offer.
+source, encrypted control, a clean virtual release check as defined below
+and no pending offer.
 Use the existing 2× virtual display command. Accept only the next
 generation after a matching single virtual layout and protected media
 offer and answer. Keep the original control epoch. Retire the old source
@@ -1098,15 +1099,30 @@ switching to Mirror under the staged replacement policy, distinguish dropped pac
 before the first authenticated replacement video source from drops on
 the displayed stream. Snapshot the cumulative reject count once at that
 source binding. A discarded packet under cover cannot authorize anything
-and need not veto a later change after verified presentation. Require
-the same count before release and through protected wake. Do not reset
-counters, accept old packets, ignore partial control records or continue
-after an integrity failure. For Virtual to Mirror this comparison only
+and need not veto a later change after verified presentation. Before
+retirement, separately count only authenticated video packets for that
+bound source, negotiated socket and current key rejected as at least
+64 extended indices behind the newest authenticated packet. The receiver
+cannot distinguish a late arrival from an old replay. Discard both without
+changing replay state, forwarding pixels, or granting any progress.
+Require every rejection since binding to be accounted for by that count.
+An in-window duplicate, failed authentication, wrong route or other source
+cannot qualify. Freeze the total at retirement. Any further rejection
+through protected wake stops the change. Do not reset counters, ignore
+partial control records or continue after an integrity failure.
+For Virtual to Mirror this comparison only
 authorizes retirement of the exact presented virtual source. Require
 the usual protected wake, clean retirement, fresh verification and physical
 picture before input. Keep the zero-reject rule for other retirements,
 including Trackpad and any outgoing Mirror stream. Both the caller and
 the retiring transport must enforce this distinction.
+
+After leaving a Standard virtual desktop, a viewer that requires an
+initial physical layout must honor the remainder of the existing
+16-second no-viewer interval for the same saved Mac even after a clean
+app restart. Cache only a local record ID and expiration, never a route,
+credential or trust decision. Ignore expired or implausible deadlines.
+This delay grants no authority. Still require a verified initial layout.
 
 During verified release of an authenticated replacement display,
 including a decoder or geometry failure and an explicit mode switch,

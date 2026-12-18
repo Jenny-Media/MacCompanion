@@ -1697,6 +1697,29 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
         override var diagnosticCounters: [AnyHashable: Any]! { ["layoutVirtual": true] }
     }
 
+    func testVirtualReleaseDeadlineSurvivesRelaunchWithoutExtending() throws {
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let mac = UUID(), other = UUID(), date = Date.now, now = ContinuousClock.now
+        func load(_ seconds: TimeInterval) -> PendingVirtualReleases {
+            PendingVirtualReleases(file: file, interval: 16, date: date.addingTimeInterval(seconds),
+                                   now: now + .seconds(seconds))
+        }
+        var first = load(0)
+        first.record(mac, date: date, now: now)
+        var second = load(5)
+        XCTAssertEqual(second.deadline(for: mac, now: now), now + .seconds(16))
+        XCTAssertNil(second.deadline(for: other, now: now))
+        second.record(other, date: date.addingTimeInterval(5), now: now + .seconds(5))
+        let third = load(16)
+        XCTAssertNil(third.deadline(for: mac, now: now))
+        XCTAssertEqual(third.deadline(for: other, now: now), now + .seconds(21))
+        XCTAssertNil(third.deadline(for: other, now: now + .seconds(21)))
+        XCTAssertNil(load(-1).deadline(for: other, now: now))
+        try Data("invalid".utf8).write(to: file)
+        XCTAssertNil(load(0).deadline(for: mac, now: now))
+    }
+
     func testFreshMirrorHonorsOnlyTheSameMacsPendingVirtualRelease() async throws {
         let server = DesktopSSHServer(.rfb)
         try await server.start()
@@ -4168,9 +4191,10 @@ extension DesktopSSHTransportTests {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
         let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
         let cases = vectors.iosTransportQA.viewerSwitch.virtualRelease
-        XCTAssertEqual(cases.count, 4)
+        XCTAssertEqual(cases.count, 8)
         for trial in cases {
-            let allowed = trial.target == "switchMirror" && trial.replay == .beforeSource
+            let allowed = trial.target == "switchMirror" &&
+                (trial.replay == .beforeSource || trial.replay == .expiredVideo)
             XCTAssertEqual(trial.stage, allowed ? 0 : 132)
             try await checkProtectedStartup(trial.target, vectors: vectors, exercise: .transition,
                                             phoneTrial: true, releaseTrial: trial)
@@ -4237,9 +4261,12 @@ extension DesktopSSHTransportTests {
         viewer.verifiedVirtualDesktopSizePreset = profile.currentPreset
         XCTAssertNil(original.desktopDisplayLayout)
         XCTAssertFalse(original.videoChangeAvailable)
+        let expiredCases: [VirtualRelease.Timing] = [.expiredVideo, .expiredBadTag, .expiredDuringWake]
+        let expired = releaseTrial.map { expiredCases.contains($0.replay) } ?? false
+        if expired { window.reserveExpiredVideoProbe() }
         try await transition("returnFirst", vectors: vectors, startup: old,
                              peer: peer, tcp: tcp, window: window, udp: window.udp,
-                             replayBeforePicture: releaseTrial != nil)
+                             replayBeforePicture: releaseTrial != nil && !expired)
         XCTAssertTrue(original.ordinaryControlInputAvailable)
         XCTAssertEqual(original.desktopDisplayLayout?["virtual"] as? Bool, true)
         XCTAssertFalse(original.desktopSizeAvailable)
@@ -4378,7 +4405,14 @@ extension DesktopSSHTransportTests {
         case "switchDenied": gate.access = false
         default: break
         }
-        if releaseTrial?.replay == .afterSource {
+        if expired {
+            var packet = try peer.packet(source: vectors.iosTransportQA.displayTransition.source,
+                timestamp: vectors.videoDelivery.timestamp, sequence: 2, nal: Data([2, 1, 0xd0, 0x80]), last: true)
+            if releaseTrial?.replay == .expiredBadTag { packet[packet.count - 1] ^= 1 }
+            window.coveredPacket = packet
+        }
+        if releaseTrial?.replay == .afterSource || releaseTrial?.replay == .expiredVideo ||
+            releaseTrial?.replay == .expiredBadTag {
             try window.udp.send(try XCTUnwrap(window.coveredPacket), port: 5901)
             try await Task.sleep(for: .milliseconds(80))
         }
@@ -4386,7 +4420,7 @@ extension DesktopSSHTransportTests {
         XCTAssertFalse(viewer.testAccept(change))
         if let releaseTrial, releaseTrial.stage != 0 {
             gate.release = true
-            if releaseTrial.replay == .duringWake {
+            if releaseTrial.replay == .duringWake || releaseTrial.replay == .expiredDuringWake {
                 try await wait("Protected wake before late rejection") { peer.receivedWake || peer.ended }
                 XCTAssertTrue(peer.receivedWake)
                 try window.udp.send(try XCTUnwrap(window.coveredPacket), port: 5901)
@@ -5335,7 +5369,7 @@ extension DesktopSSHTransportTests {
             if name == "firstPicture" || name == "firstPictureReplaced" {
                 try window.sendReplacementPicture(peer, vectors: vectors)
             } else {
-                try udp.send(packet(rule.source, 2), port: 5901)
+                try udp.send(packet(rule.source, window.sourceSequence), port: 5901)
             }
             try await wait("Automatic replacement receiver") { startup.receiverInstalled || peer.ended }
             if replaced {

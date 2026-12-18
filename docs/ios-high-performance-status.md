@@ -768,8 +768,9 @@ Opening a new Mirror viewer immediately after closing a Standard virtual
 desktop failed on this guest. A protected start also encountered an
 existing virtual layout before requesting its own. A new viewer for the
 same saved Mac now honors the remaining part of the existing 16-second
-release interval when it needs the physical layout. This interval is
-local to the running app. It stores no network outcome. Ordinary Standard
+release interval when it needs the physical layout. A protected local
+cache preserves only the saved Mac ID and expiry across app restarts.
+It stores no network outcome. Ordinary Standard
 virtual reuse and starts following a protected session do not set up
 another wait. Only the outgoing session's observed layout counts. A draft
 virtual preset on a departing Mirror session must not trigger a wait.
@@ -1656,11 +1657,16 @@ For a confirmed switch from a presented virtual desktop to Mirror, use
 the rejection count recorded when the displayed video source first
 authenticated. A discarded packet from the earlier, hidden capture
 could previously stop the switch at stage 132 before another login.
-The viewer still stops on any additional rejection after source binding
-or during protected wake. It never accepts the discarded packet.
+On the current virtual video route, the receiver separately counts
+authenticated packets that arrive at least 64 sequence positions behind
+the newest packet. These are outside the replay window and are discarded.
+They cannot advance the stream. They no longer veto a confirmed switch
+or resize after the virtual desktop has been presented. Any other
+rejection after source binding, or any rejection during protected wake,
+still stops the change.
 Trackpad and outgoing Mirror connections still require zero rejections.
 The hosted test `testVirtualReleaseUsesOnlyPresentedSourceForMirror`
-checks all four cases with a pending Files read.
+checks eight cases with a pending Files read.
 
 Trackpad & Keyboard has no picture, so the trial asks the user to confirm
 that the Mac's screen is back on after release. Losing ownership or

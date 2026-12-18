@@ -103,6 +103,8 @@ def restrict_transport(files):
         paths = ('Sources/RFBTransport/Session/TransportSession.swift',
                  'Sources/RFBTransport/Connection/PosixUDPChannel.swift',
                  'Sources/RFBTransport/Crypto/MacAuthenticator.swift',
+                 'Sources/RFBTransport/Crypto/DesktopReplayWindow.swift',
+                 'Sources/RFBTransport/Crypto/ProtectedTransport.swift',
                  'Sources/RFBTransport/Session/AppleMediaRTPIngress.swift',
                  'Sources/RFBRendering/Video/HEVCDecoder.swift',
                  'Sources/RFBRendering/Video/VideoStreamManager.swift')

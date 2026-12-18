@@ -215,7 +215,9 @@ struct PictureVectors: Decodable {
         let viewerRecovery: ViewerRecovery
         struct ViewerSwitch: Decodable {
             struct Release: Decodable {
-                enum Timing: String, Decodable { case beforeSource, afterSource, duringWake }
+                enum Timing: String, Decodable {
+                    case beforeSource, afterSource, duringWake, expiredVideo, expiredBadTag, expiredDuringWake
+                }
                 let target: String
                 let replay: Timing
                 let stage: Int
@@ -663,6 +665,9 @@ final class PictureControlPeer: ChannelInboundHandler, @unchecked Sendable {
     // Only packets starting with sequence 3 enter the quality estimator.
     private static let firstPictureSequence: UInt16 = 3
     private var nextSequence: UInt16 = PictureWindow.firstPictureSequence
+    // Leave sequence 2 outside the replay window by the first live picture.
+    func reserveExpiredVideoProbe() { nextSequence += 64 }
+    var sourceSequence: UInt16 { nextSequence - 1 }
     @MainActor final class PresentationLog {
         var samples = [DesktopPresentationMetrics.Sample]()
     }

@@ -1866,7 +1866,7 @@
         "outcome": "peer"
       }
     },
-    "packageSHA256": "8f05298b644449563ee1e7b45469513222ad2f0a649e271e918f8a5ddcfe851d",
+    "packageSHA256": "cdfa79a6e11fe60a0b592508eca5bb949185fc642cc154b66eecb613e27da842",
     "initialProtection": "120000010001000100000001",
     "initialViewer": "2100003e0001000000020000000600000002000000000000001a0000000300000001b0000c03b0000000004000000000000000000000000000000000000000000000",
     "initialUpdate": "0a000001",
@@ -1938,7 +1938,7 @@
         ]
       }
     },
-    "patchSHA256": "f55b8a3d078b772a300ef2e6b747b8070f3114abbe3b3a52631cfe16d9b56d1b",
+    "patchSHA256": "1d50b7cbae9447760e8d0d8b8b13fe67963dfb6e1167bde6286759f5415cb36f",
     "picture": {
       "width": 2560,
       "height": 1600,
@@ -3393,6 +3393,10 @@
         { "target": "switchMirror", "replay": "beforeSource", "stage": 0 },
         { "target": "switchMirror", "replay": "afterSource", "stage": 132 },
         { "target": "switchMirror", "replay": "duringWake", "stage": 132 },
+        { "target": "switchMirror", "replay": "expiredVideo", "stage": 0 },
+        { "target": "switchMirror", "replay": "expiredBadTag", "stage": 132 },
+        { "target": "switchMirror", "replay": "expiredDuringWake", "stage": 132 },
+        { "target": "switchTrackpad", "replay": "expiredVideo", "stage": 132 },
         { "target": "switchTrackpad", "replay": "beforeSource", "stage": 132 }
       ],
       "cases": {
