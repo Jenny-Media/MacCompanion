@@ -2585,6 +2585,15 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (CompanionVNCTrackpadFeedback *)feedbackForGesture:(UIGestureRecognizer *)gesture {
     return gesture.view == self.tabletopPad ? self.tabletopFeedback : self.trackpadFeedback;
 }
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+- (void)cancelGesturesForVideoLossInSession:(id<CompanionDesktopSession>)session {
+    if (session != self.session) return;
+    // The session's barrier already owns remote releases. Retire the
+    // recognizers locally so a continuing touch cannot press again.
+    self.pointerHeld = NO;
+    [self retirePointerForControlSequence];
+}
+#endif
 - (void)retirePointerForMenu {
     if (self.retiringPointerGestures) return;
     self.retiringPointerGestures = YES;
@@ -2788,6 +2797,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 }
 - (void)holdAt:(UILongPressGestureRecognizer *)gesture {
     if (![self remotePointerInputAvailable]) return;
+    if (gesture.state != UIGestureRecognizerStateBegan && !self.pointerHeld) return;
     CGPoint p; if (![self pointerForGesture:gesture point:&p]) { [self releasePointer]; return; }
     BOOL held = gesture.state == UIGestureRecognizerStateBegan || gesture.state == UIGestureRecognizerStateChanged;
     if (held) [self followTrackpadPointer:p];

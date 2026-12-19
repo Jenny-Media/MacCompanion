@@ -443,11 +443,14 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
             }
 #endif
         }
+        // A forwarded child can install a virtual layout before it receives
+        // the pixels that permit saving the login.
+        func trackStandardDesktop(_ child: CompanionVNCSession) {
+            guard !removed, let viewer, !viewer.inputOnly, viewer.session === child else { return }
+            standardDesktop = child
+        }
         func saveSuccessfulLogin() {
             guard !removed else { return }
-            if let viewer, !viewer.inputOnly {
-                standardDesktop = viewer.session as? CompanionVNCSession
-            }
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
             if let session = viewer?.session, session.connected {
                 launchMetrics?.finish(session is DesktopProtectedSession ? .highPerformance : .standard)
@@ -729,6 +732,9 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
                             }, takeStandard: { [weak self] child in
                                 self?.tunnel = child
                                 self?.videoLaunch = nil
+                                if let desktop = self?.viewer?.session as? CompanionVNCSession {
+                                    self?.trackStandardDesktop(desktop)
+                                }
                             })
                         videoLaunch = candidate
                         let handled = try await candidate.start(child: opened, mac: mac.id, user: user, password: password)
@@ -738,6 +744,7 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
                     }
                     measurement?.mark(.standardStarted)
 #endif
+                    trackStandardDesktop(standard)
                     standard.connectSocket(opened.takeSocket(), username: user, password: password)
                     work = nil
                 } catch {

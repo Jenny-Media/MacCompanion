@@ -63,6 +63,14 @@ import UIKit
     }
 
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
+    func redrawAfterLoss(_ binding: Binding, after update: UInt64) {
+        guard self.binding == binding, let startup, startup.phase == .active,
+              startup.acceptsVideo(binding.source), let session, let viewer,
+              let surface, session.videoSurface === surface, viewer.session === session,
+              isVisible, viewer.canRender(surface, for: session) else { return }
+        _ = surface.retryLiveUpdate(after: update)
+    }
+
     /// The viewer closes ordinary input before asking for key/button ups.
     /// A retired, replaced or background surface cannot authorize cleanup.
     func ownsPresentedSurface(_ owner: DesktopProtectedSession, enteringBackground: Bool = false) -> Bool {

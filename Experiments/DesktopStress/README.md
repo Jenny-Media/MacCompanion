@@ -62,7 +62,32 @@ In a second shell use `python3 -B "$A/report.py" "$S/campaign" "$S/results.md" -
 
 Omit `--then-overnight` for just the pilot. Use a new campaign name for every attempt. There is no skip-pilot switch. The seed fixes the matrix order. Wall-clock phases finish their current group before moving on. Expect some overrun. The final matrix plus a separate continuous eight-hour run can take substantially longer than eight hours.
 
-At verified restoration boundaries the driver periodically wakes only the guest console. It does not change energy settings. If the second injected SSH replacement in the mixed phase stops at stage 144, check guest power and run independent fresh SSH and mode controls. After resolving the interruption, a new campaign may use `--resume-mixed prior-name`. The driver validates the prior source hashes for both endpoints and the relay, prior case records, verified replacement, display restoration and input evidence. It preserves the failed launch, credits only the first 40 minutes, and reruns the full 15-minute mixed phase and five-minute final controls. Paused time does not count. Other interruptions require a new pilot.
+For a separate 30-minute check, the driver accepts `soak30` as a workload.
+One Virtual Display session stays open for ten minutes of motion, ten quiet
+minutes without pointer input, then ten minutes of motion with a single
+bounded 2% loss window on the existing video stream. The workload starts
+with motion even if its output name begins with `quiet`. Timing starts after
+the first picture and pointer checks. The guest clock continues to change
+every four seconds during quiet time. The driver checks phase boundaries,
+the eleven expected drops and a new pointer action after the relay records
+the last drop. Both the guest position and the phone response must match.
+A verified early failure with a zero-drop relay report counts as a failed
+workload with no injection credit. The driver checks display restoration
+and exits unsuccessfully. This standalone check earns no pilot or overnight
+credit.
+
+Each soak requires a single connected viewer and the same visible surface.
+At or after the requested duration, the phone records the displayed clock
+and frame count as `endBaseline`. A later frame must show a different clock
+before the phone reports `soaked`. An early
+disconnect, stale marker or missing teardown evidence invalidates the run.
+A verified refresh followed by exhausted recovery, matching guest samples
+and complete teardown is recorded as a `video-exhausted` failure. Other
+unexplained disconnects still stop the runner.
+Overlapping greeting probes share the session's loss counters. The relay
+reports them once, when the last overlapping control socket closes.
+
+At verified restoration boundaries the driver periodically wakes only the guest console. It does not change energy settings. If the second injected SSH replacement in the pilot's mixed phase stops at stage 144, the runner saves the failed launch as `silent-replacement` and stops with `mixed-ssh-interrupted`. Check guest power and run independent fresh SSH and mode controls. After resolving the interruption, use a new campaign name with the same seed and `--resume-mixed prior-name`. The runner checks the recorded failure against the phone events, closed streams, two restored guest samples after the final relay close and input evidence. It copies the validated history of event files into the next campaign so another interrupted attempt can resume independently. It keeps that failure once, credits only the first 40 minutes, and reruns the full 15-minute mixed phase and five-minute final controls. Paused time does not count. Other pilot interruptions require a new pilot.
 
 | Pilot minutes | Exercise |
 | --- | --- |
@@ -76,13 +101,15 @@ After a complete pilot, run 250 mode changes (125 per direction), 200 size chang
 
 ## Read results
 
-`status.json` describes the current batch and any stop reason. `manifest.json` records hashes, seed and scheduled groups. `results.jsonl` records each completed launch, including classified video failures. `summary.json` reports per-workload counts, median, p95 and worst latency in milliseconds. `pilot.json` appears only after the pilot gate passes. A batch can contain multiple switches. Retain the unfinished batch's event file on an abort. Inspect the tagged events, relay counters and guest observations together.
+`status.json` describes the current batch and any stop reason. `manifest.json` records the verified app binary and transport package hashes, harness sources, seed and scheduled groups. The phone reports its executable digest before the driver delivers the test configuration. Both resume paths reject changed builds and older checkpoints missing build evidence. `results.jsonl` records each completed launch, including classified video failures. Failed prerequisites are recorded as `setup-failure` outside the scheduled reopen count. `summary.json` reports per-workload counts, median, p95 and worst latency in milliseconds. `pilot.json` records the summary and elapsed time at the successful pilot check, including any final wait. A batch can contain multiple switches. Retain the unfinished batch's event file on an abort. Inspect the tagged events, relay counters and guest observations together.
 
 The guest draws a six-cell clock and pointer marker. The phone samples the source of a presented Metal drawable or the Standard viewer framebuffer. Each pointer pair must match the guest geometry and coordinates and the expected changes in the image. This measures software-observed response, not glass-to-glass latency. Resource samples include physical footprint in MiB, cumulative process CPU in milliseconds and thermal state. A large reported presentation gap may include the covered Mirror startup interval. Inspect the actual visible response separately.
 
 The pilot gate measures the test harness. Product failures remain failures. In particular, opening a different saved record for the same physical VM before its display has retired can produce stage 149. The driver records this separately only if it observes the verified key, both streams, an early SSH open, no decoder and no input. A failure for the original record stops the test.
 
-If the host reports a guest input mismatch, inspect the two sets of events before continuing. Do not treat a matching quadrant alone as a response. The target reserves an off-target value for the pointer at the origin and waits for the exact target row. An unchanged guest origin with continuous guest observations and advancing frames after an input is a failed move. An unverified sample stops the matrix. After repairing the observation, a new campaign with the same seed and `--then-overnight --resume-matrix previous-name` can retain a verified pilot and completed groups. It checks the previous schedule, counts and endpoint code, allows changes in the guest measurement target, and replays the entire uncredited batch. Keep both directories.
+If the host reports a guest input mismatch, inspect the two sets of events before continuing. Do not treat a matching quadrant alone as a response. The target reserves an off-target value for the pointer at the origin and waits for the exact target row. An unchanged guest origin with continuous guest observations and advancing frames after an input is a failed move. An unverified sample stops the matrix. Once the observation problem is resolved, a new campaign with the same seed and `--then-overnight --resume-matrix previous-name` can retain a verified pilot and completed groups. It checks the previous schedule and counts and replays the entire uncredited batch. Keep both directories.
+
+Both resume modes require the same verified app, transport package, phone code, marker reader, QA builder, guest target, lab configuration code and relay. If you change `Target.swift` to repair the guest measurement, rebuild and deploy the target and start a fresh pilot. The earlier measurements are no longer comparable.
 
 Before each pointer pair, require the displayed clock to change. If it stalls before input, validate the stationary marker, active guest geometry and decoder teardown, end that session, and require a restored host before starting an independent case. Keep the failure in the report. The pilot requires successful clean coverage in addition to any such isolated failures. Consecutive clean freezes, failed final controls, missing evidence, unconfirmed input, a lost device, serious thermal pressure, unclassified errors or failed restoration stop the campaign. No retries erase a failed result.
 

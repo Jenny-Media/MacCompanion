@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import plistlib
+import re
 import subprocess
 
 from lab import BUNDLE, Lab, require
@@ -27,6 +28,16 @@ def validate(product):
                 'Rebuild the QA app from current sources')
     subprocess.run(['codesign','--verify','--deep','--strict',str(product)],check=True)
     return product
+
+
+def build_identity(lab):
+    product = Path((lab.root/'product').read_text().strip()).resolve(strict=True)
+    require(product.is_relative_to(lab.root), 'Expected product in private lab folder')
+    validate(product)
+    report = json.loads((product.parent/'report.json').read_bytes())
+    keys = ('binarySHA256', 'transportPackageSHA256')
+    require(all(re.fullmatch('[0-9a-f]{64}', report.get(k) or '') for k in keys), 'missing-build-identity')
+    return {k: report[k] for k in keys}
 
 
 if __name__=='__main__':

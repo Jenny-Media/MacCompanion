@@ -116,7 +116,7 @@ def summary(rows):
 
 
 def gate(rows,elapsed):
-    require(elapsed>=3600,'short-pilot')
+    require(math.isfinite(elapsed) and elapsed>=3600,'short-pilot')
     for phase,_,groups in phases():
         got=[r for r in rows if r['phase']==phase]
         for group in groups:
@@ -136,6 +136,37 @@ def gate(rows,elapsed):
             else:
                 require(r['phase']=='packets' and r['affected']>0, 'unverified-injection')
     require(rows[-1]['phase']=='cooldown' and not rows[-1].get('failed'),'pilot-no-clean-finish')
+
+
+def check_build(prior, current):
+    identity = prior.get('build', {})
+    for key in ('binarySHA256', 'transportPackageSHA256'):
+        require(re.fullmatch('[0-9a-f]{64}', identity.get(key) or '') and
+                identity[key] == current.get('build', {}).get(key), 'changed-qa-build')
+
+
+def check_resume_inputs(prior, current):
+    check_build(prior, current)
+    for source in ('Phone.swift','Marker.m','build.py','Target.swift','lab.py','relay.py'):
+        digest = prior.get('sources', {}).get(source)
+        require(digest and digest==current.get('sources', {}).get(source),'changed-qa-inputs')
+
+
+def restored_after_close(samples, radio):
+    # Both timestamps are recorded on the host. Don't credit a previous
+    # Mirror leg when the end of the guest log has been lost.
+    closed = [int(line.split()[2]) for line in radio.splitlines()
+              if line.startswith(('closed 22 ', 'closed 5900 '))]
+    return (closed and streams_closed(radio) and len(samples)>=2
+            and all(p[0] > max(closed) and p[1:3]==(1024,768) for p in samples[-2:]))
+
+
+def checked_pilot(rows, evidence, elapsed):
+    # The last case can finish before a deliberate wait at the phase boundary.
+    require(isinstance(evidence, dict) and summary(rows)==evidence.get('summary'), 'missing-pilot-evidence')
+    verified = evidence.get('elapsed', 0)
+    require(rows[-1]['end'] <= verified + .01 and verified <= elapsed + .1, 'invalid-pilot-time')
+    gate(rows, verified)
 
 
 class Suite:
@@ -172,7 +203,9 @@ class Suite:
             if record.get('failed')=='response' and self.reliable:
                 events=[r.split()[1:] for r in (self.out/(self.current+'.events')).read_text().splitlines()]
                 record['frozenAfterInput']=confirmed_freeze(events)
-            record.update(tag=self.current,phase=phase,started=round(start,2),end=round(self.elapsed(),2))
+            setup_failure = phase=='recovery' and i==0 and len(cases)>1 and record.get('failed')
+            record.update(tag=self.current,phase='setup-failure' if setup_failure else phase,
+                          started=round(start,2),end=round(self.elapsed(),2))
             with (self.out/'results.jsonl').open('a') as f:
                 print(json.dumps(record),file=f)
             self.rows.append(record)
@@ -187,6 +220,11 @@ class Suite:
                     require((record.get('beforeInput') or verified)
                             and not self.previous_clean_failure
                             and phase not in ('cooldown','endurance'), 'clean-control-failed')
+                    if (phase=='mixed' and not self.reliable and case==Case('ssh',2)
+                            and record.get('failed')=='silent-replacement' and record['finished']==1):
+                        # The evidence and failed row are durable. Stop before
+                        # the next group so resume can recheck this exact leg.
+                        raise RuntimeError('mixed-ssh-interrupted')
                     self.previous_clean_failure=True
                     return
                 self.previous_clean_failure=False
@@ -195,32 +233,45 @@ class Suite:
         """Retain completed phases only after validating the interrupted SSH case."""
         require(re.fullmatch('[a-zA-Z0-9_-]{1,35}',prior),'invalid-checkpoint')
         root=self.run.lab.root/prior
+        require(not root.is_symlink(), 'invalid-checkpoint')
         meta=json.loads((root/'manifest.json').read_bytes())
         current=json.loads((self.out/'manifest.json').read_bytes())
-        for source in ('Phone.swift','Marker.m','build.py','Target.swift','lab.py','relay.py'):
-            require(meta['sources'][source]==current['sources'][source],'changed-qa-inputs')
+        check_resume_inputs(meta, current)
         status=json.loads((root/'status.json').read_bytes())
         require(meta['seed']==self.seed and status['state']=='stopped' and status['phase']=='mixed'
-                and status['reason']=='phone-replace-2' and not status['pilotVerified'],
+                and status['reason']=='mixed-ssh-interrupted' and not status['pilotVerified'],
                 'unsafe-checkpoint')
         records=[json.loads(r) for r in (root/'results.jsonl').read_text().splitlines()]
-        require(len(records)==status['completed'] and records[-1]['phase']=='mixed'
-                and records[-1]['end']>=2400 and not records[-1].get('failed'),'incomplete-checkpoint')
+        require(len(records)==status['completed'] and len(records)>=2 and
+                records[-2]['phase']==records[-1]['phase']=='mixed' and
+                not records[-2].get('failed') and records[-2]['end']>=2400 and
+                records[-2]['end']<=records[-1]['started']<=records[-1]['end']<=status['elapsed']+.1,
+                'incomplete-checkpoint')
+        history=[]
         for i,r in enumerate(records):
-            require(r['tag']==f"{i+1:04d}-{r['phase']}" and (root/(r['tag']+'.events')).is_file(),
-                    'missing-history')
-        tag=f'{len(records)+1:04d}-mixed'
+            require(re.fullmatch('[a-z-]+', r['phase']) and r['tag']==f"{i+1:04d}-{r['phase']}", 'missing-history')
+            path=root/(r['tag']+'.events')
+            require(path.is_file() and not path.is_symlink() and path.stat().st_size>0, 'missing-history')
+            history.append(path)
+        tag=records[-1]['tag']
         require(status['tag']==tag,'unexpected-tag')
         events=[r.split()[1:] for r in (root/(tag+'.events')).read_text().splitlines()]
-        require(events[-1][1:]==['failure','replace-2'],'unconfirmed-stop')
+        require(events and events[0][1:]==['waiting',meta['build']['binarySHA256']] and
+                events[-1][1:]==['failure','replace-2'],'unconfirmed-stop')
         positions=[tuple(map(int,r.split())) for r in (root/'positions').read_text().splitlines()]
         radio='\n'.join(r for r in (root/'relay.log').read_text().splitlines()
                         if r.startswith(('open ','closed ')) and int(r.split()[2])>=int(events[0][0]))
-        require(all(p[1:3]==(1024,768) for p in positions[-2:]),'previous-layout-not-restored')
+        require(streams_closed(radio),'unexpected-stop')
+        require(restored_after_close(positions,radio),'previous-layout-not-restored')
         failed=stopped_case(Case('ssh',2),events,positions,radio)
-        require(failed.get('stage')==144,'unknown-interruption')
-        failed.update(phase='mixed',tag=tag,started=records[-1]['end'],end=status['elapsed'])
-        self.rows=records+[failed]
+        require(failed.get('stage')==144 and failed.get('finished')==1 and
+                all(records[-1].get(k)==v for k,v in failed.items()),'unknown-interruption')
+        # Keep each accepted event file next to its row. A second
+        # interruption can then resume without following ancestor paths.
+        for path in history:
+            with (self.out/path.name).open('xb') as target:
+                target.write(path.read_bytes())
+        self.rows=records
         with (self.out/'results.jsonl').open('x') as results:
             for r in self.rows:
                 print(json.dumps(r),file=results)
@@ -245,10 +296,11 @@ class Suite:
             if end>self.elapsed():
                 self.run.delay(end-self.elapsed())
         self.run.restored()
-        gate(self.rows,self.elapsed())
+        verified = self.elapsed()
+        gate(self.rows,verified)
+        write(self.out/'pilot.json',dict(elapsed=verified,summary=summary(self.rows)))
         self.reliable=True
         self.status('pilot-complete')
-        write(self.out/'pilot.json',summary(self.rows))
         print('One-hour automation checks passed. Product failures:',sum(bool(r.get('failed')) for r in self.rows),flush=True)
 
     def resume_matrix(self, prior):
@@ -257,19 +309,18 @@ class Suite:
         root=self.run.lab.root/prior
         meta=json.loads((root/'manifest.json').read_bytes())
         now=json.loads((self.out/'manifest.json').read_bytes())
+        check_resume_inputs(meta, now)
         state=json.loads((root/'status.json').read_bytes())
         require(state['state']=='stopped' and state['pilotVerified'] and
                 state['reason'] in ('guest-input-mismatch','clean-control-failed','no-decoder-on-stop',
                                     'unclassified-stop','missing-fault')
                 and meta['planned']==now['planned'] and meta['seed']==self.seed,'unsafe-checkpoint')
-        for source in ('Phone.swift','Marker.m','build.py','lab.py','relay.py'):
-            require(meta['sources'][source]==now['sources'][source],'changed-qa-inputs')
         records=[json.loads(r) for r in (root/'results.jsonl').read_text().splitlines()]
         require(len(records)==state['completed'],'incomplete-checkpoint')
         pilot,remaining=split_pilot(records)
-        require(records[:len(pilot)]==pilot and pilot and
-                summary(pilot)==json.loads((root/'pilot.json').read_bytes()),'missing-pilot-evidence')
-        gate(pilot,pilot[-1]['end'])
+        require(records[:len(pilot)]==pilot and pilot,'missing-pilot-evidence')
+        evidence = json.loads((root/'pilot.json').read_bytes())
+        checked_pilot(pilot, evidence, state['elapsed'])
         matrix=[r for r in remaining if r['phase'] in QUOTAS]
         interrupted=root/(state['tag']+'.events')
         cursor=0
@@ -290,7 +341,7 @@ class Suite:
                     samples=[tuple(map(int,line.split())) for line in (root/'positions').read_text().splitlines()]
                     radio='\n'.join(line for line in (root/'relay.log').read_text().splitlines()
                                     if line.startswith(('open ','closed ')) and int(line.split()[2])>=int(events[0][0]))
-                    require(all(p[1:3]==(1024,768) for p in samples[-2:]) and streams_closed(radio),
+                    require(restored_after_close(samples,radio),
                             'previous-layout-not-restored')
                     stop=stopped_case(step,events,samples,radio)
                     require(stop.get('failed')=='video-startup','unverified-interruption')
@@ -314,7 +365,7 @@ class Suite:
                 events=[line.split()[1:] for line in interrupted.read_text().splitlines()]
                 samples=[tuple(map(int,line.split())) for line in (root/'positions').read_text().splitlines()]
                 radio=(root/'relay.log').read_text()
-                require(streams_closed(radio) and all(p[1:3]==(1024,768) for p in samples[-2:]),
+                require(restored_after_close(samples,radio),
                         'previous-layout-not-restored')
                 check=stopped_case(step,events,samples,radio)
                 require(confirmed_freeze(events) and check['finished']==r['finished'],'unconfirmed-freeze')
@@ -347,7 +398,7 @@ class Suite:
             samples=[tuple(map(int,line.split())) for line in (root/'positions').read_text().splitlines()]
             radio='\n'.join(line for line in (root/'relay.log').read_text().splitlines()
                             if line.startswith(('open ','closed ')) and int(line.split()[2])>=int(events[0][0]))
-            require(all(p[1:3]==(1024,768) for p in samples[-2:]) and streams_closed(radio),
+            require(restored_after_close(samples,radio),
                     'previous-layout-not-restored')
             stop=stopped_case(steps[0],events,samples,radio)
             require(stop['failed']=='interrupted-standard','unverified-interruption')
@@ -358,7 +409,7 @@ class Suite:
         with (self.out/'results.jsonl').open('x') as results:
             for r in records:
                 print(json.dumps(r),file=results)
-        write(self.out/'pilot.json',summary(pilot))
+        write(self.out/'pilot.json',evidence)
         write(self.out/'checkpoint.json',dict(prior=prior,interruption=state['tag'],
                                              completed=dict(self.totals)))
         self.started=time.monotonic()-state['elapsed']
@@ -418,7 +469,7 @@ def main():
     driver=Driver(lab,lab.root/args.name)
     suite=Suite(driver,args.seed)
     src=Path(__file__).parent
-    write(driver.output/'manifest.json',dict(seed=args.seed,overnight=args.then_overnight,
+    write(driver.output/'manifest.json',dict(seed=args.seed,overnight=args.then_overnight,build=driver.build,
         sources={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in src.iterdir() if p.is_file()},
         planned=[(phase,count,list(map(dataclasses.asdict,cases))) for phase,count,cases in overnight(args.seed)]))
     def stop(*_):

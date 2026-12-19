@@ -404,6 +404,7 @@ import RFBTransport
     }
 
     private weak var inputOwner: DesktopProtectedSession?
+    private weak var pendingViewerSession: DesktopProtectedSession?
     private weak var releaseOwner: DesktopProtectedSession?
     private var pauseComplete = false
     var returnEnded: (() -> Void)?
@@ -420,11 +421,21 @@ import RFBTransport
     private var exitRelease: DesktopProtectedTransport.Display?
 
     /// A coordinator can invalidate the connection before the async close
-    /// starts. Preserve permission only to release its own confirmed display.
-    func reserveDisplayRelease(from session: DesktopProtectedSession) {
+    /// starts. Preserve only cleanup on its own protected stream.
+    func reserveDisplayRelease(from session: DesktopProtectedSession, interruptingResize: Bool) {
+        if phase == .waiting, !layout.mirror, pendingViewerSession === session,
+           coveredCapture || confirmedDisplay != nil, verifiedParent?.isActive == true {
+            transport?.reserveVirtualExit()
+        }
         guard phase == .waiting || phase == .active, inputOwner === session,
               let display = confirmedDisplay, display.layout == layout,
               verifiedParent?.isActive == true else { return }
+        // The input drain starts before changeLayout moves to .waiting.
+        // Cancellation must leave the original control stream open for
+        // disconnect even though it immediately revokes the active display.
+        if interruptingResize, phase == .active, committed, !layout.mirror {
+            transport?.reserveVirtualExit()
+        }
         returnRelease = display
         if phase == .active, committed, authorized, receiverInstalled, presentationAllowed,
            video.ownsPresentedSurface(session, enteringBackground: true) {
@@ -440,7 +451,8 @@ import RFBTransport
     private var inputDrain: Task<Void, Never>?
 
     func presentedVideo(_ update: UInt64, from session: DesktopProtectedSession) {
-        guard videoInputBlocked, inputOwner === session, phase == .active, video.isVisible else { return }
+        guard videoInputBlocked, inputOwner === session, phase == .active,
+              session.canObserveLossPresentation else { return }
         transport?.presentedVideo(update)
     }
 
@@ -760,6 +772,7 @@ import RFBTransport
                 throw CancellationError()
             }
             transport = engine
+            pendingViewerSession = target?.session as? DesktopProtectedSession
 #if targetEnvironment(simulator)
             engine.firstCreationFailure = firstCreationFailure
 #endif
@@ -824,8 +837,14 @@ import RFBTransport
             try await engine.installVideo(confirmed: source.layout, streamID: streamID, regions: regions,
                 authenticated: { [weak self] in
                     self?.authenticatedVideo(generation: source.generation, layoutID: source.layout.id, now: .now)
-                }, stalled: { [weak self] in
-                    self?.inputOwner?.suspendInputForVideoLoss()
+                }, stalled: { [weak self, weak viewer] in
+                    guard let session = self?.inputOwner, viewer?.session === session else { return }
+                    session.suspendInputForVideoLoss()
+                    viewer?.cancelGesturesForVideoLoss(in: session)
+                }, foreground: { [weak self] in
+                    self?.inputOwner?.canObserveLossPresentation == true
+                }, redraw: { [weak self] threshold in
+                    self?.video.redrawAfterLoss(binding, after: threshold)
                 }, deliver: { [weak self] update in
                     // Delivery already requires a complete decoded update. A
                     // drawable can still be unavailable or the renderer busy.
@@ -1212,6 +1231,15 @@ import RFBTransport
 
     func fail(_ failure: Failure) {
         guard phase != .stopped, phase != .standard, phase != .recovering else { return }
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA
+        if case .cancelled = failure, transport?.canFinishVirtualExit == true {
+            // Fence the interrupted resize synchronously. Its owner joins
+            // the protected disconnect before retiring the verified parent.
+            seal(preserveControl: true)
+            phase = .stopped
+            return
+        }
+#endif
         guard authorized else { return stop() }
         switch failure {
         case .trust, .login, .forwarding, .ambiguousSession, .integrity, .malformed, .cancelled, .lostAccess:

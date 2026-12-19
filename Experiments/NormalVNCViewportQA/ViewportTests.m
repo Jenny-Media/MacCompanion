@@ -383,6 +383,31 @@
     [self addAttachment:attachment]; [viewer stopViewer];
     window.hidden = YES; window.rootViewController = nil; [previous makeKeyAndVisible];
 }
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+- (void)testLossCancelsHoldAndRequiresFreshTouch {
+    CompanionVNCViewer *viewer = [CompanionVNCViewer new]; [viewer loadViewIfNeeded];
+    viewer.view.frame = CGRectMake(0, 0, 440, 956); [viewer.view layoutIfNeeded];
+    ViewportSession *session = [ViewportSession new]; session.sent = [NSMutableArray new]; viewer.session = session;
+    PreparePresentedDesktop(session);
+    [viewer frame:[self syntheticFrame:CGSizeMake(800, 600)]];
+    [(UIView *)[viewer valueForKey:@"login"] setHidden:YES]; [viewer updateConnectionChrome];
+    [viewer setTrackpadModeEnabled:YES];
+    ViewportHold *hold = [ViewportHold new]; hold.sample = CGPointMake(20, 20);
+    hold.sampleState = UIGestureRecognizerStateBegan; [viewer holdAt:hold];
+    XCTAssertEqualObjects(session.sent.lastObject, (@[@400, @300, @1]));
+    [viewer cancelGesturesForVideoLossInSession:[ViewportSession new]];
+    XCTAssertEqualObjects([viewer valueForKey:@"pointerHeld"], @YES);
+    NSUInteger count = session.sent.count;
+    [viewer cancelGesturesForVideoLossInSession:session];
+    XCTAssertEqualObjects([viewer valueForKey:@"pointerHeld"], @NO);
+    hold.sampleState = UIGestureRecognizerStateChanged; [viewer holdAt:hold];
+    hold.sampleState = UIGestureRecognizerStateEnded; [viewer holdAt:hold];
+    XCTAssertEqual(session.sent.count, count);
+    hold.sampleState = UIGestureRecognizerStateBegan; [viewer holdAt:hold];
+    XCTAssertEqual(session.sent.count, count + 1);
+    [viewer stopViewer];
+}
+#endif
 - (void)testTrackpadUsesRelativeMotionAndReleasesDragOnModeAndDisplayChanges {
     CompanionVNCViewer *viewer = [CompanionVNCViewer new]; viewer.pointerSpeed = 1; [viewer loadViewIfNeeded];
     viewer.view.frame = CGRectMake(0, 0, 440, 956); [viewer.view layoutIfNeeded];

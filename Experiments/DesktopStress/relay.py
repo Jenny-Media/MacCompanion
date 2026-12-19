@@ -18,8 +18,14 @@ class Impairment:
         self.seen = {}
         self.held = []
         self.started = None
+        self.final_window = None
         self.dropped = self.released = 0
         self.counts = collections.Counter()
+
+    def begin_final_loss(self):
+        if self.mode == 'finalLoss' and self.final_window is None:
+            self.final_window = 0
+            print('final-window', int(time.time()*1000), flush=True)
 
     def video(self, data):
         if self.mode == 'clean':
@@ -33,6 +39,16 @@ class Impairment:
         record[1] += 1
         if index != 2:
             return (data,)
+        if self.final_window is not None:
+            # Use the same bounded 2% loss as rate20, now relative to
+            # the final phase on the existing replacement stream.
+            offset = self.final_window
+            self.final_window += 1
+            if 80 <= offset < 600 and (offset-80) % 50 == 0:
+                self.dropped += 1
+                if self.dropped == 11:
+                    print('final-drop', time.time_ns()//1000000, flush=True)
+                return ()
         if self.started is None:
             self.started = time.monotonic()
         if self.mode == 'pause' and time.monotonic() - self.started < 2:
@@ -91,7 +107,7 @@ class Relay:
         finally:
             with self.lock:
                 self.active[port] -= 1
-                if port == 5900:
+                if port == 5900 and self.active[port] == 0:
                     print("packets", dict(rule.counts), flush=True)
                     print("fault", rule.mode, rule.released, rule.dropped, flush=True)
                 print("closed",port,int(time.time()*1000),self.active[port],flush=True)
@@ -102,11 +118,16 @@ class Relay:
             if address[0] != self.phone or self.active[port] >= 2:
                 source.close()
                 return
+            # The greeting-only probe may overlap the original connection.
+            # Both belong to one video session, regardless of close order.
+            if port == 5900 and self.active[port] == 0:
+                self.rule = Impairment((self.lab.root / 'mode').read_text().strip())
+            rule = self.rule
             self.active[port] += 1
-        if port == 5900:
-            self.rule = Impairment((self.lab.root / 'mode').read_text().strip())
-        print("open", port, int(time.time()*1000), flush=True)
-        threading.Thread(target=self.pipe, args=(source, port, self.rule), daemon=True).start()
+            # Keep the log in the same order as the active counts. The
+            # original socket can close as the greeting is accepted.
+            print("open", port, int(time.time()*1000), flush=True)
+        threading.Thread(target=self.pipe, args=(source, port, rule), daemon=True).start()
 
     def run(self):
         lab = self.lab
@@ -150,6 +171,8 @@ class Relay:
                 while time.monotonic() < deadline:
                     if time.monotonic() >= check:
                         check = time.monotonic()+.5
+                        if self.rule.mode == 'finalLoss' and (lab.root/'final-window').exists():
+                            self.rule.begin_final_loss()
                         if (lab.root/'stop-relay').exists() or (lab.root/'stop').exists() or os.getppid() == 1 or tunnel.poll() is not None:
                             break
                     for key,_ in poll.select(.2):

@@ -489,6 +489,23 @@ Stop requests when decoding resumes. Require presentation of a newer
 complete picture on the same current surface before lifting the input
 fence. Replaying an old drawable cannot authorize input. Revoke recovery
 with its binding, including on resize, owner change and retirement.
+Cancel ongoing viewer gestures at the fence. Only a new touch may press
+again. Once decoding resumes behind the fence, allow twelve foreground
+observation intervals for presentation. Retry drawing only the newest
+complete update newer than the fence, on the same visible binding, at
+intervals 1, 3 and 6 after that picture becomes available. No receipt
+by interval 12 from decoder progress ends the session through
+ordinary recovery. Additional decode progress cannot extend this wait.
+Pause the presentation budget and redraw attempts while Copy Text covers
+the viewer. A hidden receipt cannot lift the input fence. Resume the
+remaining budget on return to the same visible desktop. A missing
+drawable on a live retry counts as a skipped presentation. It cannot
+release input or end the wait early. GPU encoding failures remain fatal.
+While waiting, count submissions since the last decoder or complete
+picture advance, including during Copy Text. On another qualifying
+stall, raise the fence to the latest complete picture and restart only
+the redraw schedule. Share the original three-request limit and
+foreground deadline across stalls until a newer picture is presented.
 
 For decoded bands, use the agreed source-to-region mapping and require
 the same stream, media generation and RTP timestamp for an update. Never
@@ -899,6 +916,20 @@ the physical display recovered. Require positive cleanup confirmation and
 recheck the current authorization, parent, attempt and cancellation before
 opening and delivering each allowed Standard child. Never pass the initial
 key query or direct connection to Standard. Files retains the same parent.
+
+On local cancellation after authenticated initial capture, including
+while waiting for the virtual replacement source or resizing, allow only
+the original session's bounded protected disconnect on its live verified
+parent. This includes both interruption and deliberate foreground exit
+during the input drain before the resize request, when the old virtual
+display is still active. A cancelled resize task must yield cleanup to
+the disconnect owner.
+The engine must still check the sent virtual request and encrypted
+control epoch before waking the display. This cleanup conveys no authority
+to send input, retry login, switch engines or claim a successful handoff.
+For Standard, record an outgoing verified child's observed virtual layout
+even if cancellation precedes the first complete framebuffer. Apply the
+same remaining physical-layout release interval to matching saved aliases.
 
 ### Unavailable local decoder after display confirmation
 

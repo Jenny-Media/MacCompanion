@@ -51,6 +51,7 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
     NSUUID *_generation;
     NSMutableDictionary<NSNumber *, CIImage *> *_pending;
     CIImage *_coveredImage;
+    CIImage *_skippedLiveImage;
     // At most two GPU submissions plus the newest unsent live update.
     CIImage *_deferredImage;
     uint64_t _deferredUpdate;
@@ -126,19 +127,19 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
     return NO;
 #else
     if (!_display.superlayer || ![self enqueue:bands]) return NO;
-    if (!_deferredImage) [self scheduleLatest];
+    if (!_deferredImage) [self scheduleLatestForLiveRetry:NO];
     return YES;
 #endif
 }
 
-- (void)scheduleLatest {
+- (void)scheduleLatestForLiveRetry:(BOOL)retry {
 #if !TARGET_OS_SIMULATOR
     uint64_t update = _lastSubmitted, epoch = _drawEpoch;
     CIImage *image = _pending[@(update)];
     dispatch_group_enter(_work);
     dispatch_async(_render, ^{
         @autoreleasepool {
-            [self render:image update:update epoch:epoch];
+            [self render:image update:update epoch:epoch liveRetry:retry];
         }
     });
 #endif
@@ -151,6 +152,7 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
     if (_pending.count >= 2 && !_shown) return NO;
     CIImage *image = [self compose:bands];
     if (!image) return NO;
+    _skippedLiveImage = nil;
     if (_pending.count >= 2) {
         _deferredImage = image;
         _deferredUpdate = update;
@@ -194,7 +196,27 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
     }
     [_pending removeAllObjects];
     _pending[@(_lastSubmitted)] = _coveredImage;
-    [self scheduleLatest];
+    [self scheduleLatestForLiveRetry:NO];
+    return YES;
+}
+
+- (BOOL)retryLiveUpdateAfter:(uint64_t)threshold {
+    NSAssert(NSThread.isMainThread, @"Retry on the main thread");
+    if (_retired || !_shown || !_display.superlayer || dispatch_group_wait(_work, DISPATCH_TIME_NOW) != 0) return NO;
+    uint64_t update = _deferredImage ? _deferredUpdate : _lastSubmitted;
+    if (update <= threshold) return NO;
+    // A drawable can be skipped, still waiting for a receipt, or have
+    // presented while inactive. All three require a new drawable receipt.
+    CIImage *image = _deferredImage ?: _pending[@(update)] ?: _skippedLiveImage;
+    if (!image && update == _lastPresented) image = _shown;
+    if (!image) return NO;
+    _drawEpoch++;
+    [_pending removeAllObjects];
+    _deferredImage = nil;
+    _skippedLiveImage = nil;
+    _lastSubmitted = update;
+    _pending[@(update)] = image;
+    [self scheduleLatestForLiveRetry:YES];
     return YES;
 }
 
@@ -208,13 +230,11 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
 }
 
 #if !TARGET_OS_SIMULATOR
-- (void)render:(CIImage *)image update:(uint64_t)update epoch:(uint64_t)epoch {
+- (void)render:(CIImage *)image update:(uint64_t)update epoch:(uint64_t)epoch liveRetry:(BOOL)retry {
     id<CAMetalDrawable> drawable = [_display nextDrawable];
     if (!drawable) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (self->_retired || epoch != self->_drawEpoch || !self->_pending[@(update)]) return;
-            if (self->_coveredImage) [self presented:update time:0];
-            else [self failed:update epoch:epoch];
+            [self missingDrawable:update epoch:epoch liveRetry:retry];
         });
         dispatch_group_leave(_work);
         return;
@@ -241,6 +261,16 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
     [buffer commit];
 }
 
+#endif
+
+- (void)missingDrawable:(uint64_t)update epoch:(uint64_t)epoch liveRetry:(BOOL)retry {
+    if (_retired || epoch != _drawEpoch || !_pending[@(update)]) return;
+    // Return the slot and retain a skipped image for the next bounded retry.
+    // Neither a missing drawable nor a GPU completion is a presentation.
+    if (_coveredImage || retry) [self presented:update time:0];
+    else [self failed:update epoch:epoch];
+}
+
 - (void)failed:(uint64_t)update epoch:(uint64_t)epoch {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (self->_retired || epoch != self->_drawEpoch || !self->_pending[@(update)]) return;
@@ -249,7 +279,6 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
         if (failure) failure(self);
     });
 }
-#endif
 
 - (void)presented:(uint64_t)update time:(CFTimeInterval)time {
     CIImage *image = _pending[@(update)];
@@ -258,10 +287,13 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
         _lastSubmitted = _deferredUpdate;
         _pending[@(_lastSubmitted)] = _deferredImage;
         _deferredImage = nil;
-        [self scheduleLatest];
+        [self scheduleLatestForLiveRetry:NO];
     }
-    if (_retired || !_display.superlayer || !image || !isfinite(time) || time <= _lastTime
-        || (_shown && update <= _lastPresented)) return;
+    if (_retired || !image || (_shown && update < _lastPresented)) return;
+    if (!_display.superlayer || !isfinite(time) || time <= _lastTime) {
+        if (_shown && !_deferredImage && update == _lastSubmitted) _skippedLiveImage = image;
+        return;
+    }
     // A skipped drawable can report late. It must not occupy a slot after
     // the next complete update has already reached the display.
     for (NSNumber *key in _pending.allKeys) {
@@ -303,6 +335,7 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
     self.didPresent = nil;
     self.didFail = nil;
     _coveredImage = nil;
+    _skippedLiveImage = nil;
     _deferredImage = nil;
     _shown = nil;
     [_pending removeAllObjects];

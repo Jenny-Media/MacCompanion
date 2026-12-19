@@ -35,6 +35,8 @@ import RFBTransport
     private let session: TransportSession
     private(set) var rejectedStep: TransportSession.RejectedStep?
     private let stream: DesktopControlStream
+    private weak var parent: DesktopSSHSession?
+    private var pendingVirtualExit = false
     private let current: Current
     private let layout: HighPerformanceLayout
     private let configuration: Configuration
@@ -110,6 +112,7 @@ import RFBTransport
         }
         let peer = expected
         self.stream = stream
+        self.parent = parent
         self.current = live
         self.layout = layout
         let configuration = Configuration()
@@ -338,6 +341,8 @@ import RFBTransport
     func installVideo(confirmed: HighPerformanceLayout, streamID: UInt32, regions: [UInt32: CGRect],
                       authenticated: @escaping @MainActor @Sendable () -> Void,
                       stalled: @escaping @MainActor @Sendable () -> Void = {},
+                      foreground: @escaping Current = { true },
+                      redraw: @escaping @MainActor @Sendable (UInt64) -> Void = { _ in },
                       deliver: @escaping @MainActor @Sendable (DesktopVideoUpdates.Complete) -> Void) async throws {
         guard current(), retirement == nil, consumed, configuration.ready, picture == nil else { throw Failure.retired }
         if let display = configuration.display {
@@ -362,7 +367,7 @@ import RFBTransport
         binding.observeLoss { [weak self, weak binding] in
             guard let self, let binding, self.picture === binding, self.current(),
                   self.retirement == nil, !binding.terminalFailure else { return }
-            self.watchLoss(binding, stalled: stalled)
+            self.watchLoss(binding, stalled: stalled, foreground: foreground, redraw: redraw)
         }
         binding.observeTerminalFailure { [weak self, weak binding] in
             guard let self, let binding, self.picture === binding, binding.active, binding.terminalFailure,
@@ -427,7 +432,9 @@ import RFBTransport
     /// A gap can heal without intervention. Coalesce further notifications,
     /// and fence input only if new compressed pictures fail to decode.
     private func watchLoss(_ binding: DesktopProtectedPicture,
-                           stalled: @escaping @MainActor @Sendable () -> Void) {
+                           stalled: @escaping @MainActor @Sendable () -> Void,
+                           foreground: @escaping Current,
+                           redraw: @escaping @MainActor @Sendable (UInt64) -> Void) {
         guard lossObserver == nil, configuration.display != nil else { return }
         lossRecovery = DesktopVideoLossRecovery(binding.videoProgress)
         lossObserver = Task { [weak self, weak binding] in
@@ -441,8 +448,10 @@ import RFBTransport
                 // Let startup own requests until then, but retain the signal.
                 if self.firstPictureRecovery != nil { continue }
                 let wasBlocked = self.videoInputBlocked
-                switch self.lossRecovery?.sample(binding.videoProgress) {
+                let visible = foreground()
+                switch self.lossRecovery?.sample(binding.videoProgress, foreground: visible) {
                 case .observe: continue
+                case .redraw(let threshold): redraw(threshold)
                 case .refresh:
                     if !wasBlocked { stalled() }
                     guard !Task.isCancelled, self.current(), self.picture === binding,
@@ -508,6 +517,17 @@ import RFBTransport
             }
     }
 
+    // Exit only. An accepted virtual request can precede its first source
+    // packet. The engine checks the sent request and the protected epoch
+    // again inside disconnect(). This never qualifies as a clean handoff.
+    func reserveVirtualExit() {
+        guard retirement == nil, !layout.mirror, configuration.ready, configuration.covered,
+              parent?.isActive == true, !terminalFailure else { return }
+        pendingVirtualExit = true
+    }
+
+    var canFinishVirtualExit: Bool { pendingVirtualExit && parent?.isActive == true }
+
     func close(releasing display: Display? = nil) async {
         let owned = configuration.ready && configuration.covered && configuration.display == display &&
             picture?.active == true
@@ -564,7 +584,9 @@ import RFBTransport
         let observer = cancelLossObserver()
         // A live, configured session may still own a virtual display. Its
         // protected wake message needs the original stream on normal stop.
-        if check == nil && presented == nil && (!configuration.ready || !current()) { stream.cancel() }
+        if check == nil && presented == nil && !canFinishVirtualExit && (!configuration.ready || !current()) {
+            stream.cancel()
+        }
         let task = Task { [session, stream, picture] in
             await recovery?.value
             await observer?.value

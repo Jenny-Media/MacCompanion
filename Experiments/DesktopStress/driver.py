@@ -11,6 +11,7 @@ import threading
 import time
 
 from lab import Lab, BUNDLE, require
+from install import build_identity
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,7 @@ def event_lines(stream, path, events):
 class Driver:
     def __init__(self, lab, output):
         self.lab = lab
+        self.build = build_identity(lab)
         self.output = output
         output.mkdir(mode=0o700)
         self.samples = deque(maxlen=90000)
@@ -139,6 +141,9 @@ class Driver:
     def run(self, tag, case, permit=False):
         events = []
         lab = self.lab
+        if case.fault=='finalLoss':
+            self.motion = True
+            self.next_beat = 0
         self.check()
         previous = self.closed_ms
         since = time.time_ns()//1000000
@@ -146,6 +151,7 @@ class Driver:
         lab.route(lab.settings['phone'])
         log = self.output / (tag+'.events')
         print(tag, case.mode, case.count, case.fault, case.seconds, flush=True)
+        (lab.root/'final-window').unlink(missing_ok=True)
         (lab.root/'mode').write_text(case.fault)
         offset = self.radio.stat().st_size
         self.console = subprocess.Popen(['xcrun','devicectl','device','process','launch','--device',lab.dest,
@@ -155,6 +161,7 @@ class Driver:
         reader.start()
         self.wait(lambda:events or self.console.poll() is not None,35,'launch-timeout')
         require(events and events[0][1]=='waiting','check-phone-unlocked')
+        require(events[0][2:]==[self.build['binarySHA256']], 'changed-qa-build')
         wifi = self.output / (tag+'.wifi')
         try:
             require(lab.copy('from',wifi,'wifi') and wifi.read_text()==lab.settings['phone'], 'phone-route-changed')
@@ -169,13 +176,27 @@ class Driver:
         if permit:
             self.delay(2)
             subprocess.run(['bash',str(Path(__file__).with_name('permit.sh')),str(lab.root)],check=True,timeout=130)
+        cursor = 0
+        soak_start = None
         def complete():
+            nonlocal cursor, soak_start
             if self.console.poll() is not None:
                 reader.join(timeout=1)
                 require(events[-1][1] in ('done','failure'), 'phone-exited')
             require(int(time.time()*1000)-int(events[-1][0]) < 65000,'phone-stalled')
             if case.mode=='soak':
-                self.motion = (int(events[-1][0])-int(events[0][0]))//1200000 % 3 != 1
+                while cursor < len(events):
+                    event = events[cursor]
+                    cursor += 1
+                    if event[1]=='soakBegin':
+                        soak_start = int(event[0])
+                    if case.seconds==1800 and event[1]=='segment':
+                        self.motion = event[2]=='2'
+                        self.next_beat = 0
+                        if self.motion and case.fault=='finalLoss':
+                            (lab.root/'final-window').touch(exist_ok=False)
+                if soak_start is not None and case.seconds!=1800:
+                    self.motion = (int(events[-1][0])-soak_start)//1200000 % 3 != 1
             return events[-1][1] in ('done','failure')
         self.wait(complete, 85+case.count*55+case.seconds,'test-deadline')
         self.closed_ms = time.time_ns()//1000000
@@ -191,7 +212,7 @@ class Driver:
         radio=radio_since_start()
         if events[-1][1]=='failure':
             print('stop', [e[1:] for e in events if e[1] in ('stale','stage','stop','failure')], flush=True)
-            if events[-1][2] in ('response','open','freeze','freshness') or events[-1][2].startswith('replace-'):
+            if events[-1][2] in ('response','open','freeze','freshness','soak') or events[-1][2].startswith('replace-'):
                 result=stopped_case(case, events,[s for s in list(self.samples) if s[0]>=since], radio)
             else:
                 raise RuntimeError('phone-'+events[-1][2])
@@ -213,12 +234,86 @@ def streams_closed(radio):
                sum(line.startswith(f'closed {port} ') for line in lines) for port in (22,5900))
 
 
+def control_sessions(radio):
+    """Count disjoint control sessions, including at most one greeting probe each."""
+    active = sessions = 0
+    probed = False
+    for line in radio.splitlines():
+        if line.startswith('open 5900 '):
+            if active == 0:
+                sessions += 1
+                probed = False
+            else:
+                require(active == 1 and not probed, 'unverified-replacement-stop')
+                probed = True
+            active += 1
+        elif line.startswith('closed 5900 '):
+            active -= 1
+            require(active >= 0 and line.split()[3:] == [str(active)], 'unverified-replacement-stop')
+    require(active == 0, 'unverified-replacement-stop')
+    return sessions
+
+
 def injection(case,radio):
     rows=[list(map(int,r.split()[2:])) for r in radio.splitlines() if r.startswith('fault '+case.fault+' ')]
     total=sum(sum(r) for r in rows)
     if case.fault!='clean':
         require(total>0, 'missing-fault')
     return total
+
+
+def failed_injection(case, events, radio):
+    # The final segment is armed only at minute 20. A confirmed failure
+    # before the first drop still counts, but cannot earn impairment credit.
+    if case == Case('soak', fault='finalLoss', seconds=1800):
+        lines = radio.splitlines()
+        rows = [line for line in lines if line.startswith('fault ')]
+        if rows == ['fault finalLoss 0 0']:
+            armed = [line for line in lines if line.startswith('final-window ')]
+            require(not any(line.startswith('final-drop ') for line in lines)
+                    and len(armed) <= 1 and (not armed or any(e[1:3]==['segment','2'] for e in events)),
+                    'wrong-loss-window')
+            return 0
+    return injection(case, radio)
+
+
+def exhausted_soak(events, samples, radio, decoder):
+    """Recognize the bounded recovery exit, never an arbitrary disconnect."""
+    def indexes(kind):
+        return [i for i,e in enumerate(events) if e[1]==kind]
+    def single(kind):
+        found = indexes(kind)
+        require(len(found)==1, 'unconfirmed-exhaustion')
+        return found[0]
+    initial, exhausted, stop = map(single, ('initial','exhausted','stop'))
+    failure = events[stop]
+    require(single('start') < single('connected') < initial < exhausted < stop
+            and failure[2] == events[-1][2] and failure[2] in ('soak','response','freshness','freeze')
+            and failure[3] in ('-1','142') and failure[4:]==['1','1']
+            and events[initial][3:5]==['2048','1280']
+            and any(e[1:3]==['metrics','highPerformance'] and min(map(int,e[4:6]))>=0 for e in events)
+            and any(e[1]=='resources' for e in events)
+            and not any(e[1]=='ended' for e in events[:exhausted])
+            and 'open 22 ' in radio and control_sessions(radio)==1, 'unconfirmed-exhaustion')
+    if failure[2]=='soak':
+        require(initial < single('soakBegin') < exhausted,'unconfirmed-exhaustion')
+    refreshes = [i for i in indexes('refresh') if initial < i < exhausted]
+    require(refreshes and events[refreshes[-1]][2] in ('0','1')
+            and any(events[i][2]=='0' for i in refreshes)
+            and decoder and decoder[1]>0 and decoder[2]>0
+            and exhausted < single('decoder') and exhausted < single('metal')
+            and exhausted < single('surface') and int(events[single('surface')][3])>0,
+            'unconfirmed-exhaustion')
+    when = int(events[exhausted][0])
+    require(any(-1000 < ts-when < 500 and (a,b)==(1024,640) for ts,a,b,_,_ in samples),'wrong-layout')
+    require(not any(e[1] in ('point','motionWrite','response','soaked') for e in events[exhausted:]),
+            'input-after-freeze')
+    # A request in flight when recovery started may lack its final reply.
+    points, replies = indexes('point'), indexes('response')
+    require(len(points)-len(replies) in ((0,1) if failure[2]=='response' else (0,))
+            and all(p < r < (points[i+1] if i+1<len(points) else exhausted)
+                    and events[p][2]==events[r][2] and int(events[r][3])==3*(i%2)
+                    for i,(p,r) in enumerate(zip(points,replies))), 'missing-prior-response')
 
 
 def stopped_case(case, events, samples, radio):
@@ -261,7 +356,7 @@ def stopped_case(case, events, samples, radio):
                 and not any(e[1] in ('point','connected','ready') for e in replacement)
                 and any(e[1:4]==['metrics','protectedSetup','silent'] and int(e[4])>=0 for e in replacement)
                 and any(e[1:]==['stage','144'] for e in replacement)
-                and radio.count('open 22 ')==leg+1 and radio.count('open 5900 ')==leg+1,
+                and radio.count('open 22 ')==leg+1 and control_sessions(radio)==leg+1,
                 'unverified-replacement-stop')
         for t,_,_,w,h,x,y in points:
             require(any(-750 < ts-int(t) < 2500 and (a,b,c,d)==tuple(map(int,(w,h,x,y)))
@@ -277,15 +372,18 @@ def stopped_case(case, events, samples, radio):
         if stop[3]=='144':
             require(any(e[1:4]==['metrics','protectedSetup','silent'] for e in events),'missing-silent-stage')
         return dict(**asdict(case), failed='video-startup',stage=int(stop[3]),points=0,
-                    beforeInput=True,finished=0,decoder=decoder,affected=injection(case,radio))
+                    beforeInput=True,finished=0,decoder=decoder,affected=failed_injection(case,events,radio))
     if events[-1][2]=='open' and case.fault!='clean' and any(e[1]=='standard' for e in events):
         require(not points and any(e[1:3]==['metrics','standard'] for e in events),
                 'unconfirmed-fallback')
         return dict(**asdict(case),failed='unexpected-standard',stage=int(stop[3]),points=0,
-                    beforeInput=True,finished=0,decoder=decoder,affected=injection(case,radio))
+                    beforeInput=True,finished=0,decoder=decoder,affected=failed_injection(case,events,radio))
     require(decoder,'no-decoder-on-stop')
     stationary=next((e for e in events if e[1]=='stationary'),None)
-    if stationary:
+    exhausted = case.mode=='soak' and any(e[1]=='exhausted' for e in events)
+    if exhausted:
+        exhausted_soak(events,samples,radio,decoder)
+    elif stationary:
         # A failed attempt is conclusive only with an intact marker, a
         # matching live guest, and no new input once freshness was lost.
         ts,_,leg,bits,frames,w,h=stationary
@@ -322,9 +420,74 @@ def stopped_case(case, events, samples, radio):
         require(any(-750 < ts-int(t) < 2500 and (a,b,c,d)==tuple(map(int,(w,h,x,y)))
                     for ts,a,b,c,d in reversed(samples)), 'guest-input-mismatch')
     finished=sum(e[1] in ('pass','standardPass','resized') for e in events)
-    return dict(**asdict(case), failed=events[-1][2],stage=int(stop[3]),
-                affected=injection(case,radio),points=len(points),finished=finished,
+    return dict(**asdict(case), failed='video-exhausted' if exhausted else events[-1][2],stage=int(stop[3]),
+                affected=failed_injection(case,events,radio),points=len(points),finished=finished,
                 beforeInput=bool(stationary),decoder=decoder)
+
+
+def verify_soak(case, events, radio, samples=()):
+    # Require a single uninterrupted viewer. A late disconnect can leave
+    # the old surface's counters intact and a stale "soaked" in the trace.
+    def one(name):
+        matches = [i for i,e in enumerate(events) if e[1]==name]
+        require(len(matches)==1, 'soak-incomplete')
+        return matches[0]
+    initial, begin, end = map(one, ('initial', 'soakBegin', 'soaked'))
+    require(one('start') < one('connected') < initial < begin < end and
+            case.seconds > 0 and not any(e[1] in ('ended','stop','failure','exhausted') for e in events)
+            and not any(e[1] in ('surface','decoder','metal','stationary') for e in events[:end]),
+            'soak-interrupted')
+    start, finish = events[begin], events[end]
+    require(len(start)==4 and len(finish)==6 and start[2]==finish[2]==str(case.seconds),
+            'soak-duration')
+    target = case.seconds*1000
+    duration = int(finish[3])
+    require(target <= duration <= target+20000 and
+            abs(int(finish[0])-int(start[0])-duration) <= 1000, 'soak-duration')
+    ticks = [e for e in events[begin+1:end] if e[1]=='tick']
+    require(ticks, 'soak-incomplete')
+    elapsed, frames = 0, int(start[3])
+    for index,row in enumerate(ticks,1):
+        require(len(row)==6, 'soak-incomplete')
+        number, count, sample, marker = map(int, row[2:])
+        require(number==index and count>frames and elapsed < marker <= sample <= duration
+                and sample-marker <= 5500 and sample-elapsed <= 45000
+                and abs(int(row[0])-int(start[0])-sample)<=1000, 'soak-stale')
+        elapsed, frames = sample, count
+    baseline = one('endBaseline')
+    row = events[baseline]
+    require(begin < baseline < end and len(row)==5 and
+            any(e[1]=='tick' for e in events[baseline+1:end]), 'soak-incomplete')
+    captured, prior_frames, prior_clock = map(int,row[2:])
+    clock = int(finish[5])
+    require(target <= captured < marker and duration-marker<=5500 and
+            abs(int(row[0])-int(start[0])-captured)<=1000 and
+            int(start[3]) <= prior_frames < frames == int(finish[4]) and
+            0 <= prior_clock < 4 and 0 <= clock < 4 and clock != prior_clock, 'soak-stale')
+    if case.fault=='finalLoss':
+        segments = [e for e in events[begin+1:end] if e[1]=='segment']
+        require(case.seconds==1800 and len(segments)==2 and
+                all(int(e[2])==i and 0<=int(e[3])-i*600000<15000
+                    and abs(int(e[0])-int(start[0])-int(e[3]))<=1000
+                    for i,e in enumerate(segments,1)), 'missing-segment')
+        quiet, active = (int(e[0]) for e in segments)
+        require(not any(quiet<=int(e[0])<active and e[1]=='point' for e in events), 'segment-input')
+        lines = radio.splitlines()
+        windows = [int(line.split()[1]) for line in lines if line.startswith('final-window ')]
+        drops = [int(line.split()[1]) for line in lines if line.startswith('final-drop ')]
+        require(len(windows)==len(drops)==1 and -750 <= windows[0]-active <= 5000
+                and windows[0] <= drops[0] < int(finish[0])
+                and [line for line in lines if line.startswith('fault ')]==['fault finalLoss 0 11'],
+                'wrong-loss-window')
+        # The guest samples and relay share a host clock. Insist on a new
+        # request after the burst, allowing for the phone's clock skew.
+        points = [e for e in events[begin+1:end] if e[1]=='point']
+        replies = [e for e in events[begin+1:end] if e[1]=='response']
+        require(len(points)==len(replies) and any(
+            drops[0]+750 < int(p[0]) <= int(r[0]) and p[2]==r[2]
+            and any(ts>drops[0] and -750 < ts-int(p[0]) < max(1200,int(r[4])+750)
+                    and (a,b,c,d)==tuple(map(int,p[3:])) for ts,a,b,c,d in samples)
+            for p,r in zip(points,replies)), 'missing-post-loss-response')
 
 
 def verify(case, events, samples, radio):
@@ -359,7 +522,11 @@ def verify(case, events, samples, radio):
     if case.mode=='cancel':
         require(get('cancelled'), 'cancel-not-verified')
     if case.mode=='soak':
-        require(get('soaked') and get('tick'), 'soak-incomplete')
+        verify_soak(case,events,radio,samples)
+        require(len(get('surface'))==len(get('decoder'))==len(get('metal'))==1
+                and int(get('surface')[0][3])>0 and int(get('decoder')[0][3])>0
+                and 'open 22 ' in radio and streams_closed(radio) and control_sessions(radio)==1,
+                'missing-soak-teardown')
     require(len(get('decoder'))>=1, 'missing-decoder-stop')
     return dict(**asdict(case),points=len(points),opened=int(get('initial')[0][2]),
                 affected=injection(case,radio),
@@ -373,15 +540,22 @@ def verify(case, events, samples, radio):
                 maxResponseMS=max(int(e[4]) for e in responses))
 
 
-if __name__=='__main__':
-    lab=Lab(sys.argv[1])
-    run=Driver(lab,lab.root/sys.argv[2])
+def run_workloads(run, output, names):
     try:
-        run.motion=not sys.argv[2].startswith('quiet')
+        # The standalone split workload owns all three phases, even if
+        # the output name requests a quiet start for ordinary workloads.
+        run.motion = (bool(names) and names[0]=='soak30') or not output.startswith('quiet')
         run.start()
-        for i,name in enumerate(sys.argv[3:]):
-            result=run.run(sys.argv[2]+str(i), Case(name), permit=sys.argv[2]=='access' and i==0)
+        for i,name in enumerate(names):
+            case = Case('soak',fault='finalLoss',seconds=1800) if name=='soak30' else Case(name)
+            result=run.run(output+str(i), case, permit=output=='access' and i==0)
             print(json.dumps(result),flush=True)
             run.restored()
+            require(not result.get('failed'), 'workload-failed')
     finally:
         run.close()
+
+
+if __name__=='__main__':
+    lab=Lab(sys.argv[1])
+    run_workloads(Driver(lab,lab.root/sys.argv[2]),sys.argv[2],sys.argv[3:])

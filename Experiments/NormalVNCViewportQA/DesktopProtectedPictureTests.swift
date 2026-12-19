@@ -232,6 +232,7 @@ struct PictureVectors: Decodable {
             }
             let protectedModeSwitch: ProtectedModeSwitch
             struct Cleanup: Decodable {
+                let beforeFirstFrame: [String]
                 let elapsedSeconds: Int
                 let remainingSeconds: [String: Int]
             }
@@ -244,6 +245,12 @@ struct PictureVectors: Decodable {
         struct VideoLoss: Decodable {
             let observationMS, minimumNewSubmissions, finalWaitMS: Int
             let repeatDelaysMS: [Int]
+            let redrawSamples: [Int]
+            let presentationLimit: Int
+            struct Stall: Decodable { let maxRequests: Int; let minimumFreshPicture: UInt64 }
+            let secondStall: Stall
+            let missingLiveDrawable: String
+            let cancelDragOnLoss, pauseDuringTextReview: Bool
         }
         let videoLossRecovery: VideoLoss
         let viewerSwitch: ViewerSwitch
@@ -863,12 +870,72 @@ extension DesktopSSHTransportTests {
             XCTAssertTrue(missing.blocksInput)
         }
         let renewed = Recovery.Progress(submitted: count + 1, decoded: 11, complete: 11, gaps: 1)
-        for _ in 0..<10 { XCTAssertEqual(loss.sample(renewed), .observe) }
+        XCTAssertTrue(rule.cancelDragOnLoss)
+        var missed = loss
+        for _ in 0..<30 { XCTAssertEqual(missed.sample(renewed, foreground: false), .observe) }
+        for tick in 1..<rule.presentationLimit {
+            XCTAssertEqual(missed.sample(renewed), rule.redrawSamples.contains(tick) ? .redraw(after: 10) : .observe)
+            XCTAssertTrue(missed.blocksInput)
+        }
+        XCTAssertEqual(missed.sample(renewed), .exhausted)
+        XCTAssertTrue(missed.blocksInput)
+        var partial = loss
+        for step in 1...rule.presentationLimit {
+            let n = UInt64(step)
+            let progress = Recovery.Progress(submitted: count + n, decoded: 10 + n, complete: 10, gaps: 1)
+            XCTAssertEqual(partial.sample(progress), step == rule.presentationLimit ? .exhausted : .observe)
+            if step == rule.presentationLimit - 2 {
+                var late = partial
+                let complete = Recovery.Progress(submitted: count + n + 1, decoded: 11 + n, complete: 11, gaps: 1)
+                XCTAssertEqual(late.sample(complete), .redraw(after: 10))
+                XCTAssertEqual(late.sample(complete), .exhausted)
+            }
+        }
+        XCTAssertEqual(loss.sample(renewed), .redraw(after: 10))
         loss.presented(10)
         XCTAssertTrue(loss.blocksInput)
         loss.presented(11)
         XCTAssertFalse(loss.blocksInput)
         XCTAssertEqual(loss.sample(.init(submitted: count + 2, decoded: 12, complete: 12, gaps: 1)), .finish)
+    }
+
+    func testSecondDecoderStallSupersedesUndeliveredPicture() throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
+        let rule = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url)).iosTransportQA.videoLossRecovery
+        XCTAssertEqual(rule.missingLiveDrawable, "skipReceipt")
+        typealias Recovery = DesktopVideoLossRecovery
+        for visible in [false, true] {
+            var loss = Recovery(.init(submitted: 10, decoded: 10, complete: 10, gaps: 1))
+            XCTAssertEqual(loss.sample(.init(submitted: 13, decoded: 10, complete: 10, gaps: 1), foreground: visible), .refresh)
+            let recovered = Recovery.Progress(submitted: 14, decoded: 11, complete: 11, gaps: 1)
+            XCTAssertEqual(loss.sample(recovered, foreground: visible), visible ? .redraw(after: 10) : .observe)
+            // Three individual submissions, with or without another gap callback.
+            for i in 1...rule.minimumNewSubmissions {
+                let stalled = Recovery.Progress(submitted: 14 + UInt64(i), decoded: 11, complete: 11, gaps: visible ? 1 : 2)
+                let action = loss.sample(stalled, foreground: visible)
+                if i == rule.minimumNewSubmissions { XCTAssertEqual(action, .refresh) }
+            }
+            loss.presented(11)
+            XCTAssertTrue(loss.blocksInput)
+            let fresh = Recovery.Progress(submitted: 18, decoded: 12, complete: 12, gaps: 2)
+            XCTAssertEqual(loss.sample(fresh), .redraw(after: 11))
+            var waiting = loss
+            let spent = visible ? 2 + rule.minimumNewSubmissions : 1
+            for _ in (spent + 1)..<rule.presentationLimit { XCTAssertNotEqual(waiting.sample(fresh), .exhausted) }
+            XCTAssertEqual(waiting.sample(fresh), .exhausted)
+            var repeated = loss
+            for n in 3...rule.secondStall.maxRequests + 1 {
+                let frame = UInt64(n + 9)
+                let sent = 18 + UInt64(n - 3) * 4
+                let action = repeated.sample(.init(submitted: sent + 3, decoded: frame, complete: frame, gaps: n), foreground: false)
+                if n > rule.secondStall.maxRequests { XCTAssertEqual(action, .exhausted); break }
+                XCTAssertEqual(action, .refresh)
+                XCTAssertEqual(repeated.sample(.init(submitted: sent + 4, decoded: frame + 1, complete: frame + 1, gaps: n),
+                                                foreground: false), .observe)
+            }
+            loss.presented(rule.secondStall.minimumFreshPicture)
+            XCTAssertFalse(loss.blocksInput)
+        }
     }
 
     func testVirtualReleaseUsesOnlyPinAndScreenPortAcrossRecords() throws {

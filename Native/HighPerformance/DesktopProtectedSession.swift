@@ -26,6 +26,13 @@ import RFBTransport
         super.init()
     }
 
+    // Copy Text keeps the app foregrounded while the desktop is covered.
+    // Count only opportunities to present on this viewer, even if a modal
+    // presentation leaves the underlying view attached to its window.
+    var canObserveLossPresentation: Bool {
+        running && !interrupted && !reviewing && startup.video.isVisible
+    }
+
     func recordPresentation(update: UInt64, time: TimeInterval) {
         startup.presentedVideo(update, from: self)
         guard let presentationMetrics else { return }
@@ -196,6 +203,9 @@ import RFBTransport
         displayChange = Task { [weak self] in
             guard let self else { return }
             await joinInput()
+            // A deliberate stop owns the release and close now. Failing
+            // this superseded task could cancel its only protected stream.
+            guard resizing, stopDrain == nil else { return }
             changeTimeout?.cancel()
             changeTimeout = nil
             guard current(), !retired, held.releases(for: nil).isEmpty else { return startup.fail(.cancelled) }
@@ -577,13 +587,16 @@ import RFBTransport
         invalidate()
         // A later foreground notification must never revive an interrupted
         // confirmation, even if it arrives before the next media callback.
-        if resizing { startup.fail(.cancelled) }
+        if resizing {
+            reserveDisplayRelease()
+            startup.fail(.cancelled)
+        }
     }
     func resumeInputAfterInterruption() { interrupted = false }
     func joinInput() async { await writer?.value }
     func reserveDisplayRelease() {
         guard recoveryPolicy?.ownsConnection() == true else { return }
-        startup.reserveDisplayRelease(from: self)
+        startup.reserveDisplayRelease(from: self, interruptingResize: resizing)
     }
 
     /// After the first frame, an unexpected end goes to normal recovery.
@@ -615,6 +628,9 @@ import RFBTransport
 
     private func stop(releaseInput: Bool) {
         guard stopDrain == nil else { return }
+        if releaseInput && !retired && backgroundDrain == nil && pendingReturn == nil {
+            reserveDisplayRelease()
+        }
         resizing = false
         releasedSelection = nil
         changeTimeout?.cancel()
@@ -624,7 +640,6 @@ import RFBTransport
         if let pendingReturn { pendingReturn.cancel(); return }
         returnRequested = true
         if releaseInput && !retired && backgroundDrain == nil {
-            reserveDisplayRelease()
             if startup.inputDisplay(for: self, releasing: true) != nil {
                 interrupted = true
                 invalidate()

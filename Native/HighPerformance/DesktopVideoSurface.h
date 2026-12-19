@@ -28,6 +28,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)withholdFirstPresentation;
 /// Resubmit the newest complete picture without inventing a decoder update.
 - (BOOL)retryCoveredUpdate;
+/// Redraw only a complete picture strictly newer than the loss fence.
+- (BOOL)retryLiveUpdateAfter:(uint64_t)update NS_SWIFT_NAME(retryLiveUpdate(after:));
 /// Completes after outstanding GPU work has drained. Safe to join repeatedly.
 - (void)retireWithCompletion:(void (^)(void))completion NS_SWIFT_NAME(retire(completion:));
 @end

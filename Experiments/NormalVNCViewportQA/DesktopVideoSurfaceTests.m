@@ -72,6 +72,10 @@
 }
 @end
 
+@interface DesktopVideoSurface (DrawableTesting)
+- (void)missingDrawable:(uint64_t)update epoch:(uint64_t)epoch liveRetry:(BOOL)retry;
+@end
+
 @interface DesktopVideoSurfaceTests : XCTestCase
 @property NSUUID *generation;
 @end
@@ -239,6 +243,58 @@
     XCTAssertNil([surface snapshotForCrop:full maximumDimension:0]);
     [self assertImage:frozen red:YES];
 }
+- (void)testLiveLossRequiresNewerCompleteImageAndFreshReceipt {
+    CGRect full = CGRectMake(0, 0, 64, 48);
+    DesktopVideoSurface *surface = [[DesktopVideoSurface alloc] initWithPixelSize:full.size generation:self.generation];
+    CALayer *host = [CALayer layer];
+    [host addSublayer:surface.layer];
+    XCTAssertTrue([surface enqueue:@[[self band:full red:YES update:1]]]);
+    [surface presented:1 time:1];
+    XCTAssertFalse([surface retryLiveUpdateAfter:1]);
+    XCTAssertTrue([surface enqueue:@[[self band:full red:NO update:2]]]);
+    [surface presented:2 time:0];
+    XCTAssertTrue([surface retryLiveUpdateAfter:1]);
+    XCTAssertEqual(surface.presentedCount, 1u);
+    [surface presented:2 time:2]; // Visible to Metal while the viewer is inactive.
+    XCTAssertTrue([surface retryLiveUpdateAfter:1]);
+    [surface presented:2 time:2];
+    XCTAssertEqual(surface.presentedCount, 2u);
+    XCTAssertTrue([surface retryLiveUpdateAfter:1]);
+    [surface presented:2 time:3];
+    XCTAssertEqual(surface.presentedCount, 3u);
+    [self assertImage:[surface snapshotForCrop:full maximumDimension:0] red:NO];
+    XCTAssertFalse([surface retryLiveUpdateAfter:2]);
+    [surface retire];
+    XCTAssertFalse([surface retryLiveUpdateAfter:1]);
+}
+- (void)testMissingLiveRetryDrawablePreservesImageUntilFreshReceipt {
+    CGRect full = CGRectMake(0, 0, 64, 48);
+    DesktopVideoSurface *surface = [[DesktopVideoSurface alloc] initWithPixelSize:full.size generation:self.generation];
+    CALayer *host = [CALayer layer];
+    [host addSublayer:surface.layer];
+    XCTAssertTrue([surface enqueue:@[[self band:full red:YES update:1]]]);
+    [surface presented:1 time:1];
+    XCTAssertTrue([surface enqueue:@[[self band:full red:NO update:2]]]);
+    for (uint64_t epoch = 1; epoch <= 2; epoch++) {
+        XCTAssertTrue([surface retryLiveUpdateAfter:1]);
+        [surface missingDrawable:2 epoch:epoch - 1 liveRetry:YES];
+        XCTAssertEqual(surface.pendingCount, 1u);
+        [surface missingDrawable:2 epoch:epoch liveRetry:YES];
+        XCTAssertEqual(surface.pendingCount, 0u);
+        XCTAssertEqual(surface.presentedCount, 1u);
+        XCTAssertFalse(surface.isRetired);
+    }
+    XCTAssertTrue([surface retryLiveUpdateAfter:1]);
+    [surface presented:2 time:2];
+    XCTAssertEqual(surface.presentedCount, 2u);
+    [self assertImage:[surface snapshotForCrop:full maximumDimension:0] red:NO];
+    XCTAssertTrue([surface enqueue:@[[self band:full red:YES update:3]]]);
+    XCTestExpectation *failure = [self expectationWithDescription:@"An ordinary drawable failure remains terminal"];
+    surface.didFail = ^(DesktopVideoSurface *failed) { XCTAssertTrue(failed.isRetired); [failure fulfill]; };
+    [surface missingDrawable:3 epoch:3 liveRetry:NO];
+    [self waitForExpectations:@[failure] timeout:1];
+}
+
 - (void)testCoveredRedrawRecoversFullQueueWithoutReplayingOldPictures {
     CGRect full = CGRectMake(0, 0, 64, 48);
     DesktopVideoSurface *surface = [[DesktopVideoSurface alloc] initWithPixelSize:full.size generation:self.generation];

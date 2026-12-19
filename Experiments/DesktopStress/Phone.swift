@@ -3,6 +3,7 @@
   import SwiftUI
   import UIKit
   import Foundation
+  import CryptoKit
   import Darwin
   import os
   enum Work: String {
@@ -258,7 +259,9 @@
       let host = try address()
       try Data(host.utf8).write(
         to: base.appendingPathComponent("wifi"), options: .completeFileProtection)
-      log("waiting")
+      guard let executable = Bundle.main.executableURL else { throw POSIXError(.ENOENT) }
+      let digest = SHA256.hash(data: try Data(contentsOf: executable, options: .mappedIfSafe))
+      log("waiting", digest.map { String(format: "%02x", $0) }.joined())
       let file = base.appendingPathComponent("run.txt")
       step = "config"
       for _ in 0..<450 {
@@ -429,34 +432,79 @@
         }
         if work == .soak {
           step = "soak"
-          let end = CACurrentMediaTime() + Double(seconds)
-          var tick = 0
-          while CACurrentMediaTime() < end {
+          guard let surface = s.startup.video.surface, seconds > 0 else { throw POSIXError(.EINVAL) }
+          let began = CACurrentMediaTime()
+          let end = began + Double(seconds)
+          func elapsedMS() -> Int { Int((CACurrentMediaTime() - began) * 1000) }
+          func live() throws {
             try checkHealth()
-            guard s.startup.video.isVisible, s.connected, let surface = s.startup.video.surface
-            else { throw POSIXError(.EIO) }
+            guard starts == 1, ready == 1, viewer.session === s, s.connected,
+              s.startup.video.isVisible, s.startup.video.surface === surface, !surface.isRetired
+            else { throw POSIXError(.ECONNRESET) }
+          }
+          try live()
+          log("soakBegin", seconds, surface.presentedCount)
+          var segment = 0
+          var tick = 0
+          var endBaseline: (clock: Int, frames: UInt64)?
+          // The quiet guest changes its clock every four seconds. Require
+          // fresh progress in every interval and *after* the requested end.
+          while true {
             let first = surface.presentedCount
-            let before = Int(ReadMarker(surface, nil, 1024))
-            var advanced = false
+            var before = Int(ReadMarker(surface, nil, 1024))
+            var changed: CFTimeInterval?
+            var finalClock: Int?
             for _ in 0..<30 {
               try await Task.sleep(for: .milliseconds(250))
+              try live()
+              if seconds == 1800 && segment < 2 && elapsedMS() >= (segment + 1) * 600_000 {
+                segment += 1
+                log("segment", segment, elapsedMS())
+              }
+              // A poll just after the deadline can read a frame presented
+              // just before it. Start a new comparison at the deadline.
+              let afterDeadline = CACurrentMediaTime() >= end
               let next = Int(ReadMarker(surface, nil, 1024))
-              if next >= 0 && before >= 0 && next >> 2 != before >> 2 { advanced = true }
+              if next >= 0 {
+                let clock = next >> 2
+                if before >= 0 && clock != before >> 2 {
+                  changed = CACurrentMediaTime()
+                }
+                before = next
+                if afterDeadline {
+                  if let baseline = endBaseline {
+                    if clock != baseline.clock, surface.presentedCount > baseline.frames,
+                      changed != nil, s.ordinaryControlInputAvailable {
+                      finalClock = clock
+                      break
+                    }
+                  } else {
+                    endBaseline = (clock, UInt64(surface.presentedCount))
+                    log("endBaseline", elapsedMS(), surface.presentedCount, clock)
+                  }
+                }
+              }
             }
-            guard advanced, surface.presentedCount > first else {
+            guard let changed, CACurrentMediaTime() - changed <= 5.5, surface.presentedCount > first else {
               step = "freeze"
               log("stationary", tick, before, surface.presentedCount, 1024, 640)
               throw POSIXError(.ETIMEDOUT)
             }
             tick += 1
-            log("tick", tick, surface.presentedCount)
+            log("tick", tick, surface.presentedCount, elapsedMS(), Int((changed - began) * 1000))
             sample()
-            if tick % 4 == 0 {
+            if let finalClock {
+              try live()
+              guard s.ordinaryControlInputAvailable else { throw POSIXError(.EIO) }
+              log("soaked", seconds, elapsedMS(), surface.presentedCount, finalClock)
+              break
+            }
+            if tick % 4 == 0 && segment != 1 && end - CACurrentMediaTime() > 5 {
               try await verify(viewer, session: s, width: 1024, height: 640, leg: tick)
               step = "soak"
+              try live()
             }
           }
-          log("soaked", seconds)
         }
         viewer.captureMenus = true
         for leg in 1...count where ![Work.soak, .cold, .cancel, .address].contains(work) {

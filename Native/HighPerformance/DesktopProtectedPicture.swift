@@ -10,7 +10,7 @@ struct DesktopVideoLossRecovery {
         let submitted, decoded, complete: UInt64
         let gaps: Int
     }
-    enum Action { case observe, refresh, finish, exhausted }
+    enum Action: Equatable { case observe, refresh, redraw(after: UInt64), finish, exhausted }
     static let interval: Duration = .milliseconds(350)
     private static let waits = [2, 4, 6]  // Samples after each request.
     private var baseline: Progress
@@ -18,6 +18,8 @@ struct DesktopVideoLossRecovery {
     private var requests = 0
     private var remaining = 0
     private var frozenAt: UInt64?
+    private var presentationSamples: Int?
+    private var drawableSamples = 0
     var blocksInput: Bool { frozenAt != nil }
 
     init(_ progress: Progress) { baseline = progress }
@@ -25,29 +27,42 @@ struct DesktopVideoLossRecovery {
     mutating func presented(_ number: UInt64) {
         guard let frozenAt, number > frozenAt else { return }
         self.frozenAt = nil
+        presentationSamples = nil
+        drawableSamples = 0
         requests = 0
         remaining = 0
     }
 
-    mutating func sample(_ progress: Progress) -> Action {
+    mutating func sample(_ progress: Progress, foreground: Bool = true) -> Action {
         // The decoder coalesces gap callbacks for one second. Keep observing
         // across that interval even if one in-flight picture got through.
         stableSamples = progress.gaps == baseline.gaps ? stableSamples + 1 : 0
-        if progress.decoded != baseline.decoded || progress.complete != baseline.complete {
+        let advanced = progress.decoded != baseline.decoded || progress.complete != baseline.complete
+        // Only decoder progress moves the submission baseline. Loss callbacks
+        // can be coalesced while we wait for a drawable, even under Copy Text.
+        if advanced {
             baseline = progress
             remaining = 0
-            return !blocksInput && stableSamples >= 4 ? .finish : .observe
+            guard blocksInput else { return stableSamples >= 4 ? .finish : .observe }
+            if presentationSamples == nil { presentationSamples = 0 }
+        }
+        if let elapsed = presentationSamples, foreground {
+            guard elapsed + 1 < 12 else { return .exhausted }
+            presentationSamples = elapsed + 1
         }
         if remaining > 0 {
             remaining -= 1
             guard remaining == 0 else { return .observe }
-        } else {
-            // The startup watcher owns the first complete picture. Do not
-            // turn a static desktop or an isolated missing packet into a stall.
-            guard progress.complete > 0, progress.submitted >= baseline.submitted + 3 else { return .observe }
+        } else if progress.complete == 0 || progress.submitted < baseline.submitted + 3 {
+            guard foreground, let frozenAt, progress.complete > frozenAt else { return .observe }
+            drawableSamples += 1
+            return [1, 3, 6].contains(drawableSamples) ? .redraw(after: frozenAt) : .observe
         }
+        // A second stall supersedes any undelivered receipt, without
+        // granting more requests or another presentation deadline.
         guard requests < Self.waits.count else { return .exhausted }
         frozenAt = progress.complete
+        drawableSamples = 0
         remaining = Self.waits[requests]
         requests += 1
         return .refresh

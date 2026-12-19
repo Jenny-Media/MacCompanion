@@ -67,6 +67,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCRecoveryPhase) {
 
 @interface CompanionVNCViewer : UIViewController
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+- (void)cancelGesturesForVideoLossInSession:(id<CompanionDesktopSession>)session
+    NS_SWIFT_NAME(cancelGesturesForVideoLoss(in:));
 - (BOOL)canRenderVideoSurface:(id<CompanionDesktopVideoSurface>)surface
                    forSession:(id<CompanionDesktopVideoSession>)session
     NS_SWIFT_NAME(canRender(_:for:));

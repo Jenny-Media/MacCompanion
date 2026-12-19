@@ -1743,8 +1743,11 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
             _ = viewer.perform(NSSelectorFromString("start"))
         }
         let (source, original) = openViewer(mac, preset: 1)
-        source.prepareConnection(with: PriorVirtualDesktop())
-        original.saveSuccessfulLogin()
+        let prior = PriorVirtualDesktop()
+        source.prepareConnection(with: prior)
+        original.trackStandardDesktop(prior)
+        XCTAssertFalse(prior.desktopFrameReady)
+        // Cancel after layout metadata, before the successful-login callback.
         original.disconnect()
         source.stop()
         let (mirror, waiting) = openViewer(mac, preset: 0)
@@ -2681,13 +2684,29 @@ extension DesktopSSHTransportTests {
             XCTAssertFalse(video.ordinaryControlInputAvailable)
             switch name {
             case "reviewBack":
+                // Sample the real viewer's presentation eligibility without
+                // sleeping through a loss timeout or impairing the network.
+                let rule = vectors.iosTransportQA.videoLossRecovery
+                XCTAssertTrue(rule.pauseDuringTextReview)
+                var loss = DesktopVideoLossRecovery(.init(submitted: 1, decoded: 1, complete: 1, gaps: 1))
+                let submitted = UInt64(1 + rule.minimumNewSubmissions)
+                XCTAssertEqual(loss.sample(.init(submitted: submitted, decoded: 1, complete: 1, gaps: 1)), .refresh)
                 try fixture.sendSecondPicture(peer, vectors: vectors)
                 try await wait("Newer complete picture") { fixture.decoded == 2 }
                 surface.presented(2, time: 2)
+                let progress = DesktopVideoLossRecovery.Progress(submitted: submitted + 1, decoded: 2, complete: 2, gaps: 1)
+                for _ in 0...rule.presentationLimit {
+                    XCTAssertEqual(loss.sample(progress, foreground: video.canObserveLossPresentation), .observe)
+                }
+                XCTAssertTrue(loss.blocksInput)
                 try fixture.checkCopyImage(review.value(forKey: "snapshot"), vectors: vectors)
                 XCTAssertFalse(video.ordinaryControlInputAvailable)
                 back()
                 try await wait("Input restored to same desktop") { video.ordinaryControlInputAvailable }
+                XCTAssertEqual(loss.sample(progress, foreground: video.canObserveLossPresentation), .redraw(after: 1))
+                XCTAssertTrue(loss.blocksInput)
+                loss.presented(2)
+                XCTAssertFalse(loss.blocksInput)
                 XCTAssertTrue(viewer.session === video)
                 XCTAssertTrue(viewer.controlsCopyTextAvailable())
                 try fixture.checkCopyImage(viewer.value(forKey: "desktopSnapshot"), vectors: vectors, newer: true)
@@ -2784,7 +2803,7 @@ extension DesktopSSHTransportTests {
         try await coordinatorLaunch("fresh", vectors: vectors, phoneTrial: true, interruption: .revokedPicture)
     }
 
-    private enum StartupInterruption { case duringQuery, revokedPicture, beforeChallenge }
+    private enum StartupInterruption { case duringQuery, revokedPicture, beforeChallenge, beforeSource }
     private enum MirrorHandoff: Equatable, Sendable {
         case busy(Int), pathChanged, cancelRetry, changeDuringRetry, stop(DesktopSyntheticRFB.Greeting)
     }
@@ -3219,10 +3238,25 @@ extension DesktopSSHTransportTests {
                         }
                         let fixture = PictureWindow(viewer: viewer, session: video, window: window, udp: udp,
                                                     expectedReplacement: initialLayout)
-                        try await transition("coordinatorCovered", vectors: vectors, startup: video.startup,
+                        try await transition(interruption == .beforeSource ? "cancelBeforeSource" : "coordinatorCovered",
+                                             vectors: vectors, startup: video.startup,
                                              peer: peer, tcp: tcp, window: fixture, udp: udp,
                                              replacementRecords: initialPortrait?.records, connectionIndex: priorAttempts,
                                              replayBeforePicture: phoneTrial)
+                        if interruption == .beforeSource {
+                            XCTAssertNil(video.startup.confirmedDisplay)
+                            XCTAssertTrue(video.startup.coveredCapture)
+                            coordinator.disconnect()
+                            await video.stopDrain?.value
+                            try await wait("Pending virtual request released on exit") { peer.ended }
+                            XCTAssertTrue(peer.receivedWake)
+                            XCTAssertEqual(peer.inputs, 0)
+                            XCTAssertEqual(ssh.record.count("auth"), 1)
+                            XCTAssertEqual(ssh.record.count("forward"), 1)
+                            XCTAssertTrue(udp.bothReadersReleased())
+                            try await finish()
+                            return
+                        }
                         let surface = try XCTUnwrap(video.startup.video.surface)
                         XCTAssertFalse(video.startup.committed)
                         XCTAssertFalse(viewer.controlsCopyTextAvailable())
@@ -3679,7 +3713,14 @@ extension DesktopSSHTransportTests {
         try await coordinatorLaunch("protectedLandscape", vectors: vectors, phoneTrial: true, wake: .oldPacket)
     }
 
-    private enum ResizeStall: Sendable { case timeout, interrupted }
+    private enum ResizeStall: Sendable { case timeout, interrupted, interruptedDuringDrain, viewerExitDuringDrain, disconnectDuringDrain }
+    func testExitAfterVirtualRequestBeforeReplacementSource() async throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
+        let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
+        XCTAssertEqual(vectors.iosTransportQA.viewerSwitch.virtualCleanup.beforeFirstFrame,
+                       ["standardVirtual", "protectedPendingSource", "protectedResizeDrain", "protectedResizeExitDrain", "protectedResize"])
+        try await coordinatorLaunch("cancelCovered", vectors: vectors, interruption: .beforeSource)
+    }
     func testLiveResizeMissingPictureRequiresCleanRelease() async throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
         let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
@@ -3689,6 +3730,20 @@ extension DesktopSSHTransportTests {
         try await coordinatorLaunch("protectedLandscape", vectors: vectors, phoneTrial: true,
                                     wake: .corrupt, stallResize: .timeout)
         try await coordinatorLaunch("protectedLandscape", vectors: vectors, phoneTrial: true, stallResize: .interrupted)
+    }
+
+    func testResizeInterruptedDuringInputDrainWakesOriginalVirtualDisplay() async throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
+        let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
+        try await coordinatorLaunch("protectedLandscape", vectors: vectors, phoneTrial: true, stallResize: .interruptedDuringDrain)
+    }
+
+    func testForegroundExitDuringResizeInputDrainWakesOriginalVirtualDisplay() async throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
+        let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
+        for path in [ResizeStall.viewerExitDuringDrain, .disconnectDuringDrain] {
+            try await coordinatorLaunch("protectedLandscape", vectors: vectors, phoneTrial: true, stallResize: path)
+        }
     }
 
     private enum VirtualRestart: Sendable { case listener, greeting, manual, exhausted, path, security }
@@ -3890,6 +3945,39 @@ extension DesktopSSHTransportTests {
             original.startup.video.makeRenderer = { _ in nil }
         }
         XCTAssertTrue(viewer.testAccept(try XCTUnwrap(viewer.value(forKey: "displayConfirmation"))))
+        if stallResize == .viewerExitDuringDrain || stallResize == .disconnectDuringDrain {
+            XCTAssertEqual(original.startup.phase, .active)
+            // Intentional exit before the queued resize task gets a turn.
+            if stallResize == .viewerExitDuringDrain { viewer.stop() }
+            viewer.disconnectHandler?()
+            let drain = try XCTUnwrap(original.stopDrain)
+            await drain.value
+            try await wait("Foreground exit releases the original display") { first.ended }
+            XCTAssertTrue(first.receivedWake)
+            XCTAssertEqual(first.displayRequests, 1)
+            XCTAssertEqual(state.starts, 1)
+            XCTAssertEqual(ssh.record.count("auth"), 1)
+            XCTAssertFalse(original.ordinaryControlInputAvailable)
+            XCTAssertFalse(original.tryClickX(1, y: 1, mask: 1))
+            XCTAssertEqual(second.inputs, 0)
+            return
+        }
+        if stallResize == .interruptedDuringDrain {
+            // No await between acceptance and interruption. The display
+            // request task cannot yet have replaced the active layout.
+            XCTAssertEqual(original.startup.phase, .active)
+            original.suspendInputForInterruption()
+            original.resumeInputAfterInterruption()
+            XCTAssertFalse(original.ordinaryControlInputAvailable)
+            try await wait("Release before the replacement request") { first.ended && state.ends > 0 }
+            XCTAssertTrue(first.receivedWake)
+            XCTAssertEqual(first.displayRequests, 1)
+            XCTAssertEqual(state.starts, 1)
+            XCTAssertEqual(ssh.record.count("auth"), 1)
+            XCTAssertNil(viewer.value(forKey: "resizePreview"))
+            pending()
+            return
+        }
         if stallResize != nil {
             // The peer decrypts the live display request, but withholds the new source.
             try await wait("Protected resize on the original channel") { first.displayRequests > 1 || first.ended }
@@ -3904,6 +3992,7 @@ extension DesktopSSHTransportTests {
                 original.suspendInputForInterruption()
                 original.resumeInputAfterInterruption()
                 try await wait("An interrupted change cannot resume") { first.ended && state.ends > 0 }
+                XCTAssertTrue(first.receivedWake)
                 XCTAssertEqual(state.starts, 1)
                 XCTAssertEqual(ssh.record.count("auth"), 1)
                 XCTAssertNil(viewer.value(forKey: "resizePreview"))
@@ -5362,6 +5451,7 @@ extension DesktopSSHTransportTests {
             try await Task.sleep(for: .milliseconds(80))
             if peer.checksFeedback { XCTAssertTrue(try udp.ratePackets().isEmpty) }
             covered()
+            if name == "cancelBeforeSource" { return }
             let replaced = name == "viewerReplaced" || name == "firstPictureReplaced"
             if replaced { window.viewer.prepareConnection(with: SurfaceSession()) }
             // A real encoder can start with the HEVC parameter sets and a

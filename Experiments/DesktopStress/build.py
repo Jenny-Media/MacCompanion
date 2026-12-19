@@ -82,7 +82,7 @@ extension VNCRemoteDesktopView.Coordinator {
             source += '\nextension HighPerformanceStartup { var qaVideoRecovery: Bool { videoInputBlocked } }\n'
         if filename == 'DesktopProtectedTransport.swift':
             source = trace('lossRecovery?.presented(update)', r'if !videoInputBlocked {print("QA \(Int(Date().timeIntervalSince1970*1000)) resumed",update)}')
-            source = trace('self.watchLoss(binding, stalled: stalled)', r'print("QA \(Int(Date().timeIntervalSince1970*1000)) gap",binding.videoProgress.decoded)')
+            source = trace('self.watchLoss(binding, stalled: stalled, foreground: foreground, redraw: redraw)', r'print("QA \(Int(Date().timeIntervalSince1970*1000)) gap",binding.videoProgress.decoded)')
             source = trace('if !wasBlocked { stalled() }', r'print("QA \(Int(Date().timeIntervalSince1970*1000)) refresh",wasBlocked ? 1 : 0,binding.videoProgress.decoded)')
             source = trace('case .exhausted:', r'print("QA \(Int(Date().timeIntervalSince1970*1000)) exhausted")')
         if filename == 'DesktopProtectedSession.swift':
@@ -106,7 +106,7 @@ extension VNCRemoteDesktopView.Coordinator {
             source = source.replace('#import "DesktopVideoSurface.h"','#import "'+str(hp/'DesktopVideoSurface.h')+'"').replace('#import "../VNC/CompanionVNCFramebufferBounds.h"','#import "'+str(vnc/'CompanionVNCFramebufferBounds.h')+'"')
             source = trace('CAMetalLayer *_display;', r'unsigned _scheduledQA, _receiptsQA, _zeroQA, _nilQA, _staleQA;')
             source = trace('dispatch_group_enter(_work);','_scheduledQA++;')
-            source = trace('            if (self->_retired || epoch != self->_drawEpoch || !self->_pending[@(update)]) return;', 'self->_nilQA++;')
+            source = trace('if (_retired || epoch != _drawEpoch || !_pending[@(update)]) return;', '_nilQA++;')
             source = trace('DesktopVideoSurface *surface = weak;', r'if(surface && epoch != surface->_drawEpoch) surface->_staleQA++;')
             source = trace('- (void)presented:(uint64_t)update time:(CFTimeInterval)time {', r'_receiptsQA++; if(time<=0) _zeroQA++;')
             source = trace('_retired = YES;', r'''printf("QA %lld metal %u %u %u %u %u %llu %llu %lu %d %d\n",(long long)(NSDate.date.timeIntervalSince1970*1000),_scheduledQA,_receiptsQA,_zeroQA,_nilQA,_staleQA,(unsigned long long)_presentedCount,(unsigned long long)_drawEpoch,(unsigned long)_pending.count,(int)(_display.superlayer!=nil),(int)(dispatch_group_wait(_work,DISPATCH_TIME_NOW)==0)); fflush(stdout);''')
