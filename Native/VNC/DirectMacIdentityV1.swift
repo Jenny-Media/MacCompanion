@@ -5,6 +5,14 @@ import Foundation
 struct DirectConnectionEndpoint: Equatable, Sendable {
     let address: String
     let port: Int
+    /// Captured from the connected socket. A numeric address already identifies itself.
+    let peerIP: String?
+
+    init(address: String, port: Int, peerIP: String? = nil) {
+        self.address = address
+        self.port = port
+        self.peerIP = peerIP == address ? nil : peerIP
+    }
 
     var inUseLabel: String { String(localized: "In use · \(address)") }
     static func tryingLabel(_ address: String) -> String { String(localized: "Trying \(address)") }
@@ -46,7 +54,7 @@ enum DirectDesktopLaunchMode: String, Codable, Equatable {
 
 /// A local launch choice. The shared library continues to encode only the
 /// existing action, with an optional display override stored on this device.
-enum DirectMacLaunchAction: String, CaseIterable, Identifiable {
+enum DirectMacLaunchAction: String, Codable, CaseIterable, Identifiable {
     case desktop, mirror, virtual, terminal, trackpad
     case disabled = "none"
 
@@ -76,8 +84,12 @@ enum DirectMacLaunchAction: String, CaseIterable, Identifiable {
     var displayMode: DirectDesktopLaunchMode? {
         switch self { case .mirror: .mirror; case .virtual: .virtual; default: nil }
     }
+    func preview(for mode: DirectDesktopLaunchMode) -> Self {
+        self == .desktop ? .init(.desktop, displayMode: mode) : self
+    }
     var title: String {
         switch self {
+        case .desktop: "Saved Display"
         case .mirror: "Mirror Mac Screen"
         case .virtual: "Virtual Display"
         default: fallback.title
@@ -92,15 +104,86 @@ enum DirectMacLaunchAction: String, CaseIterable, Identifiable {
     }
 }
 
+/// The first action sits at the outside edge. Only a single shortcut can
+/// launch on full swipe. A pair always requires an explicit selection.
+struct DirectMacSwipeShortcuts: Codable, Equatable {
+    let first: DirectMacLaunchAction
+    let second: DirectMacLaunchAction?
+    var allowsFullSwipe: Bool { first != .disabled && second == nil }
+
+    init(_ first: DirectMacLaunchAction, second: DirectMacLaunchAction? = nil) {
+        self.first = first
+        self.second = first == .disabled || second == .disabled || second == first ? nil : second
+    }
+
+    func choosingFirst(_ action: DirectMacLaunchAction) -> Self {
+        // Choosing the existing second action swaps the pair.
+        Self(action, second: action == second ? first : second)
+    }
+
+    // For display only. A legacy shortcut follows the Mac's display setting.
+    // Keep both buttons if a legacy pair currently opens the same mode.
+    func preview(for mode: DirectDesktopLaunchMode) -> Self {
+        let outer = first.preview(for: mode)
+        let inner = second?.preview(for: mode)
+        return outer == inner ? self : Self(outer, second: inner)
+    }
+}
+
+/// A complete set of choices for My Macs. Only an explicit Mac customization
+/// writes primary actions to a shared record. App defaults are device preferences.
+struct DirectMacShortcuts: Codable, Equatable {
+    var tap: DirectMacLaunchAction = .desktop
+    var left = DirectMacSwipeShortcuts(.terminal)
+    var right = DirectMacSwipeShortcuts(.trackpad)
+
+    func preview(for mode: DirectDesktopLaunchMode) -> Self {
+        Self(tap: tap.preview(for: mode),
+             left: left.preview(for: mode), right: right.preview(for: mode))
+    }
+
+    var isValid: Bool {
+        tap != .disabled && left == .init(left.first, second: left.second)
+            && right == .init(right.first, second: right.second)
+    }
+
+    var localOverrides: DirectMacDisplayShortcuts {
+        .init(tap: tap.displayMode, left: left.first.displayMode, right: right.first.displayMode,
+              secondLeft: left.second, secondRight: right.second, usesAppDefaults: false)
+    }
+}
+
 struct DirectMacDisplayShortcuts: Codable, Equatable {
     var tap: DirectDesktopLaunchMode?
     var left: DirectDesktopLaunchMode?
     var right: DirectDesktopLaunchMode?
+    var secondLeft: DirectMacLaunchAction?
+    var secondRight: DirectMacLaunchAction?
+    // Absence means a pre-defaults record. Resolve it without rewriting the library.
+    var usesAppDefaults: Bool?
+
+    func customization(for mac: DirectMacRecordV1) -> DirectMacShortcuts? {
+        if usesAppDefaults == true { return nil }
+        let actions = DirectMacShortcuts(
+            tap: .init(.init(connection: mac.preferredConnection), displayMode: tap),
+            left: leftActions(mac.swipeLeft), right: rightActions(mac.swipeRight))
+        return usesAppDefaults == nil && actions == .init() ? nil : actions
+    }
+
+    func leftActions(_ action: DirectMacSwipeAction) -> DirectMacSwipeShortcuts {
+        .init(.init(action, displayMode: left), second: secondLeft)
+    }
+
+    func rightActions(_ action: DirectMacSwipeAction) -> DirectMacSwipeShortcuts {
+        .init(.init(action, displayMode: right), second: secondRight)
+    }
 
     func matching(_ mac: DirectMacRecordV1) -> Self {
-        .init(tap: mac.preferredConnection == .desktop ? tap : nil,
-              left: mac.swipeLeft == .desktop ? left : nil,
-              right: mac.swipeRight == .desktop ? right : nil)
+        if usesAppDefaults == true { return .init(usesAppDefaults: true) }
+        let left = leftActions(mac.swipeLeft), right = rightActions(mac.swipeRight)
+        return .init(tap: mac.preferredConnection == .desktop ? tap : nil,
+                     left: left.first.displayMode, right: right.first.displayMode,
+                     secondLeft: left.second, secondRight: right.second, usesAppDefaults: usesAppDefaults)
     }
 }
 #endif

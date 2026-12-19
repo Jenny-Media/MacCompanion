@@ -5,6 +5,71 @@ import Security
 @testable import Mac_Companion
 
 @MainActor final class DirectLocalBackupTests: XCTestCase {
+    func testShortcutDefaultsAndOverridesRestoreUndoAndRollbackTogether() async throws {
+        let key = VNCSessionPreferences.appShortcutsKey
+        let previous = UserDefaults.standard.data(forKey: key)
+        defer { UserDefaults.standard.set(previous, forKey: key) }
+        let before = DirectMacShortcuts(tap: .terminal, right: .init(.mirror, second: .trackpad))
+        let incoming = DirectMacShortcuts(tap: .virtual, left: .init(.disabled))
+        for fail in [true, false] {
+            let fixture = try BackupFixture(name: "Example")
+            defer { fixture.clean() }
+            let mac = fixture.original
+            VNCSessionPreferences.appShortcuts = before
+            VNCSessionPreferences.setDisplayShortcuts(.init(usesAppDefaults: true), mac: mac.id)
+            var files = DirectLocalBackupStore.FileStorage()
+            if fail { files.commit = { _, _ in throw BackupFixture.TestFailure.injected } }
+            let service = DirectLocalBackupStore(library: fixture.library, stores: fixture.stores,
+                directory: fixture.recoveryDirectory, files: files, canAccess: { true },
+                sessionsActive: { false }, pauseSync: {})
+            var backup = try service.makeBackup()
+            XCTAssertEqual(backup.appShortcuts, before)
+            backup.appShortcuts = incoming
+            backup.macs[0].displayShortcuts = DirectMacShortcuts().localOverrides
+            await service.restore(try DirectLocalBackup.decode(backup.encoded()))
+            if fail {
+                XCTAssertNotNil(service.problem)
+            } else {
+                XCTAssertNil(service.problem)
+                let restored = try XCTUnwrap(fixture.library.macs.first)
+                defer { VNCSessionPreferences.clear(restored.id) }
+                XCTAssertEqual(VNCSessionPreferences.appShortcuts, incoming)
+                XCTAssertEqual(VNCSessionPreferences.customShortcuts(restored), DirectMacShortcuts())
+                XCTAssertEqual(try service.recoveryPreview().appShortcuts, before)
+                await service.restorePrevious()
+                XCTAssertNil(service.problem)
+            }
+            XCTAssertEqual(fixture.library.macs, [mac])
+            XCTAssertEqual(VNCSessionPreferences.appShortcuts, before)
+            XCTAssertEqual(VNCSessionPreferences.displayShortcuts(mac.id), .init(usesAppDefaults: true))
+        }
+    }
+
+    func testOlderBackupsKeepDeviceDefaultsAndInvalidMappingsAreRejected() async throws {
+        let key = VNCSessionPreferences.appShortcutsKey
+        let previous = UserDefaults.standard.data(forKey: key)
+        let fixture = try BackupFixture(name: "Example")
+        defer { UserDefaults.standard.set(previous, forKey: key); fixture.clean() }
+        var backup = try fixture.service.makeBackup()
+        var defaults = DirectMacShortcuts(tap: .trackpad)
+        VNCSessionPreferences.appShortcuts = defaults
+        backup.appShortcuts = nil
+        await fixture.service.restore(try DirectLocalBackup.decode(backup.encoded()))
+        XCTAssertNil(fixture.service.problem)
+        XCTAssertEqual(VNCSessionPreferences.appShortcuts, defaults)
+        defaults.tap = .disabled
+        backup.appShortcuts = defaults
+        XCTAssertThrowsError(try DirectLocalBackup.decode(JSONEncoder().encode(backup)))
+        defaults.tap = .desktop
+        defaults.left = try JSONDecoder().decode(DirectMacSwipeShortcuts.self,
+            from: Data(#"{"first":"terminal","second":"terminal"}"#.utf8))
+        backup.appShortcuts = defaults
+        XCTAssertThrowsError(try backup.validate())
+        backup.appShortcuts = nil
+        backup.macs[0].displayShortcuts = .init(secondRight: .virtual, usesAppDefaults: true)
+        XCTAssertThrowsError(try backup.validate())
+    }
+
     func testPortableRoundTripDropsLocalIdentityAndSyncHistory() throws {
         let fixture = try BackupFixture(name: "Original Mac")
         defer { fixture.clean() }
@@ -609,7 +674,7 @@ import Security
         mac.pointerSpeed = 2.25; mac.display = 9; mac.fullscreen = true
         mac.trackpad = true; mac.followCursor = false; mac.desktopSize = 1
         mac.swipeRight = .desktop
-        mac.displayShortcuts = .init(tap: .mirror, right: .virtual)
+        mac.displayShortcuts = .init(tap: .mirror, right: .virtual, secondLeft: .trackpad, secondRight: .mirror)
         mac.virtualDesktopSize = 3
         mac = try JSONDecoder().decode(DirectLocalBackup.Mac.self, from: JSONEncoder().encode(mac))
         XCTAssertEqual(try mac.record(id: id).swipeRight, .desktop)
@@ -622,7 +687,8 @@ import Security
         XCTAssertTrue(VNCSessionPreferences.fullscreen(id)); XCTAssertTrue(VNCSessionPreferences.trackpad(id))
         XCTAssertFalse(VNCSessionPreferences.followCursor(id)); XCTAssertEqual(VNCSessionPreferences.desktopSize(id), 1)
         XCTAssertEqual(VNCSessionPreferences.virtualDesktopSize(id), 3)
-        XCTAssertEqual(VNCSessionPreferences.displayShortcuts(id), .init(tap: .mirror, right: .virtual))
+        XCTAssertEqual(VNCSessionPreferences.displayShortcuts(id),
+                       .init(tap: .mirror, right: .virtual, secondLeft: .trackpad, secondRight: .mirror))
 
         mac.displayShortcuts = nil; mac.virtualDesktopSize = nil
         mac = try JSONDecoder().decode(DirectLocalBackup.Mac.self, from: JSONEncoder().encode(mac))

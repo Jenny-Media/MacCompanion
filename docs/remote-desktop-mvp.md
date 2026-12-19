@@ -68,8 +68,8 @@ are the two mouse modes; hold-and-move provides dragging in either mode.
 This direct development implementation connects to validated local IPv4/IPv6
 and shared-address-space IPv4 endpoints, including Tailscale addresses. Both devices
 need an active private VPN route for remote access. Automatic address fallback stops
-after the first TCP connection, before Mac authentication. It uses the existing pinned LibVNCClient Apple ARD login implementation.
-Transport revision: 2026-10-09. The iOS client dials the saved SSH port with
+after the first TCP connection, before Mac authentication. Standard uses the existing pinned LibVNCClient Apple ARD login implementation.
+For Standard, the iOS client dials the saved SSH port with
 validated numeric addresses, verifies the Mac's SSH host key, and opens one
 `direct-tcpip` channel to 127.0.0.1 on the saved Screen Sharing port. SSH encrypts
 the full desktop and input stream. No plaintext fallback or local TCP listener
@@ -81,6 +81,20 @@ the saved or entered Mac account/password; Terminal keys are not silently reused
 The app does not provide a public relay or direct public endpoint connection.
 Production Simulator, physical-device, licensing and distribution acceptance
 remain separate gates; a passing standalone tunnel probe is not release admission.
+
+### Automatic High Performance on iPhone and iPad, gated decision
+
+Keep one Screen Sharing action and the current login and display choices.
+For a fresh eligible Virtual Display, the [High Performance contract](../spec/capability-protocol/v0/ios-high-performance.md)
+permits one direct protected desktop verified through the same Mac's SSH
+connection. A confirmed compatibility or media availability failure at
+startup may permit one Standard start after full retirement. Trust, login
+and integrity failures stop the attempt. Keep Mirror and Trackpad & Keyboard
+on Standard. Keep Files on the same SSH connection. Adapt video quality
+within an established session and keep the existing recovery experience.
+Only Connection Details identifies the active engine. No engine preferences,
+history, new helper or audio playback. The shipping build remains Standard
+until review, rollback, feature parity and physical acceptance pass.
 
 Observe/Act, custom session confirmations, alternate host engines, vendor relays,
 accounts, helper installation and audio are outside this MVP. File transfer is
@@ -195,9 +209,14 @@ The library gear opens Settings directly; Help contains Set Up Your Mac. Open
 settings and nested sheets observe appearance changes without being recreated.
 
 The floating iOS session menu groups Display, Input and Session. Display keeps
-Fit, Copy Text and (only with multiple physical monitors) Choose Display. Count
-physical monitors from the retained host catalogue, not the currently selected
-stream; streaming one monitor must keep other monitors and All Displays reachable. Display
+Fit and Copy Text. With multiple physical monitors, a Monitor picker below
+Mirror Mac Screen shows the active choice and previews the screen arrangement.
+Use the retained host catalogue so streaming one monitor keeps other monitors
+and All Displays reachable. In High Performance Mirror, Main Display is the
+only protected video source. Choosing Secondary Display or All Displays asks
+to reconnect with Standard. Once connected, switching between those views
+uses the same full desktop. Choosing Main Display offers to reconnect and
+try High Performance again, with the normal Standard fallback. Display
 offers Virtual Display/Mirror Mac Screen directly, with Desktop Size
 only while using Virtual Display. Unsupported hosts omit desktop sizing. A Mirror
 handoff verifies physical metadata and fresh pixels before reopening remote input.
@@ -227,7 +246,7 @@ profile scope, Pro gating and the 15-total/12-custom limits are preserved.
 On iOS Screen Sharing, the default quick actions are Compose Text, Copy Text and
 Right Click. Untouched previous defaults migrate on read while retaining surviving
 action identities; customized labels, order, disabled state, snippets and chords
-remain unchanged. Add Action still offers Mouse Mode and Fit to Window. Display
+remain unchanged. Add Action still offers Pointer Mode and Fit to Window. Display
 also contains Copy Text from Screen. This free tool freezes original received pixels and automatically enables native
 Live Text selection on supported devices. Touch and hold text to select and copy;
 use Review to open a resizable drawer without opening the keyboard. Text and Area share a compact bottom selector beside Review and Copy. Area provides a connected crop outline, small handles with large hit targets, a resize magnifier and automatic on-device recognition after adjustment settles. Results become ready without opening Review. The frozen image stays behind the drawer; closing Review preserves corrections. Native Back and a leading-edge swipe return to Screen Sharing.
@@ -249,9 +268,14 @@ Each remote session has one exit action returning to My Macs.
 Desktop and Terminal entry automatically start one connection attempt when a
 usable saved login is available. An incomplete login shows account fields and one
 Connect action. Active attempts show concise progress and Cancel; setup and
-connection explanations live in Connection Details. Login failures appear inline
-above retained fields; detailed explanations and fixed diagnostics remain available
-under Connection Details. Confirmed SSH-key rejection offers Set Up Key and Use
+connection explanations live in Connection Details. During sign-in the card
+distinguishes the address being tried from configured alternatives and shows
+ports and encryption progress. Login failures appear above retained fields.
+On iOS, desktop failures show the stage on the collapsed card. Expanding it
+reveals configured routes, ports and Copy Summary. The summary includes the
+Mac name, addresses and submitted username. It never includes passwords, keys
+or tokens. Editing credentials or retrying clears the failure.
+Confirmed SSH-key rejection offers Set Up Key and Use
 Password without claiming that a missing public key is the only possible cause.
 The layout scrolls for the keyboard or large text and keeps the same grouped
 credential rows across compact and roomy layouts. SSH identity verification still
@@ -568,17 +592,58 @@ host helper is linked into the direct app.
 
 Edit Mac saves Virtual Display (Balanced recommended) or Mirror Mac Screen locally
 for this viewer. Mirror preserves physical resolution. Virtual Display follows the
-Mac's reported orientation and may blank its physical screens. Desktop Size retains
-three sizes. Phone rotation and keyboard use do not resize the Mac's desktop.
+Mac's reported orientation and may blank its physical screens. Edit Mac,
+Quick Connect’s Screen Sharing options and the live Display menu offer the
+same Desktop Size choices under Virtual Display. The three fixed sizes appear
+alongside Device Landscape and, on iPhone, Device Portrait. Session menus and
+reconnect confirmations show dimensions in pixels. Phone rotation and keyboard
+use alone do not resize the Mac's desktop. Quick Connect keeps these controls
+inside Connection Options and preserves a saved Mac’s default display mode.
 Display mode changes ask for confirmation and fully
 retire the native/SSH owner before reconnecting with the active transient login.
 
-On iOS, My Macs offers both display modes as direct launch choices in Connect
-and in Tap & Swipe Shortcuts. Existing Screen Sharing shortcuts use the Mac's
-saved display setting. An explicit launch applies to that session and remembers
+On iOS, My Macs offers Mirror Mac Screen and Virtual Display directly in
+Connect and in Tap & Swipe Shortcuts. The default tap and older Screen Sharing
+assignments still follow each Mac's saved display setting. App Settings shows
+these as Saved Display until replaced. A Mac's editor previews the actual mode.
+New shortcut choices only offer the two explicit display modes, Terminal,
+Trackpad & Keyboard, and None for a single swipe. An explicit display launch
+applies to that session and remembers
 the last virtual size separately from mirroring. Gesture display overrides
 stay on the device. Shared Mac records use the Screen Sharing fallback, and
 local backups carry the overrides and virtual size as optional preferences.
+
+App Settings → My Macs Shortcuts sets the tap and both swipe directions for
+this device. The initial actions are Screen Sharing, Terminal on the left
+swipe and Trackpad & Keyboard on the right. Saving new defaults updates Macs
+that follow them, including newly saved Macs. Quick Connect still uses its
+selected destination. Changing the defaults leaves shared records untouched.
+
+In Mac Settings → Tap & Swipe Shortcuts, turn off Use App Defaults to copy
+the current actions and customize just that Mac. Save the Mac to keep the
+override, even when its actions match the built-in choices. Turn the switch
+back on to follow future changes. Edit App Defaults opens a separate editor
+whose Save applies to this device independently of the Mac draft. Reset All
+Macs to App Defaults in App Settings asks before making every Mac follow
+the defaults on this device. Each Mac keeps its own display settings.
+
+Older Macs with the built-in actions follow the defaults. Other combinations,
+including disabled swipes, explicit display modes and second actions, remain
+custom. Optional iCloud sync still carries per-Mac primary connection choices.
+The app defaults and the choice to follow them stay local.
+
+Both editors show Tap in the center and each swipe on the edge it reveals.
+Paired shortcuts appear side by side in the same order as on the My Macs row.
+Narrow layouts use icons for pairs. At large text sizes each gesture gets
+its own row. Try It Here previews the gestures without connecting, including
+when a Mac follows app defaults.
+
+Each direction works independently. None disables the swipe. With one
+shortcut, swipe partway to reveal it or fully to open it. Choose Add Second
+Shortcut to make both partial and full swipes reveal two actions. Tap one
+to open it. Tap either tile in the editor to change it, swap positions or
+remove it. Removing one restores full swipe for the remaining shortcut.
+Second shortcuts stay on this device and travel with local backups.
 
 Virtual creation allows twenty seconds for layout, then up to thirty seconds for
 the first complete image while it continues to make progress. The image wait
@@ -590,9 +655,17 @@ quiet allowance and at most one further unexpected-virtual recovery. The
 replacement must confirm the target layout and
 fresh pixels; a virtual layout alone does not identify another viewer. Failed
 changes keep the saved mode, retain their specific error and allow explicit retry.
-Choose Display requests a host-selected stream using validated IDs. It retains the
+On a connection opened directly in Standard, the Monitor picker requests a
+host-selected stream using validated IDs. It retains the
 monitor catalogue, requires fresh matching layout/pixels, and never saves a failed
-selection. UDP/video transport and codec negotiation are unchanged and deferred.
+selection. Standard retains its existing transport and codec negotiation.
+
+After a confirmed switch from High Performance, the viewer instead uses
+the full Standard framebuffer and crops it locally. Keep the monitor choice
+within this viewer. On reconnect resolve a secondary screen against the new
+layout by signed point origin and pixel dimensions. A missing or ambiguous
+match returns to All Displays with a notice. Never apply the physical layout's
+aggregate coordinates to the High Performance image or its input mapping.
 
 ### iOS unlock and connection presentation
 
@@ -648,6 +721,10 @@ network addresses and saved text, so keep it private. It contains no passwords,
 SSH private keys, trusted server identities, clipboard contents, unsaved drafts,
 purchase entitlements, device sync writer IDs or cloud ancestry. SSH keys retain
 their separate encrypted export in SSH Keys.
+
+Local backups and recovery copies include My Macs shortcut defaults and
+per-Mac overrides. Restoring an older backup without shortcut defaults keeps
+the device's current defaults. Its per-Mac choices follow the upgrade rules above.
 
 Restore validates the complete file (format version 1, at most 45 MiB) before
 changing saved data. The preview names the replacement scope and counts.

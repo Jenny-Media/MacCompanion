@@ -3,6 +3,131 @@ import XCTest
 @testable import Mac_Companion
 
 @MainActor final class MacListShortcutsTests: XCTestCase {
+    func testLegacyFactoryActionsInheritButEveryKindOfCustomizationIsKept() {
+        var mac = DirectMacRecordV1(id: UUID(), name: "Example", addresses: ["example.invalid"])
+        let legacy = DirectMacDisplayShortcuts()
+        XCTAssertNil(legacy.customization(for: mac))
+        XCTAssertEqual(DirectMacDisplayShortcuts(tap: .mirror).customization(for: mac)?.tap, .mirror)
+        XCTAssertEqual(DirectMacDisplayShortcuts(secondRight: .virtual).customization(for: mac)?.right.second, .virtual)
+        mac.swipeRight = .disabled
+        XCTAssertEqual(legacy.customization(for: mac)?.right.first, .disabled)
+        mac.swipeRight = .trackpad; mac.swipeLeft = .desktop
+        XCTAssertEqual(DirectMacDisplayShortcuts(left: .virtual).customization(for: mac)?.left.first, .virtual)
+        mac.swipeLeft = .terminal; mac.preferredConnection = .terminal
+        XCTAssertEqual(legacy.customization(for: mac)?.tap, .terminal)
+        XCTAssertNil(DirectMacDisplayShortcuts(usesAppDefaults: true).customization(for: mac))
+        mac.preferredConnection = .desktop
+        XCTAssertEqual(DirectMacShortcuts().localOverrides.customization(for: mac), DirectMacShortcuts())
+    }
+
+    func testAppDefaultsAndResetStayOffCloudAndKeepPerMacDisplaySettings() throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let url = directory.appending(path: "macs.json")
+        let old = UserDefaults.standard.data(forKey: VNCSessionPreferences.appShortcutsKey)
+        let library = DirectMacLibraryV1(url: url)
+        defer {
+            UserDefaults.standard.set(old, forKey: VNCSessionPreferences.appShortcutsKey)
+            for mac in library.macs { VNCSessionPreferences.clear(mac.id) }
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let inherited = UUID(), custom = UUID()
+        XCTAssertTrue(library.save(id: inherited, name: "One", address: "one.invalid"))
+        XCTAssertTrue(library.save(id: custom, name: "Two", addresses: ["two.invalid"], preferredConnection: .terminal))
+        VNCSessionPreferences.setDesktopSize(0, mac: custom)
+        VNCSessionPreferences.setDisplayShortcuts(.init(secondLeft: .virtual), mac: custom)
+        let originalBytes = try Data(contentsOf: url)
+        let originalCloud = DirectCloudPreferences(mac: custom)
+        let defaults = DirectMacShortcuts(tap: .virtual, left: .init(.trackpad, second: .terminal), right: .init(.disabled))
+        VNCSessionPreferences.appShortcuts = defaults
+        XCTAssertEqual(VNCSessionPreferences.appShortcuts, defaults)
+        XCTAssertNil(VNCSessionPreferences.customShortcuts(library.macs[0]))
+        XCTAssertEqual(VNCSessionPreferences.customShortcuts(library.macs[1])?.tap, .terminal)
+        VNCSessionPreferences.useAppShortcuts(for: library.macs)
+        XCTAssertEqual(VNCSessionPreferences.displayShortcuts(inherited), .init())
+        XCTAssertEqual(VNCSessionPreferences.displayShortcuts(custom), .init(usesAppDefaults: true))
+        XCTAssertEqual(VNCSessionPreferences.desktopSize(custom), 0)
+        XCTAssertEqual(try Data(contentsOf: url), originalBytes)
+        XCTAssertEqual(DirectCloudPreferences(mac: custom), originalCloud)
+        var synced = library.macs[1]
+        synced.swipeRight = .terminal
+        XCTAssertNil(VNCSessionPreferences.customShortcuts(synced))
+        XCTAssertEqual(VNCSessionPreferences.appShortcuts(from: nil), DirectMacShortcuts())
+        XCTAssertEqual(VNCSessionPreferences.appShortcuts(from: Data("bad".utf8)), DirectMacShortcuts())
+    }
+
+    func testOnlyOneEnabledActionAllowsFullSwipe() throws {
+        let legacy = try JSONDecoder().decode(DirectMacDisplayShortcuts.self, from: Data(#"{"left":"mirror"}"#.utf8))
+        XCTAssertEqual(legacy.leftActions(.desktop), .init(.mirror))
+        XCTAssertEqual(legacy.rightActions(.trackpad), .init(.trackpad))
+        let pair = DirectMacSwipeShortcuts(.mirror, second: .virtual)
+        XCTAssertFalse(DirectMacSwipeShortcuts(.disabled).allowsFullSwipe)
+        XCTAssertTrue(DirectMacSwipeShortcuts(.terminal).allowsFullSwipe)
+        XCTAssertFalse(pair.allowsFullSwipe)
+        XCTAssertFalse(pair.choosingFirst(.virtual).allowsFullSwipe)
+        XCTAssertEqual(pair.choosingFirst(.virtual), .init(.virtual, second: .mirror))
+        XCTAssertEqual(pair.choosingFirst(.terminal), .init(.terminal, second: .virtual))
+        XCTAssertEqual(pair.choosingFirst(.disabled), .init(.disabled))
+        XCTAssertNil(DirectMacSwipeShortcuts(.terminal, second: .terminal).second)
+        XCTAssertNil(DirectMacSwipeShortcuts(.terminal, second: .disabled).second)
+    }
+
+    func testSavedDisplayPreviewFollowsMacWithoutRewritingOrCollapsingPairs() {
+        let shortcuts = DirectMacShortcuts(left: .init(.desktop, second: .virtual),
+                                           right: .init(.terminal, second: .desktop))
+        let mirror = shortcuts.preview(for: .mirror)
+        XCTAssertEqual(mirror.tap, .mirror)
+        XCTAssertEqual(mirror.left, .init(.mirror, second: .virtual))
+        XCTAssertEqual(mirror.right, .init(.terminal, second: .mirror))
+        let virtual = shortcuts.preview(for: .virtual)
+        XCTAssertEqual(virtual.tap, .virtual)
+        XCTAssertEqual(virtual.left, shortcuts.left)
+        XCTAssertFalse(virtual.left.allowsFullSwipe)
+        XCTAssertEqual(virtual.right, .init(.terminal, second: .virtual))
+        XCTAssertEqual(shortcuts.tap, .desktop)
+        XCTAssertEqual(shortcuts.right.second, .desktop)
+    }
+
+    func testResetAcrossFullLibraryLeavesEachMacDisplayAndSharedActionsAlone() throws {
+        let macs = try (0..<64).map { index -> DirectMacRecordV1 in
+            var mac = try DirectMacRecordV1.normalized(name: "Example \(index)", address: "mac-\(index).invalid")
+            if index.isMultiple(of: 2) { mac.swipeLeft = .disabled }
+            return mac
+        }
+        defer { for mac in macs { VNCSessionPreferences.clear(mac.id) } }
+        for (index, mac) in macs.enumerated() {
+            VNCSessionPreferences.setDesktopSize(index % 4, mac: mac.id)
+            if !index.isMultiple(of: 2) {
+                VNCSessionPreferences.setDisplayShortcuts(.init(secondRight: .mirror), mac: mac.id)
+            }
+            XCTAssertNotNil(VNCSessionPreferences.customShortcuts(mac))
+        }
+        VNCSessionPreferences.useAppShortcuts(for: macs)
+        for (index, mac) in macs.enumerated() {
+            XCTAssertNil(VNCSessionPreferences.customShortcuts(mac))
+            XCTAssertEqual(VNCSessionPreferences.desktopSize(mac.id), index % 4)
+            XCTAssertEqual(mac.swipeLeft, index.isMultiple(of: 2) ? .disabled : .terminal)
+        }
+    }
+
+    func testSecondShortcutsStayLocalAndRespectAChangedPrimaryFromSync() throws {
+        var mac = DirectMacRecordV1(id: UUID(), name: "Synthetic Mac", addresses: ["synthetic.invalid"])
+        defer { VNCSessionPreferences.clear(mac.id) }
+        let actions = DirectMacDisplayShortcuts(secondLeft: .trackpad, secondRight: .virtual)
+        VNCSessionPreferences.setDisplayShortcuts(actions, mac: mac.id)
+        let stored = VNCSessionPreferences.displayShortcuts(mac.id)
+        XCTAssertEqual(stored.leftActions(mac.swipeLeft), .init(.terminal, second: .trackpad))
+        XCTAssertEqual(stored.rightActions(mac.swipeRight), .init(.trackpad, second: .virtual))
+        XCTAssertEqual(stored.matching(mac), actions)
+        let shared = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(mac)) as? [String: Any])
+        XCTAssertNil(shared["secondLeft"])
+        XCTAssertNil(shared["secondRight"])
+        mac.swipeLeft = .trackpad
+        mac.swipeRight = .disabled
+        XCTAssertEqual(stored.matching(mac), .init())
+        VNCSessionPreferences.clear(mac.id)
+        XCTAssertEqual(VNCSessionPreferences.displayShortcuts(mac.id), .init())
+    }
+
     func testLegacyRecordsKeepTapAndGainSwipeDefaultsWithoutRewritingOnRead() throws {
         let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }

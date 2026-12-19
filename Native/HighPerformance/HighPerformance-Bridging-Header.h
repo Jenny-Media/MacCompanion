@@ -1,0 +1,5 @@
+#import "../VNC/MacCompanionVNC-Bridging-Header.h"
+#import "../VNC/CompanionVNCDirectEndpoint.h"
+#import "../VNC/CompanionVNCAppleCursor.h"
+#import "../VNC/CompanionVNCCursor.h"
+#import "DesktopVideoSurface.h"

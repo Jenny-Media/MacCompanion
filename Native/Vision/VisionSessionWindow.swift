@@ -91,7 +91,8 @@ struct VisionSessionWindow: View {
                 case .keys: TerminalKeySettings(mac: request.mac)
                 case .connectionDetails:
                     DirectConnectionInfo(mac: request.mac, desktop: request.connection == .desktop,
-                                         activeEndpoint: desktop?.activeEndpoint ?? terminal?.activeEndpoint)
+                                         activeEndpoint: desktop?.activeEndpoint ?? terminal?.activeEndpoint,
+                                         context: terminal?.connectionSummary ?? desktop?.connectionSummary)
                 }
             }
             .confirmationDialog("Open this web link?", isPresented: Binding(get: { terminalInteraction.link != nil }, set: { if !$0 { terminalInteraction.link = nil } })) {

@@ -1,10 +1,13 @@
 #import <UIKit/UIKit.h>
 
-// Geometry only; the picker never contains desktop thumbnails or starts a
-// connection. A nil selected ID means All Displays.
-@interface CompanionVNCDisplayPicker : UITableViewController <UIPopoverPresentationControllerDelegate>
-@property(nonatomic, copy) NSArray<NSDictionary *> *displays;
-@property(nonatomic, copy) NSNumber *selectedID;
-@property(nonatomic) CGFloat layoutAspect;
-@property(nonatomic, copy) void (^selectionHandler)(NSNumber *displayID);
+/// A snapshot of monitor choices for the native Display menu. Previews use
+/// only the layout geometry. A nil selection means All Displays.
+@interface CompanionVNCDisplayPicker : NSObject
+/// A monitor intent survives a reconnect, a server display ID does not.
++ (NSDictionary *)targetForDisplay:(NSDictionary *)display;
++ (NSDictionary *)displayForTarget:(NSDictionary *)target inDisplays:(NSArray<NSDictionary *> *)displays;
++ (NSArray<NSDictionary *> *)choicesForDisplays:(NSArray<NSDictionary *> *)displays
+                                  layoutAspect:(CGFloat)aspect selectedID:(NSNumber *)selectedID
+                                     streaming:(BOOL)streaming
+                                  monitorOwner:(NSString *)owner primaryVideo:(BOOL)video;
 @end

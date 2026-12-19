@@ -80,6 +80,34 @@ static inline bool CompanionVNCDesktopSizeForDeviceViewport(int preset, double p
     double longer = fmin(fmax(pixelWidth, pixelHeight), shorter * maxAspect);
     return CompanionVNCDesktopSizeForDevice(preset, longer, shorter, out);
 }
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+// Size only the requested virtual desktop. Never round a layout reported
+// by the host or replace the viewport needed by a Standard handoff.
+static inline bool CompanionVNCDesktopSizeForVideoViewport(int preset, double pixelWidth, double pixelHeight,
+                                                          CompanionVNCDesktopSize *out) {
+    CompanionVNCDesktopSize size;
+    if (!out || !CompanionVNCDesktopSizeForDeviceViewport(preset, pixelWidth, pixelHeight, &size)) return false;
+    if (CompanionVNCDesktopUsesDeviceSize(preset)) {
+        // At 2x the encoder needs whole 8-by-4 point blocks. Standard
+        // already aligns both axes to four points and rounds down.
+        if (size.width < 640) {
+            if (preset != CompanionVNCDesktopPortrait) return false;
+            double scaledHeight = (double)size.height * 640 / size.width;
+            size.height = (uint16_t)fmin(CompanionVNCDesktopMaxAxis, round(scaledHeight / 4) * 4);
+            size.width = 640;
+        } else if (size.width % 8 != 0) {
+            CompanionVNCDesktopSize higher = { (uint16_t)(size.width + 4), size.height };
+            if (CompanionVNCDesktopSizeValid(higher)
+                && (preset != CompanionVNCDesktopPortrait || higher.width <= higher.height)) size = higher;
+            else size.width -= 4;
+        }
+    }
+    if (!CompanionVNCDesktopSizeValid(size) || size.width < 640 || size.width % 8 != 0
+        || (preset == CompanionVNCDesktopPortrait ? size.width > size.height : size.width < size.height)) return false;
+    *out = size;
+    return true;
+}
+#endif
 static inline bool CompanionVNCDesktopSizeForVerifiedPixels(int preset, double pixelWidth, double pixelHeight,
                                                             CompanionVNCDesktopSize *out) {
     CompanionVNCDesktopSize size;
@@ -117,7 +145,10 @@ static inline bool CompanionVNCDesktopDisplayPacket(CompanionVNCDesktopSize size
     CompanionVNCDesktopPut32(d + 122, 1); CompanionVNCDesktopPut32(d + 126, 4);
     CompanionVNCDesktopPutFloat(d + 130, (float)((double)size.width / 132 * 25.4));
     CompanionVNCDesktopPutFloat(d + 134, (float)((double)size.height / 132 * 25.4));
-    CompanionVNCDesktopPut32(d + 138, size.width * 2); CompanionVNCDesktopPut32(d + 142, size.height * 2);
+    // The Mac can retain the first descriptor while the active mode changes.
+    // Allow either orientation without resizing the requested mode below.
+    CompanionVNCDesktopPut32(d + 138, CompanionVNCDesktopMaxAxis * 2);
+    CompanionVNCDesktopPut32(d + 142, CompanionVNCDesktopMaxAxis * 2);
     CompanionVNCDesktopPut32(d + 150, 7); CompanionVNCDesktopPut16(d + 154, 1);
     CompanionVNCDesktopPut32(d + 156, size.width * 2); CompanionVNCDesktopPut32(d + 160, size.height * 2);
     CompanionVNCDesktopPut32(d + 164, size.width); CompanionVNCDesktopPut32(d + 168, size.height);

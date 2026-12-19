@@ -2,6 +2,8 @@
 #import "CompanionVNCControls.h"
 #import "CompanionVNCMenu.h"
 #import "CompanionVNCViewer.h"
+#import "CompanionVNCAdaptiveLayout.h"
+#import "PresentedDesktop.h"
 #import "CompanionVNCDirectConnection.h"
 #import <arpa/inet.h>
 #import <sys/socket.h>
@@ -36,6 +38,12 @@
 - (void)scrollViewWillBeginZooming:(UIScrollView *)scrollView withView:(UIView *)view;
 - (void)fitDesktop;
 - (void)scrollRemote:(UIPanGestureRecognizer *)gesture;
+@end
+// The pointer-mode opt-out test needs a single surface. A divided viewer
+// keeps its separate trackpad active even in desktop Pointer mode.
+@interface FlatControlsViewer : CompanionVNCViewer @end
+@implementation FlatControlsViewer
+- (CGRect)activeDivision { return CGRectNull; }
 @end
 @interface ControlsHold : UILongPressGestureRecognizer
 @property UIGestureRecognizerState sampleState;
@@ -282,9 +290,11 @@
     gesture.sampleState = UIGestureRecognizerStateCancelled; [controls slide:gesture]; XCTAssertEqual(committed.count,1);
     XCTAssertNil([controls hitTest:CGPointMake(10,10) withEvent:nil]);
 }
-- (void)withFollowViewer:(void (^)(CompanionVNCViewer *, ControlsSession *))body {
-    CompanionVNCViewer *viewer = [CompanionVNCViewer new]; [viewer loadViewIfNeeded]; viewer.pointerSpeed = 1;
+- (void)mountFollowViewer:(CompanionVNCViewer *)viewer perform:(void (^)(CompanionVNCViewer *, ControlsSession *))body {
+    [viewer loadViewIfNeeded]; viewer.pointerSpeed = 1;
     ControlsSession *session = [ControlsSession new]; session.pointers = [NSMutableArray new]; viewer.session = session;
+    PreparePresentedDesktop(session);
+    XCTAssertTrue(session.ordinaryControlInputAvailable);
     UIWindowScene *scene = (id)UIApplication.sharedApplication.connectedScenes.anyObject;
     UIWindow *previous = nil; for (UIWindow *w in scene.windows) if (w.isKeyWindow) previous = w;
     UIWindow *window = [[UIWindow alloc] initWithWindowScene:scene]; window.rootViewController = viewer; [window makeKeyAndVisible];
@@ -296,6 +306,9 @@
     [viewer setTrackpadModeEnabled:YES]; [viewer applyViewportRatio:4 center:CGPointMake(.5,.5)];
     body(viewer, session);
     [viewer stopViewer]; window.hidden = YES; window.rootViewController = nil; [previous makeKeyAndVisible];
+}
+- (void)withFollowViewer:(void (^)(CompanionVNCViewer *, ControlsSession *))body {
+    [self mountFollowViewer:[CompanionVNCViewer new] perform:body];
 }
 - (void)testUnsupportedHostsKeepBalancedBoundedWheelScrollingWithoutMovingTheCursor {
     [self withFollowViewer:^(CompanionVNCViewer *viewer, ControlsSession *session) {
@@ -348,7 +361,7 @@
         pan.delta = CGPointMake(movement / 2 + 20,0); [viewer dragAt:pan];
         XCTAssertEqualObjects(session.pointers.lastObject[0],@(origin.x+movement+40));
         XCTAssertEqual(session.pointers.count,3); XCTAssertEqual(canvas.zoomScale,zoom);
-        XCTAssertEqual([[viewer.session valueForKey:@"connections"] unsignedIntegerValue],0);
+        XCTAssertEqual([[(NSObject *)viewer.session valueForKey:@"connections"] unsignedIntegerValue],0);
     }];
 }
 - (void)testHeldDragUsesFixedCoordinatesWhileTheViewportFollows {
@@ -366,7 +379,7 @@
     }];
 }
 - (void)testFollowingRespectsManualViewportNavigationOptOutModeAndLifecycle {
-    [self withFollowViewer:^(CompanionVNCViewer *viewer, ControlsSession *session) {
+    [self mountFollowViewer:[FlatControlsViewer new] perform:^(CompanionVNCViewer *viewer, ControlsSession *session) {
         UIScrollView *canvas = [viewer valueForKey:@"canvas"]; CGPoint offset = canvas.contentOffset;
         CGPoint target = CGPointMake(1300,1300);
         [viewer scrollViewWillBeginDragging:canvas]; [viewer followTrackpadPointer:target];
@@ -426,7 +439,18 @@
         CGFloat keyboardTop = viewer.view.bounds.size.height - 300;
         [self deliverKeyboardRect:CGRectMake(0,keyboardTop,viewer.view.bounds.size.width,300) toViewer:viewer];
         XCTAssertLessThan(canvas.bounds.size.height, height); XCTAssertLessThanOrEqual(CGRectGetMaxY(toolbar.frame), keyboardTop);
-        XCTAssertLessThanOrEqual(CGRectGetMaxY(canvas.frame), CGRectGetMinY(toolbar.frame));
+        CGRect safe = UIEdgeInsetsInsetRect(viewer.view.bounds, viewer.view.safeAreaInsets), content, input;
+        if (CompanionVNCBookRegions(safe, CompanionVNCActiveDivision(viewer.view), &content, &input)) {
+            // Auto Layout aligns the pane boundaries to the device pixel grid.
+            CGFloat scale = viewer.traitCollection.displayScale;
+            XCTAssertGreaterThan(scale, 0);
+            XCTAssertLessThanOrEqual(lround(CGRectGetMaxX(canvas.frame) * scale), lround(CGRectGetMaxX(content) * scale));
+            XCTAssertGreaterThanOrEqual(lround(CGRectGetMinX(toolbar.frame) * scale), lround(CGRectGetMinX(input) * scale));
+            XCTAssertLessThanOrEqual(CGRectGetMaxY(canvas.frame), keyboardTop);
+        } else {
+            XCTAssertLessThanOrEqual(CGRectGetMaxY(canvas.frame), CGRectGetMinY(toolbar.frame));
+        }
+        XCTAssertFalse(CGRectIntersectsRect(canvas.frame, toolbar.frame));
         XCTAssertEqualWithAccuracy(canvas.zoomScale/canvas.minimumZoomScale,ratio.doubleValue,.01);
         [self deliverKeyboardRect:CGRectMake(0,keyboardTop-60,viewer.view.bounds.size.width,360) toViewer:viewer];
         [self deliverKeyboardRect:CGRectMake(0,viewer.view.bounds.size.height,viewer.view.bounds.size.width,300) toViewer:viewer];
@@ -435,7 +459,7 @@
     }
     CGFloat height = canvas.bounds.size.height;
     [self deliverKeyboardRect:CGRectMake(100,100,180,180) toViewer:viewer]; XCTAssertEqualWithAccuracy(canvas.bounds.size.height,height,.01);
-    XCTAssertEqual([[viewer.session valueForKey:@"connections"] unsignedIntegerValue],0);
+    XCTAssertEqual([[(NSObject *)viewer.session valueForKey:@"connections"] unsignedIntegerValue],0);
     [viewer stopViewer]; window.hidden = YES; window.rootViewController = nil; [previous makeKeyAndVisible];
 }
 - (void)testKeyboardDismissalDoesNotRestoreAnObsoleteDisplayCrop {
@@ -641,18 +665,20 @@
 }
 - (void)testTrackpadAccelerationUsesIncrementalDeltasAndIsIndependentOfZoom {
     CompanionVNCViewer *viewer = [CompanionVNCViewer new]; [viewer loadViewIfNeeded]; viewer.pointerSpeed = 1;
+    PreparePresentedDesktop(viewer.session);
+    XCTAssertTrue(viewer.session.ordinaryControlInputAvailable);
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(800, 600)];
     [viewer frame:[renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) { [UIColor.grayColor setFill]; UIRectFill(CGRectMake(0,0,800,600)); }]];
     [viewer setTrackpadModeEnabled:YES];
     ControlsPan *pan = [ControlsPan new]; CGPoint p;
-    pan.sampleState = UIGestureRecognizerStateBegan; pan.delta = CGPointZero; [viewer pointerForGesture:pan point:&p]; CGPoint origin = p;
-    pan.sampleState = UIGestureRecognizerStateChanged; pan.delta = CGPointMake(10, 0); pan.velocity = CGPointZero; [viewer pointerForGesture:pan point:&p];
+    pan.sampleState = UIGestureRecognizerStateBegan; pan.delta = CGPointZero; XCTAssertTrue([viewer pointerForGesture:pan point:&p]); CGPoint origin = p;
+    pan.sampleState = UIGestureRecognizerStateChanged; pan.delta = CGPointMake(10, 0); pan.velocity = CGPointZero; XCTAssertTrue([viewer pointerForGesture:pan point:&p]);
     XCTAssertEqualWithAccuracy(p.x-origin.x, 20, .01); CGPoint slow = p;
-    pan.delta = CGPointMake(20, 0); pan.velocity = CGPointMake(600, 0); [viewer pointerForGesture:pan point:&p];
+    pan.delta = CGPointMake(20, 0); pan.velocity = CGPointMake(600, 0); XCTAssertTrue([viewer pointerForGesture:pan point:&p]);
     XCTAssertGreaterThan(p.x-slow.x, 20); XCTAssertLessThan(p.x-slow.x, 60);
-    viewer.pointerSpeed = .5; pan.sampleState = UIGestureRecognizerStateBegan; pan.delta = CGPointZero; [viewer pointerForGesture:pan point:&p]; origin = p;
+    viewer.pointerSpeed = .5; pan.sampleState = UIGestureRecognizerStateBegan; pan.delta = CGPointZero; XCTAssertTrue([viewer pointerForGesture:pan point:&p]); origin = p;
     UIScrollView *canvas = [viewer valueForKey:@"canvas"]; canvas.zoomScale = 3;
-    pan.sampleState = UIGestureRecognizerStateChanged; pan.delta = CGPointMake(10, 0); pan.velocity = CGPointZero; [viewer pointerForGesture:pan point:&p];
+    pan.sampleState = UIGestureRecognizerStateChanged; pan.delta = CGPointMake(10, 0); pan.velocity = CGPointZero; XCTAssertTrue([viewer pointerForGesture:pan point:&p]);
     XCTAssertEqualWithAccuracy(p.x-origin.x, 10, .01); [viewer stopViewer];
 }
 - (void)testCustomShortcutBalancesModifiersAndTextClearsArmedKeys {

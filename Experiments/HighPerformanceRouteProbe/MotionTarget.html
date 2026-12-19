@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Mac Companion · Motion target</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; background: #101b2c; overflow: hidden; user-select: none }
+  canvas { width: 100vw; height: 100vh; display: block }
+</style>
+<canvas aria-label="Moving source counter, sweep and pointer position target">
+  Open this test page in a browser with JavaScript and canvas support.
+</canvas>
+<script>
+"use strict"
+// The Mac draws a single counter at three heights. A viewer that refreshes
+// some bands early can show different counters within one presentation.
+const canvas = document.querySelector("canvas")
+const ctx = canvas.getContext("2d", { alpha: false })
+const mint = "#81f1bf", paper = "#f7f4eb", navy = "#101b2c", gray = "#9aacbf"
+let width, height, unit, pointer = "", counter = 0, lastTime, pending
+
+function resize() {
+  width = innerWidth
+  height = innerHeight
+  unit = Math.min(width / 16, height / 10)
+  const ratio = devicePixelRatio
+  canvas.width = Math.round(width * ratio)
+  canvas.height = Math.round(height * ratio)
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
+  pointer = ""
+}
+
+function text(value, x, y, size, color, align = "center", numeric = false) {
+  ctx.fillStyle = color
+  ctx.font = "600 " + size * unit + "px " + (numeric ? "Menlo, monospace" : "system-ui")
+  ctx.textAlign = align
+  ctx.textBaseline = "middle"
+  ctx.fillText(value, x * width, y * height)
+}
+
+function target(label, x) {
+  const active = pointer === label
+  ctx.beginPath()
+  ctx.arc(width * x, height / 2, unit * 0.76, 0, Math.PI * 2)
+  ctx.lineWidth = unit * 0.04
+  ctx.strokeStyle = active ? mint : gray
+  ctx.stroke()
+  if (active) {
+    ctx.fillStyle = mint
+    ctx.fill()
+  }
+  text(label, x, 0.5, 0.24, active ? navy : paper)
+}
+
+// The guard cells provide both reference levels for the external observer.
+function strip(row, y) {
+  const marker = pointer === "CENTER" ? 2 : pointer === "LEFT" ? 1 : 0
+  const payload = (row << 19) | (counter << 2) | marker
+  let remainder = payload << 8
+  for (let i = 20; i >= 0; --i) {
+    if (remainder & (1 << (i + 8))) remainder ^= 0x107 << i
+  }
+  const bits = "110100" + payload.toString(2).padStart(21, "0") +
+    remainder.toString(2).padStart(8, "0") + "01001"
+  for (let i = 0; i < bits.length; ++i) {
+    ctx.fillStyle = bits[i] === "1" ? paper : navy
+    ctx.fillRect((0.1 + i * 0.02) * width, (y - 0.018) * height, 0.02 * width, 0.036 * height)
+  }
+}
+
+function render(timestamp) {
+  pending = undefined
+  if (document.hidden) return
+  if (timestamp !== lastTime) {
+    lastTime = timestamp
+    counter = (counter + 1) % 100000
+  }
+  const id = String(counter).padStart(5, "0")
+  ctx.fillStyle = navy
+  ctx.fillRect(0, 0, width, height)
+  text("MOTION TEST", 0.045, 0.083, 0.31, mint, "left")
+  text("SOURCE DRAW", 0.045, 0.917, 0.29, gray, "left")
+  text("POINTER", 0.045, 0.33, 0.26, gray, "left")
+  text("Move left, then to center", 0.045, 0.685, 0.31, paper, "left")
+  target("LEFT", 0.25)
+  target("CENTER", 0.5)
+  for (const y of [0.083, 0.5, 0.917]) {
+    text(id, 0.955, y, 0.92, paper, "right", true)
+  }
+  strip(1, 0.15)
+  strip(2, 0.605)
+  strip(3, 0.85)
+  // A four-second round trip. The two rails should stay vertically aligned.
+  const phase = timestamp % 4000 / 2000
+  const x = width * (0.055 + 0.89 * (1 - Math.abs(1 - phase)))
+  for (const y of [0.22, 0.78]) {
+    ctx.fillStyle = "#344a64"
+    ctx.fillRect(width * 0.045, height * y - 1, width * 0.91, 2)
+    for (let tick = 0; tick <= 24; tick++) {
+      const h = (tick % 6 ? 0.12 : 0.25) * unit
+      ctx.fillRect(width * (0.055 + tick / 24 * 0.89), height * y - h / 2, 2, h)
+    }
+    ctx.fillStyle = "#ffb357"
+    ctx.fillRect(x - unit * 0.09, height * y - unit * 0.34, unit * 0.18, unit * 0.68)
+  }
+  pending = requestAnimationFrame(render)
+}
+
+function schedule() {
+  if (pending !== undefined) cancelAnimationFrame(pending)
+  pending = undefined
+  pointer = ""
+  if (!document.hidden) pending = requestAnimationFrame(render)
+}
+
+addEventListener("resize", resize)
+addEventListener("pointermove", event => {
+  const hit = x => Math.hypot(event.clientX - width * x, event.clientY - height / 2) <= unit * 0.76
+  pointer = hit(0.25) ? "LEFT" : hit(0.5) ? "CENTER" : ""
+}, { passive: true })
+document.addEventListener("visibilitychange", schedule)
+resize()
+schedule()
+</script>
+</html>

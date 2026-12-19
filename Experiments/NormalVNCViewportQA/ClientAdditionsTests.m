@@ -102,10 +102,13 @@
     [viewer setValue:@YES forKey:@"starting"];
     session.stateHandler(@"Connected",session.diagnosticCounters);
     XCTAssertEqual(connections,1); XCTAssertTrue(((UIView *)[viewer valueForKey:@"login"]).hidden);
+    session.stateHandler(@"Connected",session.diagnosticCounters);
+    XCTAssertEqual(connections,1);
     XCTAssertFalse([[viewer valueForKey:@"starting"] boolValue]); XCTAssertNil([viewer valueForKey:@"lastFramebuffer"]);
     XCTAssertTrue(CGRectEqualToRect([[viewer valueForKey:@"activeCrop"] CGRectValue],CGRectMake(0,0,2,2)));
     [viewer background]; [viewer foregrounded];
     [session setValue:@YES forKey:@"inputReady"]; session.stateHandler(@"Connected",session.diagnosticCounters);
+    XCTAssertEqual(connections,1);
     XCTAssertFalse([[viewer valueForKey:@"checkingResume"] boolValue]); XCTAssertNil([viewer valueForKey:@"lastFramebuffer"]);
     XCTAssertEqualObjects(session.diagnosticCounters[@"presentedFrames"],@0);
     [session setValue:@NO forKey:@"running"]; [viewer stopViewer]; rfbClientCleanup(client);

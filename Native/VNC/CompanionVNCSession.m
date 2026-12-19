@@ -329,6 +329,14 @@ static int layoutEncodings[] = {1101,
 static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncodings, .handleEncoding = AppleLayout};
 
 @implementation CompanionVNCSession
+#if TARGET_OS_IOS
+@synthesize frameHandler = _frameHandler, cursorHandler = _cursorHandler;
+@synthesize stateHandler = _stateHandler, displayLayoutHandler = _displayLayoutHandler;
+@synthesize deviceLandscapeViewportPixels = _deviceLandscapeViewportPixels, devicePortraitViewportPixels = _devicePortraitViewportPixels;
+@synthesize prioritizeVirtualDisplayHandoff = _prioritizeVirtualDisplayHandoff;
+@synthesize replacementVirtualDisplayPreset = _replacementVirtualDisplayPreset, replacementVirtualDisplayPixels = _replacementVirtualDisplayPixels;
+#endif
+
 - (BOOL)canQueueDesktopResizeLocked {
     return _running && _established && _inputReady && _appleGestureServer && !_inputOnly
         && !_paused && !_stopping && !_reviewInputSuspended && !_interruptionInputSuspended
@@ -971,6 +979,14 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
     if (socket < 0) _virtualStartupDeadline = 0;
     [_lock unlock]; return accept;
 }
+#if TARGET_OS_IOS && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+- (BOOL)awaitingMirrorGreeting {
+    [_lock lock];
+    BOOL pending = _running && !_stopping && !_established && !_credentialRequests && _socket < 0;
+    [_lock unlock];
+    return pending;
+}
+#endif
 - (void)beginSocket:(int)socket addresses:(NSArray<NSString *> *)addresses port:(NSInteger)port user:(NSString *)user password:(NSString *)password {
     [_lock lock];
     if (_running) { [_lock unlock]; if (socket >= 0) close(socket); return; }
@@ -1005,12 +1021,15 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
 #if TARGET_OS_IOS
     _connectionIdentifier = NSUUID.UUID.UUIDString;
 #endif
-    NSInteger generation = _generation;
     [_lock unlock];
     [self report:@"Connecting"];
+    [self runSocket:socket addresses:addresses port:port user:user password:password];
+}
+- (void)runSocket:(int)socket addresses:(NSArray<NSString *> *)addresses port:(NSInteger)port
+             user:(NSString *)user password:(NSString *)password {
     dispatch_async(_worker, ^{
         @autoreleasepool {
-            protocolFailure = 0; protocolStage = 0;
+            protocolFailure = 0; protocolStage = 0; readFailure = 0;
             NSData *u = [user dataUsingEncoding:NSUTF8StringEncoding], *p = [password dataUsingEncoding:NSUTF8StringEncoding];
             if (!CompanionVNCLoginBytes(u.bytes, u.length) || !CompanionVNCLoginBytes(p.bytes, p.length)) {
                 if (socket >= 0) close(socket);
@@ -1042,6 +1061,22 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
             // Both paths consume/clean up the client on failure; backing pixels are ours.
             BOOL connected = [self initializeClient:client inputOnly:self.inputOnly];
             self->_username = nil; self->_password = nil;
+#if TARGET_OS_IOS && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+            void (^reopen)(void (^)(int)) = self.mirrorGreetingClosed;
+            self.mirrorGreetingClosed = nil;
+            // LibVNCClient suppresses the initial EOF log on preconnected
+            // sockets. Confirm EOF on our duplicate before releasing it.
+            BOOL greetingEOF = NO;
+            if (!connected && reopen && !addresses && !protocolFailure &&
+                (readFailure == 0 || readFailure == 2) &&
+                (protocolStage == 0 || (protocolStage == 1 && appleGestureBanner))) {
+                uint8_t byte;
+                [self->_lock lock];
+                greetingEOF = !self->_stopping && !self->_credentialRequests && self->_socket >= 0 &&
+                    recv(self->_socket, &byte, 1, MSG_PEEK | MSG_DONTWAIT) == 0;
+                [self->_lock unlock];
+            }
+#endif
             if (!connected) {
                 [self registerSocket:-1];
                 [self->_lock lock]; self->_failureStage = protocolFailure; [self->_lock unlock];
@@ -1049,13 +1084,28 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
                     @"Mac authentication method unsupported", @"ARD key generation failed",
                     @"ARD shared key failed", @"ARD key hashing failed", @"ARD credential encryption failed",
                     @"Credentials not supplied", @"Mac rejected login or Screen Sharing access", @"Desktop exceeds framebuffer limit"];
-                [self finish:failures[MIN((NSUInteger)self->_failureStage, failures.count - 1)]];
+                NSString *failure = failures[MIN((NSUInteger)self->_failureStage, failures.count - 1)];
+#if TARGET_OS_IOS && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                if (greetingEOF) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        reopen(^(int next) {
+                            if (next < 0) {
+                                dispatch_async(self->_worker, ^{ [self finish:failure]; });
+                            } else {
+                                // registerSocket checks Stop again on the worker.
+                                [self runSocket:next addresses:nil port:port user:user password:password];
+                            }
+                        });
+                    });
+                    return;
+                }
+#endif
+                [self finish:failure];
                 return;
             }
             [self->_lock lock]; self->_appleGestureServer = appleGestureBanner; self->_established = !self->_stopping; self->_inputReady = self->_established; BOOL active = self->_established; [self->_lock unlock];
             if (active) [self report:self.inputOnly ? @"Connected" : @"Opening desktop"];
             [self processConnectedClient:client];
-            (void)generation;
         }
     });
 }
@@ -1520,7 +1570,11 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     BOOL virtualImage = [self virtualImagePendingLocked];
     BOOL wrongVirtualLayout = virtualImage && ![self framebufferMatchesRequestedDesktopLayoutLocked:client];
     BOOL waitingForCorrection = [self waitingForStartupSizeCorrectionLocked];
-    BOOL probeGeometry = _desktopRefreshPending && [self probingInitialPhysicalGeometryLocked];
+    BOOL probingSource = [self probingInitialPhysicalGeometryLocked];
+    BOOL probeGeometry = _desktopRefreshPending && probingSource;
+    // A late Apple layout can follow several updates from the old desktop.
+    // One probe pixel alone is not evidence of a full image in progress.
+    BOOL loadingSource = probingSource && !_baselinePresented && _receivedPixels > 1;
     [_lock unlock];
     if (!allowed) return YES;
     BOOL needsPixels = waitingForCorrection || wrongVirtualLayout || !CompanionVNCCoverageReady(&_coverage);
@@ -1529,8 +1583,15 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     int action = CompanionVNCBaselineWait;
     if (needsPixels && !waitingForMatchingVirtual) {
         double requestAge = now - _lastFullRefresh, progressAge = now - lastProgress;
-        action = timingStartup ? CompanionVNCBaselineRetryAction(requestAge, progressAge, (unsigned)_fullRefreshRetries)
-            : CompanionVNCBaselineRefreshAction(now - started, requestAge, progressAge, (unsigned)_fullRefreshRetries, virtualImage);
+        if (timingStartup) {
+            action = CompanionVNCBaselineRetryAction(requestAge, progressAge, (unsigned)_fullRefreshRetries);
+        } else if (loadingSource) {
+            action = now - started >= VirtualStartupImageTimeoutSeconds || CompanionVNCBaselineTimedOut(progressAge)
+                ? CompanionVNCBaselineExpired
+                : CompanionVNCBaselineRetryAction(requestAge, progressAge, (unsigned)_fullRefreshRetries);
+        } else {
+            action = CompanionVNCBaselineRefreshAction(now - started, requestAge, progressAge, (unsigned)_fullRefreshRetries, virtualImage);
+        }
     }
     if (action == CompanionVNCBaselineExpired) {
         [_lock lock];
@@ -1695,8 +1756,20 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
 }
 - (rfbCredential *)credential:(int)type {
     if (type != rfbCredentialTypeUser) return NULL;
+#if TARGET_OS_IOS && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    BOOL (^authorize)(void) = self.authorizeFallbackLogin;
+    if (authorize) {
+        __block BOOL allowed = NO;
+        if (NSThread.isMainThread) allowed = authorize();
+        else dispatch_sync(dispatch_get_main_queue(), ^{ allowed = authorize(); });
+        if (!allowed) return NULL;
+    }
+#endif
+    [_lock lock];
+    if (_stopping || !_running || _paused) { [_lock unlock]; return NULL; }
     protocolStage = 3;
-    [_lock lock]; _handshakeStage = 3; _credentialRequests++; [_lock unlock];
+    _handshakeStage = 3; _credentialRequests++;
+    [_lock unlock];
 
     [self report:@"Authenticating with macOS"];
     rfbCredential *credential = calloc(1, sizeof(rfbCredential));
@@ -1991,7 +2064,12 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
         aspect = (CGFloat)decoded.width / decoded.height;
         for (NSUInteger i = 0; i < decoded.count; i++) {
             CompanionVNCDisplay d = decoded.displays[i];
+            // The full parser preserves record order. Point coordinates are
+            // signed and relative to the primary, unlike framebuffer pixels.
+            const uint8_t *record = p + 20 + i * 56;
             [views addObject:@{@"id": @(d.id), @"title": [NSString stringWithFormat:@"Display %lu", (unsigned long)i + 1],
+                @"pointX": @(selectedCatalogue ? 0 : (int16_t)CompanionVNCBE16(record + 22)),
+                @"pointY": @(selectedCatalogue ? 0 : (int16_t)CompanionVNCBE16(record + 20)),
                 @"pixelWidth": @(d.width), @"pixelHeight": @(d.height),
                 @"x": @((double)d.x / decoded.width), @"y": @((double)d.y / decoded.height),
                 @"width": @((double)d.width / decoded.width), @"height": @((double)d.height / decoded.height)}];
@@ -2429,7 +2507,7 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     // while leaving the worker's epoch for previously queued input intact.
     [_lock lock]; NSUInteger revision = _inputEpoch + _controlInputRevision; [_lock unlock]; return revision;
 }
-- (BOOL)performWithOrdinaryControlInputAtRevision:(NSUInteger)revision action:(void (^)(void))action {
+- (BOOL)performWithOrdinaryControlInputAtRevision:(NSUInteger)revision action:(NS_NOESCAPE void (^)(void))action {
     [_lock lock];
     BOOL allowed = revision == _inputEpoch + _controlInputRevision
         && [self ordinaryControlInputAllowedLocked] && [self composedTextReadyLocked];

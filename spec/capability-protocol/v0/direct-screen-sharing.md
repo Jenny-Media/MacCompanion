@@ -11,22 +11,44 @@ failed paired connection. Permanent Release admission is still gated.
 
 ## Connection and authentication
 
-Transport revision: 2026-10-09. Desktop and Trackpad & Keyboard MUST use SSH
+Transport revision, 2026-12-11. Standard Desktop and Trackpad & Keyboard MUST use SSH
 to the Mac's built-in Remote Login service, then built-in Screen Sharing through
-that encrypted connection. Both services must be enabled; no Mac helper is installed.
-There is no direct plaintext RFB fallback.
+that encrypted connection. Both services must be enabled. No Mac helper is installed.
+There is no direct plaintext RFB fallback. The only permitted exception to
+forwarding the desktop is the gated [iOS High Performance profile](ios-high-performance.md).
+It still requires a live authenticated SSH owner. With the gate closed, every
+desktop uses Standard. These requirements apply to Standard unless the new
+profile explicitly revises them.
 
 Connect to the user-selected saved Mac's ordered list of 1–8 endpoints, SSH TCP
-port 22 by default, optionally 1–65535 in Advanced settings. Resolve
-once, validate each numeric sockaddr, then connect to that exact sockaddr; there
-is no second hostname lookup after validation. IPv4 permits RFC1918, loopback
+port 22 by default, optionally 1–65535 in Advanced settings. Obtain one
+answer set per address, validate each numeric sockaddr, then connect to
+that exact sockaddr. The preferred .local name may retry once after a
+temporary lookup failure or no name result, even with saved fallbacks.
+Wait 300 ms within the original resolver budget. If there is no time for
+that wait, advance immediately. Only the first configured name gets this
+retry. A fallback lookup miss advances directly. Never look up a name again after
+receiving answers, even if every address was rejected. IPv4 permits RFC1918, loopback
 and link-local unicast, plus shared-address-space 100.64.0.0/10 for private VPN
 routes such as Tailscale. This range is not proof of a Tailscale tunnel. IPv6 permits loopback, unique-local and link-local
 unicast (requiring an interface scope for link-local). IPv4-mapped IPv6 follows
 the IPv4 rules. Reject unspecified, multicast, limited broadcast and public addresses.
 For one address, resolver wait and TCP connection each have at most eight seconds.
-For multiple addresses each phase has at most two seconds, with a sixteen-second
-total connection budget. Within one hostname's TCP phase, try validated numeric
+For multiple addresses, keep a sixteen-second total connection budget.
+Give a preferred `.local` hostname (case-insensitive, optional trailing dot)
+up to five seconds for lookup including any retry, then up to four seconds
+total for its TCP candidates. Reserve at least two seconds for each remaining
+saved address. Other non-final addresses have at most two seconds per phase
+within their share of the remaining time.
+The final address can use the remaining time, up to eight seconds per phase.
+Cap its lookup at half the remaining time or two seconds, whichever is greater,
+within those limits. This leaves time for TCP on a slow private route without
+shortening an already tight lookup window. Return
+immediately on success and do not pad a definitive failure to the deadline.
+Report each address entered in order, including
+quick failures. If any validated endpoint was tried, a later lookup miss
+must not turn the whole failure into a name lookup error.
+Within one hostname's TCP phase, try validated numeric
 addresses in resolver order. Divide the remaining time among the remaining addresses
 so a silent first answer leaves time for the next. Try configured addresses in
 order only until TCP succeeds.
@@ -42,8 +64,8 @@ non-synchronizing, WhenUnlockedThisDeviceOnly Keychain. A changed key, rejected
 trust, unavailable Keychain, authentication failure or denied forwarding fails
 closed without retrying another address or a plaintext connection.
 
-Authenticate SSH with the entered Desktop Mac account and password. Open one
-RFC 4254 `direct-tcpip` channel to **127.0.0.1** on the saved Screen Sharing port
+Authenticate SSH with the entered Desktop Mac account and password. Open at most
+one RFC 4254 `direct-tcpip` desktop channel at a time to **127.0.0.1** on the saved Screen Sharing port
 (5900 by default). The forwarding host is fixed; never forward to another host
 or create a local TCP listener. SSH authentication has a cancellable 60-second
 deadline including fingerprint approval; forwarding has a 10-second deadline.
@@ -64,7 +86,9 @@ starting another. Native input releases finish before an established tunnel is
 closed; pending handshakes and fingerprint prompts are cancelled immediately.
 For an established tunnel, consumer EOF is forwarded as SSH channel EOF while
 its parent remains alive. Await the remote channel close exchange before closing
-the parent or opening a replacement. A two-second watchdog bounds unresponsive
+the parent or opening a replacement. A key-only query child and a subsequent
+Standard child have separate lifetimes and sockets. Neither may implicitly
+retire the authenticated SSH parent or an independent SFTP child. A two-second watchdog bounds unresponsive
 peers and forces owned-channel teardown; cancellation during opening stays
 immediate. A local socket-close callback must not prematurely close the parent
 and discard the forwarded EOF/close exchange. This is standard SSH channel
@@ -663,6 +687,11 @@ only on observed connection evidence, with coalesced foreground publication; ret
 to a local socket does not prove the peer is alive. Stale presentations offer Open to
 Check and never promise a live socket or retained shell. An observed session end retires
 activity ownership immediately and ends the activity independently of a stalled update.
+On iOS, repeated ready reports from one viewer session still update its
+phase and freshness. Only the first usable presentation or input-only
+readiness notifies the coordinator to decide whether to save the Mac and
+login. A retained resume cannot repeat that decision. An explicitly new
+connection has its own decision.
 Late updates cannot consume a replacement owner. Suspension can delay observation of
 a later remote close or activity dismissal; no indefinite background runtime is added.
 Only the user-assigned Mac name, opaque saved Mac UUID, Desktop/Terminal kind and phase reach ActivityKit;
@@ -910,6 +939,47 @@ editable credentials and the Password/SSH Key choice. Issue Details appears only
 with additional safe details, and captures the notice when tapped so subsequent
 session changes cannot empty or replace the presented issue.
 Remote OSC clipboard reads are denied and writes/URL launches require user action.
+
+The iOS desktop session presents Connection Details in a dismissible sheet.
+Use the same sections for Screen Sharing, Trackpad & Keyboard, Terminal and
+Files, including inline disclosures during login, progress and recovery.
+Lead with the current status or the failure and its recovery advice. Do not
+repeat a status already shown above a disclosure. Show the active engine
+and verified status only after the session is ready. Show display mode, size
+and count only for a ready desktop. Keep the active address visible with its
+saved priority and collapse the other addresses after a successful connection.
+While connecting or after failure, show the saved order with the current
+attempt, each known outcome and its elapsed time alongside its address.
+A borrowed connection does not imply that other addresses were tried.
+Keep ports, stage and other diagnostics in Technical Details. Start collapsed
+before sign-in, while connecting and during a live session. Expand by default
+on failure, including a repeated failure at the same stage. An intermediate
+address failure during fallback does not count. Keep the user's choice when
+the details reopen or refresh within an attempt. Reset it on the next attempt.
+Keep Copy Summary outside and above the technical disclosure. Every Connection
+Details view offers **Copy Summary**, including Terminal login, connection
+progress, recovery, Files and connected sessions. Copy only on explicit
+request while unlocked and active. Disclose
+that it includes Mac names, addresses and the username. Include the selected
+Mac's name, configured addresses, the current route and SSH peer IP when
+known, and only the username submitted for this attempt. Do not resolve an
+address again for copying. Expanding or collapsing a section must not affect
+the summary. Include app version and build, fixed status and
+display labels, encryption, numeric resolution, count, ports and the current
+failure stage and locally defined reason where known. For a Standard startup
+timeout the reason can distinguish missing display metadata, mismatched
+dimensions, missing or incomplete pixels and pending presentation using
+only the failed session's counters. Terminal, Files and desktop route details and the copied
+summary may include each saved address's last lookup or TCP outcome and
+elapsed milliseconds from lookup start through socket completion. Use
+monotonic time and fixed local labels. Preserve a preferred address's TCP
+timeout when a fallback name cannot be found. A TCP connection is not evidence
+of SSH identity, authentication or a ready desktop. Never include passwords,
+keys, tokens, fingerprints, unsubmitted edits, arbitrary messages, paths,
+terminal output, other remote content or diagnostic
+dumps. This exception for user-requested clipboard text does not extend to
+logs or telemetry. Do not carry identifiers, readiness or failure details
+from an earlier attempt into a new one.
 
 My Macs uses the leading icon for detected hardware. Name, plain Open Screen Sharing,
 Open Terminal or Open Trackpad & Keyboard text, and address share one text column.

@@ -1,6 +1,6 @@
 #import <XCTest/XCTest.h>
 #import "CompanionVNCViewer.h"
-#import "CompanionVNCDisplayPicker.h"
+#import "PresentedDesktop.h"
 #import <rfb/rfbclient.h>
 
 @interface CompanionVNCViewer (ViewportTests)
@@ -19,7 +19,8 @@
 - (CGPoint)viewportCenter;
 - (void)applyViewportRatio:(CGFloat)ratio center:(CGPoint)center;
 - (void)setTrackpadModeEnabled:(BOOL)enabled;
-- (void)chooseView;
+- (NSArray *)displayMenuSections;
+- (void)performControlAction:(NSDictionary *)action;
 - (void)dragAt:(UIPanGestureRecognizer *)gesture;
 - (void)holdAt:(UILongPressGestureRecognizer *)gesture;
 - (void)scrollRemote:(UIPanGestureRecognizer *)gesture;
@@ -96,13 +97,57 @@
     ViewportPinch *pinch = [ViewportPinch new];
     pinch.sampleState = UIGestureRecognizerStateBegan;
     [viewer desktopZoomGestureChanged:pinch];
+    CGRect fullFrame = badge.frame;
+    XCTAssertEqualObjects(label.text, @"Full desktop visible");
+    XCTAssertFalse(CGRectIsEmpty(fullFrame));
     [viewer applyViewportRatio:2 center:CGPointMake(.65, .5)];
     XCTAssertFalse(badge.hidden);
+    XCTAssertEqualObjects(label.text, @"Cropped view");
+    UIButton *fit = [badge valueForKey:@"fit"];
+    XCTAssertTrue(CGRectEqualToRect(fullFrame, badge.frame));
+    XCTAssertFalse(fit.hidden);
+    XCTAssertFalse(fit.enabled);
+    XCTAssertFalse(badge.userInteractionEnabled);
+    CGRect fitFrame = fit.frame;
+    [fit sendActionsForControlEvents:UIControlEventTouchUpInside];
     XCTAssertEqualObjects(label.text, @"Cropped view");
     [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:2.25]];
     XCTAssertFalse(badge.hidden);
     pinch.sampleState = UIGestureRecognizerStateEnded;
     [viewer desktopZoomGestureChanged:pinch];
+    [viewer.view layoutIfNeeded];
+    XCTAssertFalse(fit.hidden);
+    XCTAssertTrue(fit.enabled);
+    XCTAssertTrue(CGRectEqualToRect(fullFrame, badge.frame));
+    XCTAssertTrue(CGRectEqualToRect(fitFrame, fit.frame));
+    XCTAssertGreaterThanOrEqual(fit.bounds.size.width, 44);
+    XCTAssertGreaterThanOrEqual(fit.bounds.size.height, 44);
+    CGPoint center = [fit convertPoint:CGPointMake(CGRectGetMidX(fit.bounds), CGRectGetMidY(fit.bounds)) toView:viewer.view];
+    XCTAssertEqual([viewer.view hitTest:center withEvent:nil], fit);
+    CGPoint text = [label convertPoint:CGPointMake(CGRectGetMidX(label.bounds), CGRectGetMidY(label.bounds)) toView:viewer.view];
+    UIScrollView *canvas = [viewer valueForKey:@"canvas"];
+    XCTAssertTrue([[viewer.view hitTest:text withEvent:nil] isDescendantOfView:canvas]);
+    pinch.sampleState = UIGestureRecognizerStateBegan;
+    [viewer desktopZoomGestureChanged:pinch];
+    XCTAssertFalse(fit.hidden);
+    XCTAssertTrue([[viewer.view hitTest:center withEvent:nil] isDescendantOfView:canvas]);
+    [viewer applyViewportRatio:1 center:CGPointMake(.5, .5)];
+    XCTAssertTrue(fit.hidden);
+    XCTAssertTrue(CGRectEqualToRect(fullFrame, badge.frame));
+    [viewer applyViewportRatio:2 center:CGPointMake(.5, .5)];
+    pinch.sampleState = UIGestureRecognizerStateCancelled;
+    [viewer desktopZoomGestureChanged:pinch];
+    XCTAssertTrue(CGRectEqualToRect(fullFrame, badge.frame));
+    XCTAssertTrue(CGRectEqualToRect(fitFrame, fit.frame));
+    XCTAssertEqual([viewer.view hitTest:center withEvent:nil], fit);
+    [fit sendActionsForControlEvents:UIControlEventTouchUpInside];
+    XCTAssertTrue(fit.hidden);
+    XCTAssertTrue(CGRectEqualToRect(fullFrame, badge.frame));
+    XCTAssertFalse(badge.userInteractionEnabled);
+    XCTAssertEqualObjects(label.text, @"Full desktop visible");
+    XCTAssertEqualWithAccuracy(canvas.zoomScale, canvas.minimumZoomScale, .001);
+    XCTAssertEqual(session.sent.count, 0);
+    XCTAssertEqual(viewer.session, session);
     NSPredicate *hidden = [NSPredicate predicateWithFormat:@"hidden == YES"];
     XCTestExpectation *dismissed = [self expectationForPredicate:hidden evaluatedWithObject:badge handler:nil];
     [self waitForExpectations:@[dismissed] timeout:4];
@@ -304,6 +349,8 @@
 - (void)testDisplayPickerShowsArrangementDimensionsSelectionAndResolvesUpdatedIDs {
     CompanionVNCViewer *viewer = [CompanionVNCViewer new]; [viewer loadViewIfNeeded];
     viewer.view.frame = CGRectMake(0, 0, 440, 956); [viewer.view layoutIfNeeded];
+    ViewportSession *session = [ViewportSession new]; session.virtualLayout = @NO; viewer.session = session;
+    [viewer setValue:@YES forKey:@"foreground"];
     [viewer frame:[self syntheticFrame:CGSizeMake(800, 600)]];
     NSDictionary *left = @{@"id": @1, @"title": @"Display 1", @"pixelWidth": @400, @"pixelHeight": @600,
         @"x": @0, @"y": @0, @"width": @.5, @"height": @1};
@@ -312,40 +359,61 @@
     UIWindowScene *scene = (id)UIApplication.sharedApplication.connectedScenes.anyObject;
     UIWindow *previous = nil; for (UIWindow *w in scene.windows) if (w.isKeyWindow) previous = w;
     UIWindow *window = [[UIWindow alloc] initWithWindowScene:scene]; window.rootViewController = viewer; [window makeKeyAndVisible];
-    [viewer chooseView];
-    CompanionVNCDisplayPicker *picker = [viewer valueForKey:@"displayPicker"];
-    XCTAssertNotNil(picker); [picker loadViewIfNeeded];
-    XCTAssertEqual([picker tableView:picker.tableView numberOfRowsInSection:0], 3);
-    UITableViewCell *first = [picker tableView:picker.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
-    UIListContentConfiguration *content = (id)first.contentConfiguration;
-    XCTAssertEqualObjects(content.text, @"Display 1"); XCTAssertEqualObjects(content.secondaryText, @"400 × 600");
-    XCTAssertEqual(content.image.size.width, 80); XCTAssertEqual(content.image.size.height, 44);
-    UITableViewCell *all = [picker tableView:picker.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:2 inSection:0]];
-    XCTAssertEqual(all.accessoryType, UITableViewCellAccessoryCheckmark);
-    // An open picker receives layout updates and selects by the latest ID.
+    NSArray *choices = [viewer displayMenuSections][0][@"items"][0][@"choices"];
+    XCTAssertEqual(choices.count, 3);
+    XCTAssertEqualObjects(choices[0][@"title"], @"Display 1");
+    XCTAssertEqualObjects(choices[0][@"subtitle"], @"400 × 600 px");
+    UIImage *preview = choices[0][@"image"];
+    XCTAssertEqual(preview.size.width, 32); XCTAssertEqual(preview.size.height, 22);
+    XCTAssertNotEqualObjects(UIImagePNGRepresentation(preview), UIImagePNGRepresentation(choices[1][@"image"]));
+    XCTAssertEqualObjects(choices[2][@"selected"], @YES);
+    // The menu stays frozen, but crops are resolved against current geometry.
     right[@"width"] = @.25;
     viewer.displayLayout = @{@"aspectRatio": @(800.0 / 600), @"views": @[left, right]};
-    picker.selectionHandler(@2);
+    [viewer performControlAction:choices[1]];
     XCTAssertEqual(CGImageGetWidth(((UIImageView *)[viewer valueForKey:@"image"]).image.CGImage), 200);
-    UITableViewCell *second = [picker tableView:picker.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:1 inSection:0]];
-    XCTAssertEqual(second.accessoryType, UITableViewCellAccessoryCheckmark);
+    NSArray *updated = [viewer displayMenuSections][0][@"items"][0][@"choices"];
+    XCTAssertEqualObjects(updated[1][@"selected"], @YES);
+    XCTAssertEqualObjects(choices[2][@"selected"], @YES);
     viewer.displayLayout = @{@"aspectRatio": @(800.0 / 600), @"views": @[left]};
-    picker.selectionHandler(@2); XCTAssertNil([viewer valueForKey:@"selectedDisplay"]);
+    [viewer performControlAction:choices[1]]; XCTAssertNil([viewer valueForKey:@"selectedDisplay"]);
     XCTAssertEqual(CGImageGetWidth(((UIImageView *)[viewer valueForKey:@"image"]).image.CGImage), 800);
-    // Arrangement snapshots use only synthetic geometry, never desktop pixels.
-    picker.displays = @[left, right]; picker.selectedID = @2;
-    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.4]];
-    [window layoutIfNeeded]; [picker.tableView layoutIfNeeded];
-    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:window.bounds.size];
-    UIImage *snapshot = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) { [window drawViewHierarchyInRect:window.bounds afterScreenUpdates:YES]; }];
-    XCTAttachment *attachment = [XCTAttachment attachmentWithImage:snapshot]; attachment.name = @"Synthetic display picker"; attachment.lifetime = XCTAttachmentLifetimeKeepAlways;
-    [self addAttachment:attachment]; [viewer dismissViewControllerAnimated:NO completion:nil]; [viewer stopViewer];
+    XCTAttachment *attachment = [XCTAttachment attachmentWithImage:preview];
+    attachment.name = @"Synthetic display picker"; attachment.lifetime = XCTAttachmentLifetimeKeepAlways;
+    [self addAttachment:attachment]; [viewer stopViewer];
     window.hidden = YES; window.rootViewController = nil; [previous makeKeyAndVisible];
 }
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+- (void)testLossCancelsHoldAndRequiresFreshTouch {
+    CompanionVNCViewer *viewer = [CompanionVNCViewer new]; [viewer loadViewIfNeeded];
+    viewer.view.frame = CGRectMake(0, 0, 440, 956); [viewer.view layoutIfNeeded];
+    ViewportSession *session = [ViewportSession new]; session.sent = [NSMutableArray new]; viewer.session = session;
+    PreparePresentedDesktop(session);
+    [viewer frame:[self syntheticFrame:CGSizeMake(800, 600)]];
+    [(UIView *)[viewer valueForKey:@"login"] setHidden:YES]; [viewer updateConnectionChrome];
+    [viewer setTrackpadModeEnabled:YES];
+    ViewportHold *hold = [ViewportHold new]; hold.sample = CGPointMake(20, 20);
+    hold.sampleState = UIGestureRecognizerStateBegan; [viewer holdAt:hold];
+    XCTAssertEqualObjects(session.sent.lastObject, (@[@400, @300, @1]));
+    [viewer cancelGesturesForVideoLossInSession:[ViewportSession new]];
+    XCTAssertEqualObjects([viewer valueForKey:@"pointerHeld"], @YES);
+    NSUInteger count = session.sent.count;
+    [viewer cancelGesturesForVideoLossInSession:session];
+    XCTAssertEqualObjects([viewer valueForKey:@"pointerHeld"], @NO);
+    hold.sampleState = UIGestureRecognizerStateChanged; [viewer holdAt:hold];
+    hold.sampleState = UIGestureRecognizerStateEnded; [viewer holdAt:hold];
+    XCTAssertEqual(session.sent.count, count);
+    hold.sampleState = UIGestureRecognizerStateBegan; [viewer holdAt:hold];
+    XCTAssertEqual(session.sent.count, count + 1);
+    [viewer stopViewer];
+}
+#endif
 - (void)testTrackpadUsesRelativeMotionAndReleasesDragOnModeAndDisplayChanges {
     CompanionVNCViewer *viewer = [CompanionVNCViewer new]; viewer.pointerSpeed = 1; [viewer loadViewIfNeeded];
     viewer.view.frame = CGRectMake(0, 0, 440, 956); [viewer.view layoutIfNeeded];
     ViewportSession *session = [ViewportSession new]; session.sent = [NSMutableArray new]; viewer.session = session;
+    PreparePresentedDesktop(session);
+    XCTAssertTrue(session.ordinaryControlInputAvailable);
     [viewer frame:[self syntheticFrame:CGSizeMake(800, 600)]];
     [(UIView *)[viewer valueForKey:@"login"] setHidden:YES];[viewer updateConnectionChrome];
     [viewer receivedCursor:nil hotspot:CGPointZero position:CGPointMake(200, 100) known:YES];
@@ -438,6 +506,8 @@
     [viewer loadViewIfNeeded]; viewer.view.frame = CGRectMake(0, 0, 440, 956);
     [viewer.view setNeedsLayout]; [viewer.view layoutIfNeeded];
     ViewportSession *session = [ViewportSession new]; session.sent = [NSMutableArray new]; viewer.session = session;
+    PreparePresentedDesktop(session);
+    XCTAssertTrue(session.ordinaryControlInputAvailable);
     viewer.displayLayout = @{@"aspectRatio": main[@"aspect"], @"views": @[]};
     UIImage *frame = [self syntheticFrame:CGSizeMake([f[0] doubleValue], [f[1] doubleValue])];
     [viewer frame:frame];
@@ -490,6 +560,8 @@
     CompanionVNCViewer *viewer = [CompanionVNCViewer new]; [viewer loadViewIfNeeded];
     viewer.view.frame = CGRectMake(0, 0, 440, 956); [viewer.view setNeedsLayout]; [viewer.view layoutIfNeeded];
     ViewportSession *session = [ViewportSession new]; session.sent = [NSMutableArray new]; viewer.session = session;
+    PreparePresentedDesktop(session);
+    XCTAssertTrue(session.ordinaryControlInputAvailable);
     viewer.displayLayout = @{@"aspectRatio": main[@"aspect"], @"views": @[]};
     [viewer frame:[self syntheticFrame:CGSizeMake([f[0] doubleValue], [f[1] doubleValue])]];
     [viewer selectDisplay:@{@"title": @"Synthetic Display", @"x": n[0], @"y": n[1], @"width": n[2], @"height": n[3]}];

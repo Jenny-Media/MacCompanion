@@ -801,7 +801,7 @@
       "path": "direct-screen-sharing-v1.json",
       "kind": "directScreenSharing.v1",
       "expect": "valid",
-      "canonicalSHA256": "646f1fe9b8e1dfb9fe8fc46c2cc4db914238aca6dfebca0e08979b8136e5a6ae"
+      "canonicalSHA256": "da25868638a2afd899e0baad4fe5be9c4dcff8db7c1b317709aa9b853e95d55b"
     },
     {
       "path": "native-macos-client-v1.json",
@@ -831,7 +831,7 @@
       "path": "ios-dynamic-resolution-prototype-v1.json",
       "kind": "client.iosDynamicResolutionPrototype.v1",
       "expect": "valid",
-      "canonicalSHA256": "578fdd675d8e7f061cf6f00669846a1d433861affd3e63090352c8d1a3e3d1f9"
+      "canonicalSHA256": "58d54fe6b644686f6a7edebef801d1f03524814881a9effcf14f326f7e51d2c5"
     },
     {
       "path": "terminal-compatibility-v1.json",
@@ -844,6 +844,18 @@
       "kind": "directScreenSharing.trackpadVolume.v0.1",
       "expect": "valid",
       "canonicalSHA256": "2c517aa8703bdf5dbb8876aad29eec375d52501695d081dbaea58bdaf94c27d7"
+    },
+    {
+      "path": "ios-hp-route-probe-v1.json",
+      "kind": "experiment.iosHPRoute.v1",
+      "expect": "valid",
+      "canonicalSHA256": "bc09fedf7d6e455168e6559adfb1a987eb309e11ba953eab04eef768f97e1efa"
+    },
+    {
+      "path": "ios-high-performance-v1.json",
+      "kind": "directScreenSharing.iosHighPerformance.v1",
+      "expect": "valid",
+      "canonicalSHA256": "579352f76847aecdb397e1ac53f57bb7f97f102be37a45fea52b535ee1ece62b"
     }
   ]
 }

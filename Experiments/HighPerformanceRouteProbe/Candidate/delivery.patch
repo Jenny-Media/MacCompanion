@@ -1,0 +1,267 @@
+diff --git a/Package.swift b/Package.swift
+--- a/Package.swift
++++ b/Package.swift
+@@ -101,7 +101,7 @@
+         ),
+         .testTarget(
+             name: "RFBTransportTests",
+-            dependencies: ["RFBTransport", "RFBProtocol", .product(name: "BigInt", package: "BigInt")],
++            dependencies: ["RFBRendering", "RFBTransport", "RFBProtocol", .product(name: "BigInt", package: "BigInt")],
+             swiftSettings: [.swiftLanguageMode(.v6)]
+         ),
+         .testTarget(
+diff --git a/Tests/RFBTransportTests/Support/ScriptedHighPerformanceMac.swift b/Tests/RFBTransportTests/Support/ScriptedHighPerformanceMac.swift
+--- a/Tests/RFBTransportTests/Support/ScriptedHighPerformanceMac.swift
++++ b/Tests/RFBTransportTests/Support/ScriptedHighPerformanceMac.swift
+@@ -267,7 +267,10 @@
+     }
+
+     /// SRTP as in RFC 3711 with AES_256_CM_HMAC_SHA1_80, rollover counter 0.
+-    static func protectedVideoPacket(ssrc: UInt32, key: Data) -> Data {
++    static func protectedVideoPacket(
++        ssrc: UInt32, key: Data, sequence: UInt16 = 1, timestamp: UInt32 = 1,
++        payloadType: UInt8 = 100, marker: Bool = true, payload: Data = Data([0x02, 0x01, 0xd0, 0x80])
++    ) -> Data {
+         let masterKey = [UInt8](key.prefix(32))
+         let masterSalt = [UInt8](key.dropFirst(32).prefix(14))
+         func derive(_ label: UInt8, _ length: Int) -> [UInt8] {
+@@ -275,7 +278,6 @@
+             counter[7] ^= label
+             return aesCounter([UInt8](repeating: 0, count: length), key: masterKey, counter: counter)
+         }
+-        let sequence: UInt16 = 1
+         var counter = derive(0x02, 14) + [0, 0]
+         for (index, byte) in withUnsafeBytes(of: ssrc.bigEndian, Array.init).enumerated() {
+             counter[4 + index] ^= byte
+@@ -283,10 +285,10 @@
+         counter[12] ^= UInt8(sequence >> 8)
+         counter[13] ^= UInt8(sequence & 0xff)
+
+-        var packet: [UInt8] = [0x80, 0x80 | 100, UInt8(sequence >> 8), UInt8(sequence & 0xff)]
+-        packet += [0, 0, 0, 1] // timestamp
++        var packet: [UInt8] = [0x80, (marker ? 0x80 : 0) | payloadType, UInt8(sequence >> 8), UInt8(sequence & 0xff)]
++        packet += withUnsafeBytes(of: timestamp.bigEndian, Array.init)
+         packet += withUnsafeBytes(of: ssrc.bigEndian, Array.init)
+-        packet += aesCounter([0x02, 0x01, 0xd0, 0x80], key: derive(0x00, 32), counter: counter)
++        packet += aesCounter(Array(payload), key: derive(0x00, 32), counter: counter)
+
+         let authenticationKey = derive(0x01, 20)
+         let authenticated = packet + [0, 0, 0, 0] // rollover counter
+diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTransport/Session/TransportSession.swift
+--- a/Sources/RFBTransport/Session/TransportSession.swift
++++ b/Sources/RFBTransport/Session/TransportSession.swift
+@@ -2,6 +2,23 @@
+ import RFBProtocol
+ import Security
+ import Network
++
++/// Local identity only. A new transport always starts with a different owner.
++public final class ProtectedVideoOwner: Sendable {
++    fileprivate init() {}
++}
++
++/// A synchronous handoff. Never enqueue decrypted batches for later sessions.
++public struct ProtectedVideoBatch: ~Copyable {
++    fileprivate let owner: ProtectedVideoOwner
++    fileprivate let packets: [Data]
++
++    public borrowing func deliver(to expected: ProtectedVideoOwner, _ feed: ([Data]) -> Void) -> Bool {
++        guard owner === expected else { return false }
++        feed(packets)
++        return true
++    }
++}
+
+ /// Per attempt. Only fixed labels are recorded, including on early teardown.
+ public final class ProbeMilestones: @unchecked Sendable {
+@@ -1162,6 +1179,62 @@
+     /// After a successful handshake, a background read loop is started that
+     /// processes incoming server messages and emits events.
+     private var protectedStartConsumed = false
++    public nonisolated let videoOwner = ProtectedVideoOwner()
++    private struct VideoReceiver: Sendable {
++        let sources: Set<UInt32>
++        let receive: @Sendable (borrowing ProtectedVideoBatch) -> Void
++        let retire: @Sendable () -> Void
++    }
++    private var videoReceiver: VideoReceiver?
++    private var boundVideoOffer = false
++
++    public func installProtectedVideo(
++        sources: Set<UInt32>,
++        receive: @escaping @Sendable (borrowing ProtectedVideoBatch) -> Void,
++        retire: @escaping @Sendable () -> Void
++    ) throws {
++        guard requiresProtectedHighPerformance, !protectedStartConsumed, !disconnectRequested,
++              !terminalDisconnectHandled, videoReceiver == nil, sources.count == 1 || sources.count == 4
++        else { throw ProtectedControlEpoch.invalid }
++        videoReceiver = VideoReceiver(sources: sources, receive: receive, retire: retire)
++    }
++
++    private func retireVideoReceiver() {
++        let old = videoReceiver
++        videoReceiver = nil
++        old?.retire()
++    }
++
++    private var protectedMediaReady: Bool {
++        !disconnectRequested && !isDisconnecting && !terminalDisconnectHandled &&
++        verifiedMediaControl && protectedEpoch.confirmed && sentProtectedMediaKeys &&
++        sentAppleMediaServerConfiguration && udpChannels.count == 2 && pendingAdoptions == 0
++    }
++
++    private func acceptsMediaRoute(_ packet: Data, _ context: AppleSRTPContext, _ channel: PosixUDPChannel) -> Bool {
++        guard requiresProtectedHighPerformance else { return true }
++        guard protectedMediaReady, let header = parseAppleMediaRTPHeader(packet) else { return false }
++        switch header.payloadType {
++        case 100:
++            guard udpChannels[1] === channel, appleMediaFeedbackRoutes.count == 1,
++                  appleMediaFeedbackRoutes[0].streamIndex == 1,
++                  appleMediaFeedbackRoutes[0].receiveContext === context else { return false }
++            // The counter-only probe has no decoder. It cannot emit media.
++            return videoReceiver?.sources.contains(header.ssrc) ?? true
++        case 101:
++            return udpChannels[0] === channel && appleMediaAudioFeedbackRoute?.receiveContext === context
++        default:
++            return false
++        }
++    }
++
++    #if HP_ROUTE_ENGINE_QA
++    private var testIndividualDatagrams = false
++    func useIndividualDatagramsForTesting() { testIndividualDatagrams = true }
++    var hasVideoReceiver: Bool { videoReceiver != nil }
++    var protectedAudioCount: UInt64 { UInt64(appleRCTLAudioPacketsReceived) }
++    #endif
++
+     private func releaseLogin() {
+         guard requiresProtectedHighPerformance else { return }
+         username = nil
+@@ -1175,7 +1248,7 @@
+         loginReleased && appleSessionKey == nil && appleMediaComCryptionChannel == nil &&
+             protectedEpoch.cipher == nil && appleMediaSRTPKeys == nil &&
+             appleMediaSRTPContexts.isEmpty && appleMediaFeedbackRoutes.isEmpty &&
+-            !verifiedMediaControl && !sentProtectedMediaKeys
++            !verifiedMediaControl && !sentProtectedMediaKeys && videoReceiver == nil
+     }
+     #endif
+
+@@ -2153,6 +2226,7 @@
+         // First: a key arriving during the display release must not let a
+         // pending connect() succeed. The read loop stays up for that reply.
+         disconnectRequested = true
++        retireVideoReceiver()
+         abandonStreamKeyNegotiation(throwing: CancellationError())
+         await prepareVirtualDisplayRelease()
+         // A second disconnect must not leave the first one waiting.
+@@ -3117,6 +3191,7 @@
+     ) async {
+         guard !isDisconnecting, !terminalDisconnectHandled else { return }
+         terminalDisconnectHandled = true
++        retireVideoReceiver()
+         finishVirtualDisplayRelease(confirmed: false)
+         abandonStreamKeyNegotiation(throwing: error)
+         await logDisconnectSummary(error, origin: origin)
+@@ -5797,6 +5872,7 @@
+     }
+
+     private func revokeProtectedMedia() {
++        if boundVideoOffer { retireVideoReceiver() }
+         verifiedMediaControl = false
+         sentProtectedMediaKeys = false
+         sentAppleMediaServerConfiguration = false
+@@ -6293,6 +6369,7 @@
+             guard let session = appleSessionKey else { throw ProtectedControlEpoch.invalid }
+             revokeProtectedMedia()
+             let inputKey = try protectedEpoch.install(offer.rawPayload, session: session)
++            boundVideoOffer = true
+             appleInputEncryptionKey = inputKey
+             appleMediaComCryptionChannel = protectedEpoch.cipher
+             appleMediaExpectsSRTP = true
+@@ -7504,6 +7581,7 @@
+     private func beginAppleMediaGeneration(
+         _ transition: AppleMediaNegotiationGenerationTracker.Transition
+     ) {
++        if sentProtectedMediaKeys { retireVideoReceiver() }
+         sentAppleMediaServerConfiguration = false
+         sentProtectedMediaKeys = false
+         sentAppleMediaPostAnswerViewerInfo = false
+@@ -7784,12 +7862,16 @@
+         log.debug("Started Apple media UDP localPort=\(actualPort) remotePort=\(binding.remotePort)")
+
+         let decryptor = appleMediaSRTPDecryptor
+-        let captureRawUDPDump = appleMediaUDPDatagramDumpPath != nil
+-        let readTask = Task { [weak self, channel, decryptor, captureRawUDPDump] in
++        #if HP_ROUTE_ENGINE_QA
++        let processIndividually = testIndividualDatagrams || appleMediaUDPDatagramDumpPath != nil
++        #else
++        let processIndividually = appleMediaUDPDatagramDumpPath != nil
++        #endif
++        let readTask = Task { [weak self, channel, decryptor, processIndividually] in
+             while !Task.isCancelled {
+                 do {
+                     let datagrams = try await channel.receiveDatagramBatch()
+-                    if captureRawUDPDump {
++                    if processIndividually {
+                         await self?.handleAppleMediaUDPDatagrams(
+                             datagrams,
+                             from: channel)
+@@ -7899,6 +7981,7 @@
+                         activeContexts: appleMediaSRTPContexts)
+                 switch disposition {
+                 case .accept:
++                    guard acceptsMediaRoute(packet, context, channel) else { continue }
+                     if appleMediaFeedbackRouteByRemoteSSRC[ssrc] == nil {
+                         bindAppleMediaFeedbackRouteIfAvailable(
+                             receiveContext: context,
+@@ -8229,6 +8312,7 @@
+     public func setAppleMediaRoutedRTPSink(
+         _ sink: (@Sendable (Data, Int?) -> Void)?
+     ) {
++        guard !requiresProtectedHighPerformance else { return }
+         let drained = appleMediaPacketHandoff.installSink(sink)
+         if drained.packetCount > 0 {
+             log.info("Drained \(drained.packetCount) ordered startup RTP packets "
+@@ -8261,6 +8345,7 @@
+         _ sink: (@Sendable ([(data: Data, displayIndex: Int?)]) -> Void)?,
+         retiresOnStreamOffer: Bool
+     ) {
++        guard !requiresProtectedHighPerformance else { return }
+         let drained = appleMediaPacketHandoff.installBatchSink(
+             sink,
+             retiresOnStreamOffer: retiresOnStreamOffer)
+@@ -8301,6 +8386,18 @@
+
+     private func emitAppleMediaRTPBatch(_ packets: [(data: Data, displayIndex: Int?)]) {
+         guard !packets.isEmpty else { return }
++        if requiresProtectedHighPerformance {
++            guard protectedMediaReady, let receiver = videoReceiver else { return }
++            let video = packets.compactMap { packet -> Data? in
++                guard packet.displayIndex == 0, let header = parseAppleMediaRTPHeader(packet.data),
++                      header.payloadType == 100, receiver.sources.contains(header.ssrc) else { return nil }
++                return packet.data
++            }
++            if !video.isEmpty {
++                receiver.receive(ProtectedVideoBatch(owner: videoOwner, packets: video))
++            }
++            return
++        }
+         #if DEBUG
+         if appleMediaDecodedRTPDumpPath != nil {
+             for packet in packets {
+@@ -8389,6 +8486,7 @@
+         // Fast path: SSRC already bound to a context.
+         if let context = appleMediaSRTPContextBySSRC[ssrc],
+            let packet = try? context.unprotect(datagram) {
++            guard acceptsMediaRoute(packet, context, channel) else { return }
+             bindAppleMediaFeedbackRouteIfAvailable(
+                 receiveContext: context,
+                 remoteSSRC: ssrc)
+@@ -8403,6 +8501,7 @@
+         // Otherwise find the context whose key authenticates this SSRC.
+         for context in appleMediaSRTPContexts {
+             if let packet = try? context.unprotect(datagram) {
++                guard acceptsMediaRoute(packet, context, channel) else { return }
+                 appleMediaSRTPContextBySSRC[ssrc] = context
+                 bindAppleMediaFeedbackRouteIfAvailable(
+                     receiveContext: context,

@@ -114,20 +114,76 @@ import SwiftUI
         holder.view.layoutIfNeeded(); bar.layoutIfNeeded()
         XCTAssertEqual(bar.height, normalBarHeight, accuracy: 1, "Returning to default text size restores the configured rows")
     }
+    func testDisplayPickerChevronsStayAtSymbolWidthWithStackedValues() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let host = UIViewController()
+        window.overrideUserInterfaceStyle = .dark
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil; previous?.makeKeyAndVisible() }
+        for (width, category) in [(360, UIContentSizeCategory.large), (320, .extraExtraExtraLarge),
+                                  (375, .accessibilityExtraExtraExtraLarge)] {
+            let menu = CompanionVNCMenu()
+            menu.traitOverrides.preferredContentSizeCategory = category
+            let values = ["Device Landscape", "Device Portrait", "Balanced", "All Displays"]
+            menu.sections = [["title": "Screen Sharing", "items": values.map { value -> [String: Any] in
+                let monitor = value == "All Displays"
+                return ["title": monitor ? "Monitor" : "Desktop Size",
+                        "kind": monitor ? "displays" : "desktopSizeMenu",
+                        "choices": [["title": value, "symbol": "display", "selected": true]]]
+            }]]
+            host.addChild(menu)
+            menu.view.frame = CGRect(x: 0, y: 100, width: CGFloat(width), height: 550)
+            menu.view.backgroundColor = .systemBackground
+            host.view.addSubview(menu.view)
+            menu.didMove(toParent: host)
+            defer { menu.willMove(toParent: nil); menu.view.removeFromSuperview(); menu.removeFromParent() }
+            menu.tableView.reloadData()
+            window.layoutIfNeeded()
+            for (row, value) in values.enumerated() {
+                let path = IndexPath(row: row, section: 0)
+                menu.tableView.scrollToRow(at: path, at: .none, animated: false)
+                menu.tableView.layoutIfNeeded()
+                let cell = try XCTUnwrap(menu.tableView.cellForRow(at: path))
+                let button = try XCTUnwrap(cell.accessibilityElements?.first as? UIButton)
+                let indicator = try XCTUnwrap(button.subviews.compactMap { $0 as? UIImageView }.first { $0.image != nil })
+                XCTAssertEqual(button.accessibilityValue, value)
+                XCTAssertTrue(button.showsMenuAsPrimaryAction && button.isEnabled)
+                XCTAssertGreaterThanOrEqual(button.bounds.height, 44)
+                let symbol = indicator.alignmentRect(forFrame: indicator.frame)
+                XCTAssertGreaterThan(symbol.width, 0)
+                XCTAssertEqual(symbol.width, indicator.intrinsicContentSize.width, accuracy: 1, value)
+                XCTAssertEqual(symbol.height, indicator.intrinsicContentSize.height, accuracy: 1, value)
+                let label = try XCTUnwrap(descendants(button).compactMap { $0 as? UILabel }.first { $0.text == value })
+                XCTAssertLessThanOrEqual(label.convert(label.bounds, to: button).maxX, indicator.frame.minX)
+            }
+            if category == .large {
+                let frame = CGRect(origin: .zero, size: CGSize(width: CGFloat(width), height: menu.tableView.contentSize.height))
+                let image = UIGraphicsImageRenderer(bounds: frame).image { menu.view.layer.render(in: $0.cgContext) }
+                let sample = XCTAttachment(image: image)
+                sample.name = "display-picker-dark"
+                sample.lifetime = .keepAlways
+                add(sample)
+            }
+        }
+    }
     func testSelectedDisplayNameWrapsOnSmallPhoneAtAccessibilitySize() throws {
-        let picker = CompanionVNCDisplayPicker()
-        picker.displays = [["id": 1, "title": "Display 1", "x": 0, "y": 0, "width": 0.5, "height": 1, "pixelWidth": 1920, "pixelHeight": 1080],
-                           ["id": 2, "title": "Display 2", "x": 0.5, "y": 0, "width": 0.5, "height": 1, "pixelWidth": 1920, "pixelHeight": 1080]]
-        picker.selectedID = 2
+        let picker = CompanionVNCMenu()
+        let choices = [["title": "Display 2", "symbol": "display", "selected": true] as [String: Any]]
+        picker.sections = [["title": "Screen Sharing", "items": [
+            ["kind": "displays", "title": "Monitor", "choices": choices]
+        ]]]
         picker.loadViewIfNeeded(); picker.view.frame = CGRect(x: 0, y: 0, width: 375, height: 667)
         picker.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
         picker.tableView.reloadData(); picker.view.layoutIfNeeded()
-        let cell = try XCTUnwrap(picker.tableView.cellForRow(at: IndexPath(row: 1, section: 0)))
+        let cell = try XCTUnwrap(picker.tableView.cellForRow(at: IndexPath(row: 0, section: 0)))
         let label = try XCTUnwrap(descendants(cell).compactMap { $0 as? UILabel }.first { $0.text == "Display 2" })
         XCTAssertEqual(label.numberOfLines, 0)
         let needed = label.sizeThatFits(CGSize(width: label.bounds.width, height: .greatestFiniteMagnitude))
         XCTAssertGreaterThan(label.bounds.width, 0)
         XCTAssertGreaterThanOrEqual(label.bounds.height + 1, needed.height)
-        XCTAssertEqual(cell.accessoryType, .checkmark)
+        XCTAssertEqual((cell.accessibilityElements?.first as? UIButton)?.accessibilityValue, "Display 2")
     }
 }

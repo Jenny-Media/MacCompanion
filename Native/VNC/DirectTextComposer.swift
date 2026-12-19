@@ -56,14 +56,14 @@ struct DirectComposedText: Equatable {
 /// One connection owns a text send. Pace balanced pairs without blocking its reader.
 @MainActor final class DirectDesktopTextDelivery {
     typealias Schedule = (TimeInterval, @escaping @MainActor () -> Void) -> Void
-    let session: CompanionVNCSession
+    let session: any CompanionDesktopSession
     let batches: [[[String: Any]]]
     let current: () -> Bool
     let completion: (Bool) -> Void
     private let schedule: Schedule
     private var identifier: String?
     private var next = 0
-    init(events: [[String: Any]], session: CompanionVNCSession, current: @escaping () -> Bool,
+    init(events: [[String: Any]], session: any CompanionDesktopSession, current: @escaping () -> Bool,
          schedule: @escaping Schedule = { delay, action in
              DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: action)
          }, completion: @escaping (Bool) -> Void) {
@@ -303,7 +303,7 @@ typealias DirectTextDeliveryCompletion = (DirectTextDeliveryStatus, String?) -> 
     @objc static func desktopEvents(_ text: String) -> [[String: Any]] {
         (try? DirectComposedText(text, mode: .desktop))?.desktopEvents ?? []
     }
-    @objc static func sendDesktopText(_ text: String, session: CompanionVNCSession,
+    @objc static func sendDesktopText(_ text: String, session: any CompanionDesktopSession,
                                      current: @escaping () -> Bool, completion: @escaping (Bool) -> Void) -> Bool {
         guard current(), DirectAppLockV1.shared.canAccess,
               let prepared = try? DirectComposedText(text, mode: .desktop) else { return false }

@@ -19,6 +19,27 @@
 static const CGFloat DesktopCanvasMargin = 8;
 static const CGFloat DesktopToolbarBottomMargin = 4;
 
+typedef NS_ENUM(NSInteger, DesktopRotationPhase) {
+    DesktopRotationInactive,
+    DesktopRotationAwaitingSpace,
+    DesktopRotationOffered,
+};
+
+typedef NS_ENUM(NSInteger, DesktopPane) { DesktopFlat, DesktopBook, DesktopTabletop };
+typedef struct {
+    CGSize size;
+    DesktopPane pane;
+    NSInteger preset;
+} DesktopWorkspace;
+
+static BOOL DesktopWorkspaceResized(DesktopWorkspace from, DesktopWorkspace to) {
+    // A quarter turn only swaps the axes. Ignore small safe-area adjustments.
+    CGFloat shorter = MIN(from.size.width, from.size.height), longer = MAX(from.size.width, from.size.height);
+    return from.pane != to.pane
+        || fabs(MIN(to.size.width, to.size.height) - shorter) >= shorter * .12
+        || fabs(MAX(to.size.width, to.size.height) - longer) >= longer * .12;
+}
+
 static CGRect CompanionVNCNormalizedDisplayRect(NSDictionary *display) {
     return CGRectMake([display[@"x"] doubleValue], [display[@"y"] doubleValue],
         [display[@"width"] doubleValue], [display[@"height"] doubleValue]);
@@ -42,7 +63,19 @@ static CGRect CompanionVNCNormalizedDisplayRect(NSDictionary *display) {
 
 @interface CompanionVNCDesktopOverview : UIView
 @property CGRect visiblePortion;
+@property UIImage *preview;
 @property CGSize desktopSize;
+@end
+
+// Leave the preview and status text transparent to the desktop's gestures.
+@interface CompanionVNCVisibilityBadge : UIVisualEffectView
+@property UIButton *fit;
+@end
+@implementation CompanionVNCVisibilityBadge
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    return !self.fit.hidden && self.fit.enabled
+        && [self.fit pointInside:[self.fit convertPoint:point fromView:self] withEvent:event];
+}
 @end
 
 @implementation CompanionVNCDesktopOverview
@@ -57,7 +90,8 @@ static CGRect CompanionVNCNormalizedDisplayRect(NSDictionary *display) {
     CGRect area = CGRectMake(desktop.origin.x + visible.origin.x * size.width, desktop.origin.y + visible.origin.y * size.height,
         visible.size.width * size.width, visible.size.height * size.height);
     [[UIColor.whiteColor colorWithAlphaComponent:.16] setFill]; UIRectFill(desktop);
-    [[UIColor.whiteColor colorWithAlphaComponent:.85] setFill]; UIRectFill(area);
+    [self.preview drawInRect:desktop];
+    [[UIColor.whiteColor colorWithAlphaComponent:self.preview ? .40 : .85] setFill]; UIRectFill(area);
     [[UIColor.whiteColor colorWithAlphaComponent:.55] setStroke]; [[UIBezierPath bezierPathWithRect:desktop] stroke];
 }
 @end
@@ -69,6 +103,11 @@ static CGRect CompanionVNCNormalizedDisplayRect(NSDictionary *display) {
 @property NSInteger targetPreset, previousPreset, fallbackFromPreset;
 @property CGSize fallbackPixels;
 @property BOOL fullRestart;
+@property(nonatomic, copy) NSDictionary *monitorTarget;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+@property BOOL requiresVerifiedVirtualLayout;
+@property BOOL protectedSwitch;
+#endif
 @property NSUInteger attempts, outcome, cleanupRemaining, recoveryAttempts;
 @property NSMutableArray<NSNumber *> *observedLayouts;
 @property NSUInteger verificationGeneration;
@@ -127,13 +166,22 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     CompanionVNCDisplayConfirmationSwitchMode,
     CompanionVNCDisplayConfirmationInputOnly,
     CompanionVNCDisplayConfirmationResize,
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    CompanionVNCDisplayConfirmationVideoSize,
+#endif
 };
 
 @interface CompanionVNCDisplayConfirmation : NSObject
 @property CompanionVNCDisplayConfirmationKind kind;
 @property NSInteger targetPreset;
-@property(nonatomic, weak) CompanionVNCSession *owner;
+@property(nonatomic, weak) id<CompanionDesktopSession> owner;
 @property(nonatomic, weak) UIAlertController *alert;
+@property CGSize targetPixels;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+@property CGSize confirmedViewport;
+@property BOOL warnedFiles, interrupted, confirmingPhysicalScreen;
+@property(nonatomic, copy) NSDictionary *monitorTarget;
+#endif
 @end
 
 @implementation CompanionVNCDisplayConfirmation
@@ -143,6 +191,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 
 @property UITextField *host, *username, *password;
 @property DirectDesktopLoginState *credentialState;
+@property(nonatomic, copy) NSString *attemptUsername;
 @property UIViewController *recoveryController;
 @property NSInteger recoveryStage;
 @property BOOL macSaveFailureVisible;
@@ -156,15 +205,15 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 @property DirectConnectionProgressState *connectionProgress;
 @property NSObject *loginPanelOwner;
 @property UIStackView *saveLoginRow;
-@property UIStackView *loginFields, *progressRow, *keyRow;
+@property UIStackView *loginFields, *loginNotice, *progressRow, *keyRow;
 @property UIStackView *loginIntro, *loginIdentity, *credentialColumns;
 @property UIStackView *loginActions;
 @property CGFloat loginProgressHeight;
 @property UILabel *loginSubtitle;
 @property UILabel *loginPurpose;
-@property UIButton *loginDetails;
-@property UILabel *loginDetailsText;
-@property BOOL loginDetailsExpanded;
+@property DesktopLoginDetails *loginDetailsModel;
+@property UIView *loginDetails;
+@property(nonatomic, weak) UIViewController *connectionSheet;
 @property UIButton *loginClose, *loginCancel;
 @property UIImageView *loginIcon;
 @property NSLayoutConstraint *loginIconHeight, *loginIconWidth, *loginTop, *loginBottom, *loginMaxWidth;
@@ -200,6 +249,16 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 @property CompanionVNCDisplayHandoff *displayHandoff;
 @property NSInteger lateDesktopSizePreset;
 @property CompanionVNCDisplayConfirmation *displayConfirmation;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+@property CompanionVNCDisplayConfirmation *closingVideo;
+@property UIImageView *resizePreview;
+@property CompanionVNCDisplayConfirmation *approvedVideoChange;
+@property(nonatomic, readwrite) NSInteger freshVideoPreset;
+@property(nonatomic, readwrite) BOOL freshVideoMirror;
+@property BOOL replacingPendingSession;
+@property NSInteger interruptedVideoStage;
+@property BOOL waitingForInterruptedReturn;
+#endif
 @property BOOL restoringStreamViewport;
 @property BOOL immersiveChrome;
 @property CGPoint trackpadTranslation;
@@ -249,6 +308,10 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 @property NSUInteger textGeneration;
 @property NSDictionary *selectedDisplay;
 @property UIImage *lastFramebuffer;
+@property id<CompanionDesktopVideoSurface> videoSurface;
+@property NSObject *videoBinding;
+@property CALayer *videoCover;
+@property CFTimeInterval nextPreviewTime;
 @property CGRect activeCrop, smartWindow;
 @property CGSize previousCanvasSize;
 @property CGFloat keyboardOverlap, keyboardSavedRatio, keyboardLayoutRatio;
@@ -261,11 +324,11 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 @property CompanionVNCRecoveryPhase recoveryPhase;
 @property(nonatomic, readonly) BOOL checkingResume, reconnectWhenReady;
 @property BOOL exited, restoreViewportPending, inputInactive, awaitingReplacementLayout;
-@property(nonatomic, weak) CompanionVNCSession *backgroundRetiredVirtualSource;
+@property(nonatomic, weak) id<CompanionDesktopSession> backgroundRetiredVirtualSource;
 @property UIImage *pendingRestorationFrame;
 @property NSUInteger statusGeneration;
 @property UIStackView *statusRow;
-@property UIVisualEffectView *desktopVisibilityBadge;
+@property CompanionVNCVisibilityBadge *desktopVisibilityBadge;
 @property UILabel *desktopVisibilityLabel;
 @property CompanionVNCDesktopOverview *desktopOverview;
 @property CGRect lastVisibilityDesktopCrop;
@@ -275,8 +338,12 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 @property NSUInteger desktopVisibilityGeneration;
 @property BOOL desktopVisibilityZooming;
 @property UIButton *desktopRotationButton;
-@property NSInteger lastDeviceOrientationPreset, desktopRotationPreset;
+@property UIButton *dismissRotationButton;
+@property NSInteger desktopRotationPreset;
+@property DesktopWorkspace lastDesktopWorkspace, resizeOrigin;
+@property BOOL desktopWorkspaceResize;
 @property NSUInteger desktopRotationGeneration;
+@property DesktopRotationPhase desktopRotationPhase;
 @property UIVisualEffectView *statusBackdrop;
 @property UIActivityIndicatorView *statusSpinner;
 @property NSDictionary *latestCounters;
@@ -285,7 +352,6 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 @property CGSize resumeCropSize;
 @property CGFloat resumeZoomRatio;
 @property CGPoint resumeCenter;
-@property(nonatomic, weak) CompanionVNCDisplayPicker *displayPicker;
 @property CompanionVNCTextReview *textReview;
 @property NSNumber *deferredTextReviewFailure;
 @property NSNumber *deferredDisplayFailure;
@@ -300,6 +366,13 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 @property NSUInteger diagnosticGeneration, diagnosticWrites;
 @property NSDictionary *diagnosticFlags;
 @property(nonatomic, copy) NSDictionary *lastConnectionFailure;
+- (BOOL)hasDesktopContent;
+- (BOOL)hasRenderedDesktop;
+- (BOOL)currentFrameReady;
+- (void)retireVideoSurface;
+- (void)detachVideoOwner;
+- (void)updateVideoSurface:(id<CompanionDesktopVideoSurface>)surface;
+- (void)revealPendingVideoIfReady;
 - (BOOL)composedTextAvailable;
 - (BOOL)sessionKeyInputAvailable;
 - (BOOL)remotePointerInputAvailable;
@@ -314,6 +387,12 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (void)discardRequestedDesktopSize:(NSInteger)preset;
 - (void)retireSessionMenu;
 - (BOOL)acceptDisplayModeConfirmation:(CompanionVNCDisplayConfirmation *)confirmation;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+- (id<CompanionDesktopVideoRecovery>)protectedVideo;
+- (UIAlertController *)videoSizeConfirmation:(NSInteger)preset pixels:(CGSize)pixels rotation:(BOOL)rotation;
+- (void)finishVideoChange:(CompanionVNCDisplayConfirmation *)change released:(BOOL)released;
+- (BOOL)beginVideoChange:(CompanionVNCDisplayConfirmation *)change;
+#endif
 @end
 
 @implementation CompanionVNCViewer
@@ -346,11 +425,18 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         self.awaitingReplacementLayout = NO;
         UIImage *pending = self.pendingRestorationFrame; self.pendingRestorationFrame = nil;
         if (pending) [self frame:pending];
+        else if (self.videoSurface) [self updateVideoSurface:self.videoSurface];
         return;
     }
-    [self updateDisplayPicker];
     [self restoreSavedDisplay];
     if (self.selectedDisplay) {
+        if (self.displayHandoff.monitorTarget) {
+            // The new layout arrives before its first framebuffer. Do not
+            // discard a valid target by comparing it to the previous image.
+            if (![self localMonitorLayoutAvailable] && self.displayViews.count &&
+                [CompanionVNCDisplayPicker displayForTarget:self.displayHandoff.monitorTarget inDisplays:self.displayViews]) return;
+            [self applyMonitorTarget]; return;
+        }
         NSDictionary *replacement = nil;
         for (NSDictionary *display in self.displayViews) {
             if ([display[@"id"] isEqual:self.selectedDisplay[@"id"]]) { replacement = display; break; }
@@ -386,6 +472,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self prepareConnection];
     __weak CompanionVNCViewer *weak = self;
     self.remoteKeyboard = [[CompanionVNCKeyboard alloc] initWithEvents:^(NSArray<NSDictionary *> *events) {
+        if (events.count) [weak hideDesktopRotationShortcut];
         if (weak.admittingCustomKey) weak.keyGroupAccepted = [weak sessionKeyInputAvailable] && [weak.session tryKeyEvents:events];
         else if (weak && weak.foreground && !weak.inputInactive && !weak.exited && !weak.checkingResume && !weak.restoreViewportPending)
             [weak.session keyEvents:events]; // Ordinary system commits retain explicit overflow/failure handling.
@@ -423,7 +510,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.desktopOverview = [CompanionVNCDesktopOverview new];
     self.desktopOverview.backgroundColor = UIColor.clearColor;
     self.desktopOverview.accessibilityElementsHidden = YES;
-    self.desktopVisibilityBadge = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark]];
+    self.desktopVisibilityBadge = [[CompanionVNCVisibilityBadge alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark]];
     self.desktopVisibilityBadge.layer.borderWidth = 1;
     self.desktopVisibilityBadge.layer.borderColor = [UIColor.whiteColor colorWithAlphaComponent:.2].CGColor;
     self.desktopVisibilityBadge.clipsToBounds = YES;
@@ -431,6 +518,16 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.desktopVisibilityBadge.hidden = YES;
     [self.desktopVisibilityBadge.contentView addSubview:self.desktopOverview];
     [self.desktopVisibilityBadge.contentView addSubview:self.desktopVisibilityLabel];
+    UIButtonConfiguration *fitStyle = UIButtonConfiguration.plainButtonConfiguration;
+    fitStyle.title = @"Fit";
+    fitStyle.baseForegroundColor = [UIColor colorWithRed:.63 green:.84 blue:1 alpha:1];
+    fitStyle.contentInsets = NSDirectionalEdgeInsetsMake(0, 10, 0, 10);
+    UIButton *fit = [UIButton buttonWithConfiguration:fitStyle primaryAction:nil];
+    fit.accessibilityLabel = @"Fit to Window";
+    fit.accessibilityIdentifier = @"desktop-viewport-fit";
+    [fit addTarget:self action:@selector(fitCroppedDesktop) forControlEvents:UIControlEventTouchUpInside];
+    self.desktopVisibilityBadge.fit = fit;
+    [self.desktopVisibilityBadge.contentView addSubview:fit];
     self.desktopRotationButton = [UIButton buttonWithType:UIButtonTypeSystem];
     UIButtonConfiguration *rotationStyle = UIButtonConfiguration.plainButtonConfiguration;
     UIBackgroundConfiguration *rotationBackground = UIBackgroundConfiguration.clearConfiguration;
@@ -450,6 +547,14 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.desktopRotationButton.accessibilityIdentifier = @"desktop-rotation-shortcut";
     self.desktopRotationButton.hidden = YES;
     [self.desktopRotationButton addTarget:self action:@selector(confirmDesktopRotationShortcut) forControlEvents:UIControlEventTouchUpInside];
+    UIButtonConfiguration *closeStyle = [rotationStyle copy];
+    closeStyle.image = [UIImage systemImageNamed:@"xmark"];
+    closeStyle.contentInsets = NSDirectionalEdgeInsetsZero;
+    self.dismissRotationButton = [UIButton buttonWithConfiguration:closeStyle primaryAction:nil];
+    self.dismissRotationButton.accessibilityLabel = @"Dismiss display suggestion";
+    self.dismissRotationButton.accessibilityIdentifier = @"desktop-rotation-dismiss";
+    self.dismissRotationButton.hidden = YES;
+    [self.dismissRotationButton addTarget:self action:@selector(hideDesktopRotationShortcut) forControlEvents:UIControlEventTouchUpInside];
     self.connect = [self button:@"Connect" action:@selector(connectionAction)];
     self.pan = [self button:@"Pointer" action:@selector(chooseInputMode)];
     self.controls = [CompanionVNCControls new]; self.controls.translatesAutoresizingMaskIntoConstraints = NO;
@@ -458,6 +563,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.controls.actionHandler = ^(NSDictionary *action) { [weak performControlAction:action]; };
     self.controls.categoryActions = RemoteMacControls.navigationItems;
     self.controls.openingHandler = ^{
+        [weak hideDesktopRotationShortcut];
         [weak.remoteControls closeVolumePanel];
         [weak retirePointerForMenu];
         if (weak.quickActionsProvider) weak.quickActions = weak.quickActionsProvider(weak.inputOnly);
@@ -500,6 +606,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.fallbackCursor.strokeColor = UIColor.whiteColor.CGColor; self.fallbackCursor.lineWidth = 1.5;
     [self.cursorIndicator.layer addSublayer:self.fallbackCursor];
     self.click = [[CompanionVNCTapGesture alloc] initWithTarget:self action:@selector(clickAt:)];
+    self.click.delegate = self;
     self.drag = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(dragAt:)];
     self.drag.maximumNumberOfTouches = 1;
     self.hold = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(holdAt:)];
@@ -619,15 +726,12 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.progressRow = [[UIStackView alloc] initWithArrangedSubviews:@[self.spinner, self.progressLabel, self.attemptAddressLabel]];
     self.progressRow.axis = UILayoutConstraintAxisVertical; self.progressRow.alignment = UIStackViewAlignmentCenter; self.progressRow.spacing = 16;
     self.progressRow.layoutMarginsRelativeArrangement = YES; self.progressRow.layoutMargins = UIEdgeInsetsMake(24,0,24,0);
-    self.loginDetails = [self button:@"Connection Details" action:@selector(showLoginDetails)];
-    self.loginDetails.accessibilityIdentifier = @"mac-login-details";
-    self.loginDetails.backgroundColor = UIColor.clearColor; self.loginDetails.tintColor = UIColor.secondaryLabelColor; self.loginDetails.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
-    [self.loginDetails setImage:[UIImage systemImageNamed:@"chevron.down"] forState:UIControlStateNormal];
-    self.loginDetailsText = [UILabel new]; self.loginDetailsText.numberOfLines = 0;
-    self.loginDetailsText.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
-    self.loginDetailsText.adjustsFontForContentSizeCategory = YES;
-    self.loginDetailsText.textColor = UIColor.secondaryLabelColor; self.loginDetailsText.hidden = YES;
-    self.login = [[UIStackView alloc] initWithArrangedSubviews:@[self.loginIntro, self.progressRow, self.loginFields, actions, self.loginDetails, self.loginDetailsText]];
+    // Inserting a notice after a hidden progress row can leave both the
+    // notice and the heading pinned to the top of the credential fields.
+    self.loginNotice = [UIStackView new];
+    self.loginNotice.axis = UILayoutConstraintAxisVertical;
+    self.loginNotice.hidden = YES;
+    self.login = [[UIStackView alloc] initWithArrangedSubviews:@[self.loginIntro, self.loginNotice, self.progressRow, self.loginFields, actions]];
     self.login.axis = UILayoutConstraintAxisVertical; self.login.spacing = 18;
     self.login.layoutMargins = UIEdgeInsetsMake(22, 22, 22, 22); self.login.layoutMarginsRelativeArrangement = YES;
     if (!self.connectionPanelHost) [DirectConnectionBridge styleCard:self.login];
@@ -655,6 +759,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.loginContentTop = [self.login.topAnchor constraintEqualToAnchor:self.loginScroll.contentLayoutGuide.topAnchor constant:12];
     self.toolbarBottom = [toolbar.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-DesktopToolbarBottomMargin];
     [self.view addSubview:self.desktopVisibilityBadge]; [self.view addSubview:self.desktopRotationButton];
+    [self.view addSubview:self.dismissRotationButton];
     [self.view addSubview:self.statusBackdrop]; [self.view addSubview:self.controls];
     self.canvasToolbarBottom = [self.canvas.bottomAnchor constraintEqualToAnchor:toolbar.topAnchor constant:-DesktopCanvasMargin];
     self.canvasFullscreenBottom = [self.canvas.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor];
@@ -686,6 +791,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         self.loginLeading, self.loginTrailing,
         self.loginContentTop,
         [self.login.bottomAnchor constraintEqualToAnchor:self.loginScroll.contentLayoutGuide.bottomAnchor constant:self.connectionPanelHost ? -4 : -12],
+        // scrollRectToVisible intersects the target with the content bounds.
+        // Centering the form alone leaves the content guide at zero width.
+        [self.loginScroll.contentLayoutGuide.widthAnchor constraintEqualToAnchor:self.loginScroll.frameLayoutGuide.widthAnchor],
         [self.login.centerXAnchor constraintEqualToAnchor:self.loginScroll.centerXAnchor],
         self.loginMaxWidth,
         [self.login.widthAnchor constraintLessThanOrEqualToAnchor:self.loginScroll.frameLayoutGuide.widthAnchor constant:-32]
@@ -717,6 +825,16 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         self.loginBackdrop.view.hidden = YES;
         self.saveLoginRow.hidden = self.preventsLoginRetention;
     }
+    self.loginDetailsModel = [DesktopLoginDetails new];
+    UIViewController *details = [self.loginDetailsModel controllerWithCopy:^BOOL{
+        return [weak copyFailureSummary];
+    } layoutChanged:^{ [weak loginDetailsLayoutChanged]; }];
+    UIViewController *owner = self.loginPanelContent ?: self;
+    [owner addChildViewController:details];
+    self.loginDetails = details.view;
+    self.loginDetails.hidden = YES;
+    [self.login addArrangedSubview:self.loginDetails];
+    [details didMoveToParentViewController:owner];
     self.input = [[CompanionRemoteTextInput alloc] initWithFrame:CGRectMake(0, 0, 1, 1)];
     self.input.alpha = 0.02; self.input.delegate = self;
     self.input.accessibilityLabel = @"Remote keyboard input";
@@ -750,6 +868,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 }
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
+    [self revealPendingVideoIfReady];
     if (self.waitingForAutomaticConnectionScene) [self startAutomatically];
 }
 - (NSInteger)desktopPresetForNewConnection {
@@ -772,7 +891,21 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (self.displayHandoff.active && self.displayHandoff.fullRestart) return @"Switching display mode…";
     return self.inputOnly ? @"Connecting to Trackpad & Keyboard…" : @"Connecting to Screen Sharing…";
 }
-- (NSTimeInterval)mirrorRetirementDelay { return self.displayHandoff.requiresCleanup ? 16 : 0; }
++ (NSTimeInterval)virtualDisplayReleaseDelay { return 16; }
+- (NSTimeInterval)mirrorRetirementDelay {
+    if (!self.displayHandoff.requiresCleanup) return 0;
+    // A physical monitor switch only needs the Mirror viewer release window.
+    // Virtual displays still need the full no-viewer cleanup interval.
+    return self.displayHandoff.monitorTarget ? 1 : CompanionVNCViewer.virtualDisplayReleaseDelay;
+}
+- (BOOL)beginPendingDisplayCleanupIfNeeded:(BOOL)needsPhysicalLayout {
+    if (!self.starting || self.inputOnly || !self.displayHandoff.active
+        || self.displayHandoff.phase != CompanionVNCDisplayHandoffPhaseConnecting
+        || (self.displayHandoff.targetPreset != 0 && !needsPhysicalLayout)) return NO;
+    self.displayHandoff.phase = CompanionVNCDisplayHandoffPhaseWaitingForCleanup;
+    [self.connectionProgress beginWaitingForDisplays:YES];
+    return YES;
+}
 - (BOOL)connectionForegroundAvailable { return self.foreground && !self.inputInactive && !self.exited; }
 - (void)showMirrorCleanupRemaining:(NSUInteger)seconds {
     if (!self.displayHandoff.requiresCleanup || !self.starting || !self.connectionForegroundAvailable) return;
@@ -789,6 +922,59 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self showConnectionProgress:@"Switching display mode…"];
 }
 - (void)prepareConnection {
+    [self closeConnectionSheet];
+    [self prepareConnectionWithSession:[CompanionVNCSession new]];
+}
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+- (BOOL)restartingProtectedVirtualDisplay {
+    return self.displayHandoff.active && self.displayHandoff.protectedSwitch &&
+        self.displayHandoff.previousPreset > 0 && self.displayHandoff.targetPreset > 0;
+}
+- (BOOL)switchingProtectedDisplayMode {
+    CompanionVNCDisplayConfirmation *change = self.approvedVideoChange;
+    return change && change.owner == self.session && !change.monitorTarget &&
+        change.kind != CompanionVNCDisplayConfirmationInputOnly &&
+        self.displayHandoff.fullRestart && self.displayHandoff.protectedSwitch &&
+        self.displayHandoff.targetPreset == change.targetPreset &&
+        (self.displayHandoff.previousPreset > 0) != (change.targetPreset > 0);
+}
+- (BOOL)validateVideoStartup {
+    if (!self.videoStartupCheck || self.videoStartupCheck()) return YES;
+    self.videoStartupCheck = nil;
+    [self retireDisplayModeOwner];
+    [self showConnectionFailureStage:113];
+    return NO;
+}
+- (BOOL)canReplacePendingSession:(id<CompanionDesktopSession>)session preset:(NSInteger)preset {
+    return self.connectionForegroundAvailable && !self.inputOnly && self.starting && self.session == session
+        && self.displayHandoff.active && self.displayHandoff.targetPreset == preset && preset >= 0
+        && !self.displayHandoff.resizeRequested && !self.displayHandoff.fallbackFromPreset
+        && !self.replacingPendingSession && !self.currentFrameReady;
+}
+- (BOOL)replacePendingSession:(id<CompanionDesktopSession>)session
+                  withSession:(id<CompanionDesktopSession>)next preset:(NSInteger)preset {
+    if (![self canReplacePendingSession:session preset:preset]) return NO;
+    // A protected launch must not complete on a legacy physical framebuffer
+    // without the requested virtual layout, even after switching to Standard.
+    if (self.protectedVideo && preset > 0) self.displayHandoff.requiresVerifiedVirtualLayout = YES;
+    next.deviceLandscapeViewportPixels = session.deviceLandscapeViewportPixels;
+    next.devicePortraitViewportPixels = session.devicePortraitViewportPixels;
+    // A deliberate change gets the new desktop's viewport. A prior
+    // physical monitor must not keep a virtual image waiting for its ID.
+    self.restoreViewportPending = self.awaitingReplacementLayout = NO;
+    self.resumeDisplayID = nil;
+    self.pendingRestorationFrame = nil;
+    self.replacingPendingSession = YES;
+    [self prepareConnectionWithSession:next];
+    self.replacingPendingSession = NO;
+    return self.session == next && self.connectionForegroundAvailable && self.starting;
+}
+#endif
+- (void)prepareConnectionWithSession:(id<CompanionDesktopSession>)session {
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    CompanionVNCDisplayConfirmation *approved = self.approvedVideoChange;
+    self.closingVideo = self.approvedVideoChange = nil;
+#endif
     [self retireSessionMenu];
     if (self.displayConfirmation.kind == CompanionVNCDisplayConfirmationResize) [self cancelDisplayModeConfirmation];
     [self hideDesktopRotationShortcut];
@@ -796,25 +982,44 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.lastVisibilityDesktopCrop = CGRectNull;
     self.lastVisibilityViewportSize = CGSizeZero;
     self.lastVisibilityMonitorRectsByID = nil;
-    self.lastDeviceOrientationPreset = 0;
-    [self.displayHandoff prepareReplacement];
+    self.lastDesktopWorkspace = (DesktopWorkspace){0};
+    BOOL newAttempt = YES;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    newAttempt = !self.replacingPendingSession;
+    self.videoStartupCheck = nil;
+    self.interruptedVideoStage = 0;
+    self.waitingForInterruptedReturn = NO;
+#endif
+    if (newAttempt) [self.displayHandoff prepareReplacement];
     self.backgroundRetiredVirtualSource = nil;
     self.desktopSizeRestored = self.displayHandoff.active || self.inputOnly; self.pendingDesktopSizePreset = 0; self.pendingStreamDisplayID = nil;
     self.lateDesktopSizePreset = 0;
     self.displaySelectionRejections = self.displaySelectionRejectMask = 0;
-    self.initialDisplayApplied = NO; self.restoringStreamViewport = NO;
+    // The coordinator may have reloaded a saved Standard ID. The explicit
+    // monitor intent always wins, including on a fallback or resume.
+    self.initialDisplayApplied = self.displayHandoff.monitorTarget != nil;
+    if (self.initialDisplayApplied) self.restoredDisplayID = nil;
+    self.restoringStreamViewport = NO;
     self.deferredTextReviewFailure = self.deferredDisplayFailure = nil;
     self.deferredDeviceResizePreset = 0;
     self.diagnosticGeneration++; self.diagnosticScheduled = NO; self.diagnosticFlags = nil;
     [self retireTextDraft];
     [self invalidateTextReview:NO]; self.textReviewViewportPending=NO;
-    self.session = [CompanionVNCSession new];
+    [self detachVideoOwner];
+    self.session = session;
     self.session.inputOnly = self.inputOnly;
-    if (self.view.window && !self.inputOnly) {
+    if (newAttempt && self.view.window && !self.inputOnly) {
         [self.view layoutIfNeeded];
         self.session.deviceLandscapeViewportPixels = [self deviceDesktopViewportPixelsForPreset:CompanionVNCDesktopMatchDevice];
         self.session.devicePortraitViewportPixels = [self deviceDesktopViewportPixelsForPreset:CompanionVNCDesktopPortrait];
     }
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    // The initial owner passes these raw pixels to both engines. Standard
+    // must resolve its own layout, without High Performance alignment.
+    if (newAttempt && approved && !CGSizeEqualToSize(approved.confirmedViewport, CGSizeZero)) {
+        [self captureDesktopViewportPixels:approved.confirmedViewport forPreset:approved.targetPreset];
+    }
+#endif
     CompanionVNCDisplayHandoff *handoff = self.displayHandoff;
     CompanionVNCDesktopSize requestedSize;
     if (handoff.active && CompanionVNCDesktopUsesDeviceSize((int)handoff.targetPreset)
@@ -836,14 +1041,30 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self clearCursor];
     self.latestCounters = @{};
     __weak CompanionVNCViewer *weak = self;
-    __weak CompanionVNCSession *owner = self.session;
-    self.session.frameHandler = ^(UIImage *image) { if (owner && weak.session == owner) [weak frame:image]; };
+    __weak id<CompanionDesktopSession> owner = self.session;
+    if ([session conformsToProtocol:@protocol(CompanionDesktopVideoSession)]) {
+        session.frameHandler = nil;
+        // A layer owner never consumes an image retained by a different session.
+        self.image.image = nil;
+        self.lastFramebuffer = nil;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+        id<CompanionDesktopVideoSession> video = (id)session;
+        NSObject *binding = [NSObject new];
+        self.videoBinding = binding;
+        video.videoSurfaceHandler = ^(id<CompanionDesktopVideoSurface> surface) {
+            if (owner && weak.session == owner && weak.videoBinding == binding && owner.stateHandler)
+                [weak updateVideoSurface:surface];
+        };
+#endif
+    } else {
+        self.session.frameHandler = ^(UIImage *image) { if (owner && weak.session == owner) [weak frame:image]; };
+    }
     self.session.cursorHandler = ^(UIImage *image, CGPoint hotspot, CGPoint position, BOOL known) {
         if (owner && weak.session == owner) [weak receivedCursor:image hotspot:hotspot position:position known:known];
     };
     self.session.displayLayoutHandler = ^(NSDictionary *layout) { if (owner && weak.session == owner) weak.displayLayout = layout; };
     if (!self.inputOnly && self.reconnectWhenReady) self.restoreViewportPending = YES;
-    self.awaitingReplacementLayout = self.restoreViewportPending && self.lastFramebuffer != nil && self.resumeDisplayID != nil;
+    self.awaitingReplacementLayout = self.restoreViewportPending && self.hasDesktopContent && self.resumeDisplayID != nil;
     self.pendingRestorationFrame = nil;
     if (!self.awaitingReplacementLayout) self.displayLayout = nil;
     if (self.awaitingReplacementLayout) {
@@ -856,12 +1077,36 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
             }
         });
     }
+    // A native session can report Connected again on layout and progress
+    // changes. Continue publishing freshness, but make one save decision.
+    __block BOOL deliveredReadiness = NO;
     self.session.stateHandler = ^(NSString *state, NSDictionary *stats) {
         CompanionVNCViewer *strong = weak; if (!strong || !owner || strong.session != owner) return;
         strong.latestCounters = stats;
         if (strong.exited || strong.displayHandoff.failedPreset || strong.backgroundRetiredVirtualSource == owner) return;
         if (strong.displayHandoff.resizeRequested && !strong.connectionForegroundAvailable
             && [strong.session.diagnosticCounters[@"probeInterrupted"] boolValue]) return;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+        if (!owner.running && strong.closingVideo.owner == owner && [state isEqualToString:@"Disconnected"]) {
+            [strong clearResizePreview];
+            strong.closingVideo = nil;
+        }
+        if (![strong validateVideoStartup]) return;
+        if (strong.waitingForInterruptedReturn && !owner.running && [state isEqualToString:@"Disconnected"]) {
+            // Recovery has joined the wake and close. End the SSH owner
+            // exactly once, even if foregrounding beat that completion.
+            strong.waitingForInterruptedReturn = NO;
+            [strong retireDisplayModeOwner];
+            if (strong.foreground) {
+                NSInteger stage = strong.interruptedVideoStage;
+                strong.interruptedVideoStage = 0;
+                [strong showConnectionFailureStage:stage];
+            }
+            return;
+        }
+        if (!owner.running && strong.protectedVideo && [stats[@"failureStage"] integerValue] == 142
+            && [strong deferDisplayFailureForFiles:142 workingSizePreset:0]) return;
+#endif
         if (!strong.session.running) [strong retireSessionMenu];
         [strong.connectionProgress recordNativeState:state];
         if (strong.displayHandoff.active && strong.foreground && !strong.inputInactive) [strong updateDisplayModeRestoration];
@@ -903,7 +1148,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         }
         if (strong.inputOnly && strong.session.established) [strong updateInputOnlyGeometry];
         BOOL running = strong.session.running, connected = [state isEqualToString:@"Connected"] && strong.session.connected
-            && (strong.inputOnly || (strong.lastFramebuffer != nil && !strong.restoreViewportPending)) && !strong.displayHandoff.active;
+            && (!strong.videoSurface || strong.currentFrameReady)
+            && (strong.inputOnly || (strong.hasDesktopContent && !strong.restoreViewportPending)) && !strong.displayHandoff.active;
         if (!running && ![state isEqualToString:@"Disconnected"] && [stats[@"handshakeStage"] integerValue] >= 5) {
             // Session counters contain only bounded numeric aggregates/geometry.
             // Keep one failure across replacement owners, before teardown clears it.
@@ -931,10 +1177,20 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
             strong.session.inputOnly = strong.inputOnly;
             if (strong.textSendInterrupted) [strong showTextSendWarning];
             else if (!strong.macSaveFailureVisible) { [strong clearRecovery]; strong.image.alpha = 1; }
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+            if (![strong validateVideoStartup]) return;
+            strong.videoStartupCheck = nil;
+#endif
+            BOOL firstReady = !deliveredReadiness;
+            deliveredReadiness = YES;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+            if (strong.recoveryPhase == CompanionVNCRecoveryPhaseReplacing
+                && [owner conformsToProtocol:@protocol(CompanionDesktopVideoRecovery)]) firstReady = NO;
+#endif
             [strong completeResumeReadiness];
             [strong updateCursor];
             if (strong.sessionPhaseHandler) strong.sessionPhaseHandler(@"connected");
-            if (strong.connectedHandler) strong.connectedHandler();
+            if (firstReady && strong.session == owner && strong.connectedHandler) strong.connectedHandler();
             [strong.credentialState authenticated]; [strong renderCredentialForm];
         }
         if (connected || !running) { strong.connect.enabled = YES; strong.starting = NO; }
@@ -942,6 +1198,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         [strong.connect setTitle:@"Connect" forState:UIControlStateNormal];
         UIApplication.sharedApplication.idleTimerDisabled = running;
         if (!running) {
+            [strong detachVideoOwner];
             [strong invalidateTextReview:NO];
             [strong retireTextDraft];
             [strong clearCursor]; [strong resetModifiers];
@@ -983,7 +1240,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         @"imageFrameWidth": @(self.image.frame.size.width), @"imageFrameHeight": @(self.image.frame.size.height),
         @"zoom": @(self.canvas.zoomScale), @"minimumZoom": @(self.canvas.minimumZoomScale),
         @"offsetX": @(self.canvas.contentOffset.x), @"offsetY": @(self.canvas.contentOffset.y),
-        @"canvasHidden": @(self.canvas.hidden), @"imageHidden": @(self.image.hidden), @"hasImage": @(self.image.image != nil)};
+        @"canvasHidden": @(self.canvas.hidden), @"imageHidden": @(self.image.hidden), @"hasImage": @(self.hasRenderedDesktop)};
     self.diagnosticHandler(diagnostics);
 }
 - (void)renderCredentialForm {
@@ -1002,6 +1259,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self startResuming:NO];
 }
 - (void)startResuming:(BOOL)resuming {
+    [self startResuming:resuming retryingStoppedVideo:NO];
+}
+- (void)startResuming:(BOOL)resuming retryingStoppedVideo:(BOOL)retryingStoppedVideo {
     if (self.deferredDisplayFailure) return;
     NSDictionary *login;
     if (resuming) login = [self.credentialState loginForResume];
@@ -1021,16 +1281,46 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self invalidateTextReview:NO]; self.textReviewViewportPending=NO; self.deferredTextReviewFailure=nil;
     [self retireTextDraft];
     [self clearRecovery];
-    if (!self.inputOnly && self.lastFramebuffer) { [self rememberViewport]; self.restoreViewportPending = YES; self.image.alpha = .45; }
+    if (!self.inputOnly && self.hasDesktopContent) { [self rememberViewport]; self.restoreViewportPending = YES; self.image.alpha = .45; }
     if (self.inputOnly) { self.restoreViewportPending = self.awaitingReplacementLayout = NO; self.pendingRestorationFrame = nil; }
     self.starting = YES; self.exited = NO;
-    [self.connectionProgress beginWaitingForDisplays:self.mirrorRetirementDelay > 0];
-    if (self.lastFramebuffer) [self scheduleResumeIndicator:self.displayHandoff.active && self.displayHandoff.fullRestart
+    // The form can be cleared or repopulated before the user asks to copy.
+    // Keep only the submitted account name alongside this attempt's route.
+    self.attemptUsername = login[@"username"];
+    BOOL sameParent = NO;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    sameParent = resuming && !retryingStoppedVideo && self.protectedVideo && self.approvedVideoChange.owner != self.session;
+#endif
+    if (!sameParent) [self.connectionProgress beginWaitingForDisplays:self.mirrorRetirementDelay > 0];
+    self.connectionProgress.submittedUsername = self.attemptUsername;
+    if (self.hasDesktopContent) [self scheduleResumeIndicator:self.displayHandoff.active && self.displayHandoff.fullRestart
         ? [self connectionProgressMessage] : @"Reconnecting…"];
     if (self.sessionPhaseHandler) self.sessionPhaseHandler(@"reconnecting");
     [self.view endEditing:YES]; [self.loginScroll endEditing:YES]; self.status.text = [self connectionProgressMessage];
     self.connect.enabled = NO; self.progressLabel.text = @"Contacting Mac…"; self.status.hidden = YES; [self updateConnectionChrome];
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    if (sameParent) {
+        [self scheduleResumeIndicator:@"Reconnecting…"];
+        [(id<CompanionDesktopVideoRecovery>)self.session replaceInViewer:self
+            username:login[@"username"] password:login[@"password"]];
+        return;
+    }
+    BOOL fresh = !resuming || (self.displayHandoff.fullRestart && self.displayHandoff.attempts == 0);
+    BOOL eligible = fresh && !self.inputOnly && self.displayHandoff.active
+        && !self.displayHandoff.fallbackFromPreset && !self.displayHandoff.recoveryAttempts
+        && !self.reconnectWhenReady;
+    NSDictionary *monitor = self.displayHandoff.monitorTarget;
+    self.freshVideoMirror = eligible && self.displayHandoff.targetPreset == 0 && (!monitor || [monitor[@"main"] boolValue]);
+    self.freshVideoPreset = eligible ? self.displayHandoff.targetPreset : 0;
+#endif
+    // A protected resume above reuses the same SSH parent. A new opener must
+    // supply its own peer, even when the requested hostname hasn't changed.
+    self.connectionPeerIP = nil;
     if (self.connectHandler) self.connectHandler(login[@"username"], login[@"password"], self.credentialState.remember);
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    self.freshVideoPreset = 0;
+    self.freshVideoMirror = NO;
+#endif
 }
 - (void)connectionAction {
     if (!self.session.running && !self.starting) {
@@ -1039,32 +1329,35 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         else [self start];
     }
 }
-- (void)showLoginDetails {
-    [self.loginPanelContent.view layoutIfNeeded]; [self.view layoutIfNeeded];
-    void (^update)(void) = ^{
-        self.loginDetailsExpanded = !self.loginDetailsExpanded;
-        [self updateConnectionChrome];
-        [self.loginPanelContent.view layoutIfNeeded]; [self.view layoutIfNeeded];
-    };
-    if (UIAccessibilityIsReduceMotionEnabled()) update();
-    else [UIView animateWithDuration:.22 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseInOut animations:update completion:nil];
+- (void)updateLoginPanelHeight {
+    if (!self.connectionPanelHost) return;
+    CGFloat width = MIN(520, MAX(0, self.loginPanelContent.view.bounds.size.width - 32));
+    if (width > 0) {
+        CGSize fitting = [self.login systemLayoutSizeFittingSize:CGSizeMake(width, UILayoutFittingCompressedSize.height) withHorizontalFittingPriority:UILayoutPriorityRequired verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
+        CGSize footer = [self.loginActions systemLayoutSizeFittingSize:CGSizeMake(width, UILayoutFittingCompressedSize.height) withHorizontalFittingPriority:UILayoutPriorityRequired verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
+        [self.connectionPanelHost setContentHeight:ceil(fitting.height + footer.height + 16) owner:self.loginPanelOwner];
+    }
+}
+- (void)loginDetailsLayoutChanged {
+    if (self.loginDetails.hidden || self.login.hidden || !self.loginDetails.window) return;
+    [self updateLoginPanelHeight];
+    if (self.loginDetailsModel.expanded) {
+        [self.loginScroll layoutIfNeeded];
+        CGRect rect = [self.loginDetails convertRect:self.loginDetails.bounds toView:self.loginScroll];
+        rect.size.height += 8;
+        rect.size.height = MIN(rect.size.height, self.loginScroll.bounds.size.height);
+        [self.loginScroll scrollRectToVisible:rect animated:!UIAccessibilityIsReduceMotionEnabled()];
+    }
 }
 - (nullable NSString *)activeConnectionAddress {
     return self.session.connected ? self.connectionProgress.routeAddress : nil;
 }
-- (NSString *)configuredConnectionDetails {
-    NSMutableArray<NSString *> *lines = [NSMutableArray new];
-    NSString *activeAddress = [self activeConnectionAddress];
-    [self.connectionAddresses enumerateObjectsUsingBlock:^(NSString *address, NSUInteger index, BOOL *stop) {
-        NSString *label = [address isEqualToString:activeAddress] ? @"In use" : (index == 0 ? @"Preferred address" : @"Fallback address");
-        [lines addObject:[NSString stringWithFormat:@"%@: %@", label, address]];
-    }];
-    [lines addObject:[NSString stringWithFormat:@"Remote Login · SSH: %ld", (long)self.sshPort]];
-    [lines addObject:[NSString stringWithFormat:@"Screen Sharing: %ld", (long)self.servicePort]];
-    [lines addObject:@"Server identity is verified before login."];
-    return [lines componentsJoinedByString:@"\n"];
+- (void)loginEdited {
+    self.attemptUsername = nil; self.connectionProgress.submittedUsername = nil; self.connectionPeerIP = nil;
+    [self.credentialState discardSessionRecovery];
+    [self.credentialState editWithUsername:self.username.text ?: @"" password:self.password.text ?: @"" remember:self.remember.on];
+    [self clearRecovery]; self.progressLabel.text = @""; [self updateConnectionChrome];
 }
-- (void)loginEdited { [self.credentialState discardSessionRecovery]; [self.credentialState editWithUsername:self.username.text ?: @"" password:self.password.text ?: @"" remember:self.remember.on]; [self clearRecovery]; self.progressLabel.text = @""; [self updateConnectionChrome]; }
 - (void)showMacs {
     if (self.requestExitHandler && self.requestExitHandler()) return;
     if (self.session.connected) CompanionVNCPlayInterfaceFeedback(@"end");
@@ -1080,6 +1373,14 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self loginEdited]; [self refreshAccessEditing];
 }
 - (void)stopViewer {
+    [self closeConnectionSheet];
+    self.attemptUsername = nil; self.connectionProgress.submittedUsername = nil; self.connectionPeerIP = nil;
+    [self.loginDetailsModel reset:nil];
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    self.closingVideo = self.approvedVideoChange = nil;
+    self.videoStartupCheck = nil;
+    self.interruptedVideoStage = 0;
+#endif
     [self retireSessionMenu];
     [self cancelDisplayModeConfirmation];
     self.displayHandoff = [CompanionVNCDisplayHandoff new];
@@ -1099,6 +1400,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self updateTrackpadFeedback];
     [self clearCursor];
     [self.view endEditing:YES]; [self.loginScroll endEditing:YES]; [self.session stop]; [self resetModifiers];
+    [self detachVideoOwner];
     self.image.image = nil; self.lastFramebuffer = nil; self.activeCrop = CGRectNull;
     UIApplication.sharedApplication.idleTimerDisabled = NO;
 }
@@ -1106,10 +1408,12 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.macSaveFailureVisible = NO;
     self.recoveryStage = 0;
     self.loginIssueDetails = nil;
+    [self.loginDetailsModel reset:nil];
     if (!self.recoveryController) return;
     [self.recoveryController willMoveToParentViewController:nil];
-    [self.login removeArrangedSubview:self.recoveryController.view];
-    [self.recoveryController.view removeFromSuperview]; [self.recoveryController removeFromParentViewController];
+    [self.recoveryController.view removeFromSuperview];
+    self.loginNotice.hidden = YES;
+    [self.recoveryController removeFromParentViewController];
     self.recoveryController = nil; [self.recoveryPanel removeFromSuperview]; self.recoveryPanel = nil;
 }
 - (void)showRecoveryController:(UIViewController *)controller overFrame:(BOOL)overFrame {
@@ -1118,6 +1422,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (void)showRecoveryController:(UIViewController *)controller overFrame:(BOOL)overFrame stage:(NSInteger)stage details:(NSString *)details {
     [self clearRecovery]; self.recoveryController = controller;
     self.recoveryStage = stage; self.loginIssueDetails = details;
+    if (!overFrame && details.length) [self.loginDetailsModel reset:self.connectionSnapshot];
     UIViewController *parent = !overFrame && self.connectionPanelHost ? self.loginPanelContent : self;
     [parent addChildViewController:controller];
     controller.view.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1148,7 +1453,11 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
             [controller.view.topAnchor constraintEqualToAnchor:panel.contentLayoutGuide.topAnchor],
             [controller.view.bottomAnchor constraintEqualToAnchor:panel.contentLayoutGuide.bottomAnchor],
             [controller.view.widthAnchor constraintEqualToAnchor:panel.frameLayoutGuide.widthAnchor]]];
-    } else { self.login.hidden = NO; [self.login insertArrangedSubview:controller.view atIndex:2]; }
+    } else {
+        self.login.hidden = NO;
+        [self.loginNotice addArrangedSubview:controller.view];
+        self.loginNotice.hidden = NO;
+    }
     [controller didMoveToParentViewController:parent]; self.progressLabel.text = @""; self.status.hidden = YES;
     [self updateConnectionChrome];
 }
@@ -1160,16 +1469,43 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (self.connectionPanelHost && !self.login.hidden) [self.connectionPanelHost presentSecondary:guide];
     else if (!self.presentedViewController) [self presentViewController:guide animated:YES completion:nil];
 }
+- (DesktopStartupWait)startupWaitForStage:(NSInteger)stage {
+    if (stage == 110) return self.connectionProgress.sshStartupWait;
+    // A lifecycle interruption may also report 102. Only classify a timeout
+    // recorded by this Standard owner, never a previous attempt's diagnostics.
+    if (stage != 102 || self.hasDesktopContent || ![self.session isKindOfClass:CompanionVNCSession.class])
+        return DesktopStartupWaitUnknown;
+    NSDictionary *stats = self.session.diagnosticCounters;
+    if ([stats[@"failureStage"] integerValue] != stage || [stats[@"presentedFrames"] integerValue] > 0)
+        return DesktopStartupWaitUnknown;
+    if (![stats[@"layoutCount"] integerValue] && self.session.prioritizeVirtualDisplayHandoff)
+        return DesktopStartupWaitLayout;
+    if ([stats[@"layoutCount"] integerValue] > 0 &&
+        (![stats[@"layoutWidth"] isEqual:stats[@"framebufferWidth"]] ||
+         ![stats[@"layoutHeight"] isEqual:stats[@"framebufferHeight"]])) return DesktopStartupWaitSize;
+    NSUInteger expected = [stats[@"baselineExpectedPixels"] unsignedIntegerValue];
+    NSUInteger received = [stats[@"baselineReceivedPixels"] unsignedIntegerValue];
+    if (!expected || received > expected) return DesktopStartupWaitUnknown;
+    if (!received) return DesktopStartupWaitFirstPixels;
+    return received < expected ? DesktopStartupWaitRemainingPixels : DesktopStartupWaitPresentation;
+}
 - (void)showRecoveryStage:(NSInteger)stage {
+    [self closeConnectionSheet];
     __weak CompanionVNCViewer *weak = self;
-    BOOL hadFrame = self.lastFramebuffer != nil;
+    BOOL hadFrame = self.hasDesktopContent;
     NSInteger port = (stage == 10 || stage == 11 || (stage >= 110 && stage <= 115)) ? self.sshPort ?: 22 : self.servicePort ?: 5900;
-    UIViewController *card = [DirectRecoveryBridgeV1 desktopWithStage:stage hadFrame:hadFrame port:port textInterrupted:self.textSendInterrupted retry:^{
+    DesktopStartupWait wait = [self startupWaitForStage:stage];
+    UIViewController *card = [DirectRecoveryBridgeV1 desktopWithStage:stage hadFrame:hadFrame port:port startupWait:wait textInterrupted:self.textSendInterrupted snapshot:[self connectionSnapshotForStage:@(stage)] copySummary:^BOOL{
+        return weak.recoveryStage == stage && [weak copyFailureSummary];
+    } retry:^{
         if (weak.displayHandoff.failedPreset) [weak restartDisplayModePreset:weak.displayHandoff.failedPreset.integerValue];
         else [weak start];
     } edit:^{ [weak editRecoveryLogin]; } verify:^{ [weak showRecoveryVerification]; }];
-    NSString *details = [DirectRecoveryBridgeV1 desktopDetailsWithStage:stage hadFrame:hadFrame port:port];
+    NSString *details = [DirectRecoveryBridgeV1 desktopDetailsWithStage:stage hadFrame:hadFrame port:port startupWait:wait];
     [self showRecoveryController:card overFrame:hadFrame stage:stage details:details];
+}
+- (void)recordRoute:(NSString *)address outcome:(CompanionVNCRouteResult)outcome elapsedMS:(NSInteger)elapsedMS {
+    [self.connectionProgress recordRoute:address outcome:outcome elapsedMS:elapsedMS];
 }
 - (void)showAttemptingAddress:(NSString *)address {
     [self.connectionProgress recordRouteAddress:address];
@@ -1190,6 +1526,10 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (void)showConnectionFailure { [self showConnectionFailureStage:0]; }
 - (void)showConnectionFailureStage:(NSInteger)stage {
     if (self.exited) return;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    self.videoStartupCheck = nil;
+#endif
+    [self detachVideoOwner];
     if (self.displayHandoff.active) {
         NSMutableDictionary *failure = [self.session.diagnosticCounters mutableCopy] ?: [NSMutableDictionary new];
         failure[@"displayModeTargetPreset"] = @(self.displayHandoff.targetPreset); failure[@"displayModeFailureStage"] = @(stage);
@@ -1210,6 +1550,12 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.starting = NO; [self advanceRecoveryTo:CompanionVNCRecoveryPhaseIdle]; self.statusGeneration++; self.awaitingReplacementLayout = NO; self.pendingRestorationFrame = nil; self.restoreViewportPending = NO;
     if (self.sessionPhaseHandler) self.sessionPhaseHandler(@"ended");
     [self clearCursor]; [self resetModifiers]; self.connect.enabled = YES;
+    // A disconnect can cancel the release callback before it presents the
+    // review. Only an attached review has a Back action to reveal recovery.
+    if (self.textReview && !self.textReview.presentingViewController
+        && ![self.navigationController.viewControllers containsObject:self.textReview]) {
+        [self invalidateTextReview:NO];
+    }
     if (self.textReview) {
         self.deferredTextReviewFailure = @(stage);
         return; // Local image, draft, Copy and Share remain usable.
@@ -1251,10 +1597,16 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 }
 - (void)becameInactive {
     if (!self.foreground || self.exited || self.inputInactive) return;
+    [self closeConnectionSheet];
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    self.closingVideo.interrupted = YES;
+    [self clearResizePreview];
+#endif
+    if (self.videoSurface) [self hideDesktopVisibilityBadge];
     [self retireTrackpadVolume];
     [self retireSessionMenu];
     [self hideDesktopRotationShortcut];
-    self.lastDeviceOrientationPreset = 0;
+    self.lastDesktopWorkspace = (DesktopWorkspace){0};
     self.controlsCustomization = NO; self.restoresControlsKeyboard = NO;
     self.inputInactive = YES; [self.displayHandoff retireVerification];
     [self discardPendingDisplayPreferences];
@@ -1266,6 +1618,18 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 }
 - (void)background { [self backgroundWithCompletion:nil]; }
 - (void)backgroundWithCompletion:(void (^)(void))completion {
+    [self closeConnectionSheet];
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    // Capture intent before cancelling any owned confirmation. A change
+    // already draining its old session cannot be resumed or replayed.
+    if (self.closingVideo) {
+        [self clearResizePreview];
+        self.interruptedVideoStage = 123;
+        self.closingVideo = nil;
+        self.starting = NO;
+    }
+    if (self.protectedVideo) [self cancelDisplayModeConfirmation];
+#endif
     [self retireSessionMenu];
     if (self.displayConfirmation.kind == CompanionVNCDisplayConfirmationResize) [self cancelDisplayModeConfirmation];
     [self retireTextDraft];
@@ -1277,6 +1641,11 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self.credentialState suspend]; [self renderCredentialForm];
     [self.displayHandoff retireVerification];
     self.foreground = NO; self.inputInactive = YES; self.statusGeneration++; self.image.alpha = 1;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    if ([self.session conformsToProtocol:@protocol(CompanionDesktopVideoRecovery)])
+        [(id<CompanionDesktopVideoRecovery>)self.session willPauseVideo];
+#endif
+    [self retireVideoSurface];
     self.pendingRestorationFrame = nil;
     self.status.hidden = YES; [self updateStatusPresentation];
     [self invalidateTextReview:NO]; self.textReviewViewportPending=NO;
@@ -1287,6 +1656,23 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.status.text = @"Paused · Return to resume";
     if (self.reconnectWhenReady && self.sessionPhaseHandler) self.sessionPhaseHandler(@"paused");
     if (self.deferredDisplayFailure) { if (completion) completion(); return; }
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    // The placeholder may still own a key query, or a Standard child may
+    // have taken over. Neither can cross an interruption before admission.
+    if (self.displayHandoff.active && self.displayHandoff.protectedSwitch) self.interruptedVideoStage = 123;
+    if (self.interruptedVideoStage || self.videoStartupCheck || (self.protectedVideo && self.displayHandoff.active)) {
+        if (!self.interruptedVideoStage) self.interruptedVideoStage = 102;
+        self.videoStartupCheck = nil;
+        self.backgroundRetiredVirtualSource = self.session;
+        [self retireDisplayModeOwner];
+        if (completion) completion();
+        return;
+    }
+    if (self.protectedVideo && self.recoveryPhase == CompanionVNCRecoveryPhaseBackgroundResumable && self.starting) {
+        self.interruptedVideoStage = 102;
+        self.waitingForInterruptedReturn = self.session.established;
+    }
+#endif
     if (self.session.established) { [self.session pauseWithCompletion:completion]; [self.session resumeInputAfterReview]; }
     else {
         if (![self retireVirtualSourceForBackgroundPause:self.session]) {
@@ -1295,7 +1681,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         if (completion) completion();
     }
 }
-- (BOOL)retireVirtualSourceForBackgroundPause:(CompanionVNCSession *)owner {
+- (BOOL)retireVirtualSourceForBackgroundPause:(id<CompanionDesktopSession>)owner {
     if (!owner || self.session != owner || self.foreground || self.exited || !self.displayHandoff.active
         || self.displayHandoff.targetPreset <= 0 || self.displayHandoff.resizeRequested) return NO;
     if (self.backgroundRetiredVirtualSource == owner) return YES;
@@ -1307,12 +1693,23 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (self.exited) return;
     if (self.foreground) {
         if (self.inputInactive) { self.inputInactive = NO; [self.session resumeInputAfterInterruption]; [self updateCursor]; [self updateTrackpadFeedback]; }
+        [self revealPendingVideoIfReady];
         if (self.deferredDisplayFailure) { [self finishDeferredDisplayFailureAfterFiles]; return; }
         if (self.displayHandoff.active) [self updateDisplayModeRestoration];
         [self updateRemoteKeyAvailability]; [self revealDeferredTextReviewFailure]; return;
     }
     self.foreground = YES; self.inputInactive = NO;
     [self.credentialState resumeWithActive:YES allowed:self.credentialState.accessAllowed]; [self renderCredentialForm];
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    if (self.waitingForInterruptedReturn) return;
+    if (self.interruptedVideoStage) {
+        NSInteger stage = self.interruptedVideoStage;
+        self.interruptedVideoStage = 0;
+        self.backgroundRetiredVirtualSource = nil;
+        [self showConnectionFailureStage:stage];
+        return;
+    }
+#endif
     if (self.deferredDisplayFailure) { [self finishDeferredDisplayFailureAfterFiles]; return; }
     if (self.displayHandoff.resizeRequested && [self.session.diagnosticCounters[@"probeInterrupted"] boolValue]) {
         [self updateDisplayModeRestoration]; return;
@@ -1329,7 +1726,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         [self reconnectAfterFailedResume]; return;
     }
     [self.session resume];
-    CompanionVNCSession *owner = self.session; NSUInteger generation = self.resumeGeneration;
+    id<CompanionDesktopSession> owner = self.session; NSUInteger generation = self.resumeGeneration;
     __weak CompanionVNCViewer *weak = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 9000 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         CompanionVNCViewer *strong = weak;
@@ -1345,28 +1742,42 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.restoreViewportPending = YES; [self startResuming:YES];
 }
 - (void)restoreViewport {
-    if (!self.restoreViewportPending || self.awaitingReplacementLayout || !self.lastFramebuffer) return;
+    if (!self.restoreViewportPending || self.awaitingReplacementLayout || !self.hasDesktopContent) return;
     self.restoreViewportPending = NO;
     NSDictionary *display = nil;
     for (NSDictionary *candidate in self.displayViews) if ([candidate[@"id"] isEqual:self.resumeDisplayID]) { display = candidate; break; }
     BOOL missing = self.resumeDisplayID && !display;
-    [self selectDisplay:display];
+    if (self.displayHandoff.monitorTarget && !self.displayHandoff.active) {
+        [self applyMonitorTarget];
+        missing = self.resumeDisplayID && !self.selectedDisplay;
+    } else [self selectDisplay:display];
     BOOL selectionValid = !self.resumeDisplayID || [self.selectedDisplay[@"id"] isEqual:self.resumeDisplayID];
-    if (display && self.restoredDesktopSizePreset == 0 && [self.session.desktopDisplayLayout[@"views"] count]) {
+    if (display && !self.displayHandoff.monitorTarget && self.restoredDesktopSizePreset == 0 && [self.session.desktopDisplayLayout[@"views"] count]) {
         self.restoredDisplayID = display[@"id"]; self.initialDisplayApplied = NO; self.restoringStreamViewport = YES;
     }
     self.resumeDisplayID = nil;
-    if (missing) {
-        self.displayNoticeUntil = NSProcessInfo.processInfo.systemUptime + 3;
-        self.status.text = @"Selected display is unavailable. Showing all displays."; self.status.hidden = NO; [self updateStatusPresentation];
-        __weak CompanionVNCViewer *weak = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-            if (NSProcessInfo.processInfo.systemUptime >= weak.displayNoticeUntil && !weak.checkingResume && !weak.starting) { weak.status.hidden = YES; [weak updateStatusPresentation]; }
-        });
-    }
+    if (missing && !self.displayHandoff.monitorTarget) [self showMissingDisplayNotice];
     if (missing || !selectionValid || CGRectIsNull(self.activeCrop) || CGRectIsEmpty(self.activeCrop)
         || !CGSizeEqualToSize(self.activeCrop.size, self.resumeCropSize)) return;
     [self applyViewportRatio:self.resumeZoomRatio center:self.resumeCenter];
+}
+- (void)applyMonitorTarget {
+    NSDictionary *target = self.displayHandoff.monitorTarget;
+    NSDictionary *display = [self localMonitorLayoutAvailable]
+        ? [CompanionVNCDisplayPicker displayForTarget:target inDisplays:self.displayViews] : nil;
+    [self selectDisplay:display];
+    if (!self.selectedDisplay && ![target[@"all"] boolValue]) {
+        self.displayHandoff.monitorTarget = @{@"all": @YES};
+        [self showMissingDisplayNotice];
+    }
+}
+- (void)showMissingDisplayNotice {
+    self.displayNoticeUntil = NSProcessInfo.processInfo.systemUptime + 3;
+    self.status.text = @"Selected display is unavailable. Showing all displays."; self.status.hidden = NO; [self updateStatusPresentation];
+    __weak CompanionVNCViewer *weak = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (NSProcessInfo.processInfo.systemUptime >= weak.displayNoticeUntil && !weak.checkingResume && !weak.starting) { weak.status.hidden = YES; [weak updateStatusPresentation]; }
+    });
 }
 - (void)resetModifiers {
     [self.remoteControls reset];
@@ -1383,20 +1794,164 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         key.backgroundColor = key.selected ? UIColor.systemBlueColor : UIColor.secondarySystemBackgroundColor;
     }
 }
+- (BOOL)hasDesktopContent {
+    if (!self.videoSurface) return self.lastFramebuffer != nil;
+    return self.hasRenderedDesktop;
+}
+- (BOOL)hasRenderedDesktop {
+    id<CompanionDesktopVideoSurface> surface = self.videoSurface;
+    if (!surface) return self.image.image != nil;
+    return self.videoBinding && self.session.running && !self.videoCover && surface.presented && !surface.retired && surface.layer.superlayer == self.image.layer
+        && [self.session conformsToProtocol:@protocol(CompanionDesktopVideoSession)]
+        && ((id<CompanionDesktopVideoSession>)self.session).videoSurface == surface;
+}
+- (BOOL)currentFrameReady {
+    if (!self.session.desktopFrameReady) return NO;
+    return ![self.session conformsToProtocol:@protocol(CompanionDesktopVideoSession)]
+        || (self.connectionForegroundAvailable && self.image.window && self.videoSurface && self.hasRenderedDesktop);
+}
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+- (BOOL)canRenderVideoSurface:(id<CompanionDesktopVideoSurface>)surface
+                   forSession:(id<CompanionDesktopVideoSession>)session {
+    UIWindow *window = self.image.window;
+    if (!self.videoBinding || !self.connectionForegroundAvailable || self.inputOnly
+        || self.session != session || !session.running || !session.videoSurfaceHandler
+        || !surface || surface != self.videoSurface || surface != session.videoSurface
+        || surface.retired || surface.layer.superlayer != self.image.layer
+        || surface.layer.hidden || surface.layer.opacity <= 0 || self.awaitingReplacementLayout
+        || !window || window.windowScene.activationState != UISceneActivationStateForegroundActive
+        || CGRectIsEmpty(self.image.bounds)) return NO;
+    for (UIView *view = self.image; view; view = view.superview)
+        if (view.hidden || view.alpha <= 0) return NO;
+    if (self.protectedVideo && self.displayHandoff.active && self.displayHandoff.targetPreset > 0) {
+        CompanionVNCDesktopSize requested;
+        if (![self resolveDesktopSizePreset:self.displayHandoff.targetPreset size:&requested]
+            || !CGSizeEqualToSize(surface.pixelSize, CGSizeMake(requested.width * 2, requested.height * 2))) return NO;
+    }
+    return YES;
+}
+- (BOOL)canPresentVideoSurface:(id<CompanionDesktopVideoSurface>)surface
+                    forSession:(id<CompanionDesktopVideoSession>)session
+               requiringReveal:(BOOL)revealed {
+    if (!surface.presented || ![self canRenderVideoSurface:surface forSession:session]) return NO;
+    return !revealed || (self.currentFrameReady && !self.restoreViewportPending
+        && CGSizeEqualToSize(surface.pixelSize, self.framebufferSize));
+}
+#endif
+- (void)detachVideoOwner {
+    self.videoBinding = nil;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    [self clearResizePreview];
+#endif
+    if ([self.session conformsToProtocol:@protocol(CompanionDesktopVideoSession)])
+        ((id<CompanionDesktopVideoSession>)self.session).videoSurfaceHandler = nil;
+    [self retireVideoSurface];
+}
+- (void)retireVideoSurface {
+    id<CompanionDesktopVideoSurface> old = self.videoSurface;
+    if (!old) return;
+    self.videoSurface = nil;
+    [old retire];
+    [self.videoCover removeFromSuperlayer];
+    self.videoCover = nil;
+    self.image.layer.masksToBounds = NO;
+    [self hideDesktopVisibilityBadge];
+    [self invalidateCursorPosition];
+}
+- (void)layoutVideoSurfaceForCrop:(CGRect)crop {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.videoSurface.layer.frame = (CGRect){CGPointMake(-crop.origin.x, -crop.origin.y), self.videoSurface.pixelSize};
+    self.videoCover.frame = (CGRect){CGPointZero, crop.size};
+    [CATransaction commit];
+}
+- (void)revealPendingVideoIfReady {
+    // A receipt can arrive while the viewer is joining its window or inactive.
+    if (!self.videoCover || !self.videoBinding || !self.connectionForegroundAvailable) return;
+    BOOL restoring = self.restoreViewportPending;
+    [self updateVideoSurface:self.videoSurface];
+    if (!restoring && self.currentFrameReady && self.session.connected && self.session.stateHandler)
+        self.session.stateHandler(@"Connected", self.latestCounters ?: @{});
+}
+- (void)updateVideoSurface:(id<CompanionDesktopVideoSurface>)surface {
+    id<CompanionDesktopVideoSession> owner = (id)self.session;
+    if (!self.videoBinding || owner.videoSurface != surface) return;
+    if (self.videoSurface != surface || surface.retired) [self retireVideoSurface];
+    if (!surface || surface.retired || !self.connectionForegroundAvailable || self.inputOnly || !owner.running) return;
+    CGSize size = surface.pixelSize;
+    size_t bytes;
+    if (!(size.width > 0 && size.width <= 16384 && size.height > 0 && size.height <= 16384)
+        || trunc(size.width) != size.width || trunc(size.height) != size.height
+        || !CompanionVNCFramebufferByteCount((int)size.width, (int)size.height, &bytes)) return;
+    if (!self.videoSurface) {
+        if (surface.presented || surface.layer.superlayer) return;
+        self.videoSurface = surface;
+        self.videoCover = [CALayer layer];
+        self.videoCover.backgroundColor = UIColor.blackColor.CGColor;
+        self.image.layer.masksToBounds = YES;
+        if (CGRectIsEmpty(self.image.bounds)) self.image.frame = (CGRect){CGPointZero, size};
+        self.canvas.hidden = NO;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [self.image.layer addSublayer:surface.layer];
+        [self.image.layer addSublayer:self.videoCover];
+        [self layoutVideoSurfaceForCrop:(CGRect){CGPointZero, size}];
+        [CATransaction commit];
+        return;
+    }
+    if (!surface.presented || !owner.desktopFrameReady || !self.image.window
+        || surface.layer.superlayer != self.image.layer || self.awaitingReplacementLayout) return;
+    if (self.videoCover) {
+        if (self.restoreViewportPending && self.resumeDisplayID && (self.displayAspect <= 0
+            || fabs(size.width / size.height - self.displayAspect) / self.displayAspect >= .03)) {
+            self.awaitingReplacementLayout = YES;
+            return;
+        }
+        [self.videoCover removeFromSuperlayer];
+        self.videoCover = nil;
+        [self applyDesktopPixels:size restoring:self.restoreViewportPending];
+    }
+    [self refreshVideoPreview];
+}
+- (void)refreshVideoPreview {
+    if (!self.videoSurface || self.desktopVisibilityBadge.hidden || ![self canShowDesktopVisibility]) return;
+    CFTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (now < self.nextPreviewTime) return;
+    self.nextPreviewTime = now + 0.25;
+    self.desktopOverview.preview = [self.videoSurface snapshotForCrop:self.activeCrop maximumDimension:80];
+    [self.desktopOverview setNeedsDisplay];
+}
+- (UIImage *)desktopSnapshot {
+    if (![self canCopyScreenText]) return nil;
+    if (self.videoSurface) return [self.videoSurface snapshotForCrop:self.activeCrop maximumDimension:0];
+    CGImageRef image = CGImageCreateWithImageInRect(self.lastFramebuffer.CGImage, self.activeCrop);
+    if (!image) return nil;
+    UIImage *snapshot = [UIImage imageWithCGImage:image];
+    CGImageRelease(image);
+    return snapshot;
+}
 - (void)frame:(UIImage *)frame {
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    if (![self validateVideoStartup]) return;
+#endif
     if (self.awaitingReplacementLayout) { self.pendingRestorationFrame = frame; return; }
     BOOL restoring = self.restoreViewportPending;
     CGSize pixels = CGSizeMake(CGImageGetWidth(frame.CGImage), CGImageGetHeight(frame.CGImage));
     if (restoring && self.resumeDisplayID && (self.displayAspect <= 0 || fabs(pixels.width / pixels.height - self.displayAspect) / self.displayAspect >= .03)) {
         self.awaitingReplacementLayout = YES; self.pendingRestorationFrame = frame; return;
     }
+    self.lastFramebuffer = frame;
+    [self applyDesktopPixels:pixels restoring:restoring];
+}
+- (void)applyDesktopPixels:(CGSize)pixels restoring:(BOOL)restoring {
     BOOL resized = !CGSizeEqualToSize(self.framebufferSize, pixels);
     if (resized) { [self.localPointerTargets removeAllObjects]; [self releasePointer]; self.zoomGeneration++; self.smartZoomed = NO; self.smartZoomPending = NO; [self invalidateCursorPosition]; }
-    self.framebufferSize = pixels; self.lastFramebuffer = frame;
-    if (resized || restoring) [self updateDisplayPicker];
+    self.framebufferSize = pixels;
     if (restoring) [self restoreViewport];
+    else if (resized && self.selectedDisplay && self.displayHandoff.monitorTarget &&
+             !self.displayHandoff.active && [self localMonitorLayoutAvailable]) [self applyMonitorTarget];
     else { [self restoreSavedDisplay]; [self renderFramebuffer:resized]; }
-    if (restoring && !self.restoreViewportPending && self.session.connected && self.session.desktopFrameReady && self.session.stateHandler) {
+    if (restoring && !self.restoreViewportPending && self.session.connected && self.currentFrameReady && self.session.stateHandler) {
         self.session.stateHandler(@"Connected", self.latestCounters ?: @{});
     }
     if (self.textReviewViewportPending) {
@@ -1421,7 +1976,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 }
 - (BOOL)canShowDesktopVisibility {
     return self.connectionForegroundAvailable && !self.inputOnly && self.login.hidden && !self.recoveryPanel && !self.textReview
-        && !self.desktopPresentationBusy && self.image.image && self.session.desktopFrameReady;
+        && !self.desktopPresentationBusy && self.hasRenderedDesktop && self.currentFrameReady;
 }
 - (BOOL)desktopVisibilityGeometryChangedForViewportSize:(CGSize)viewportSize {
     NSDictionary<NSNumber *, NSValue *> *monitorRects = self.selectedDisplay ? nil : self.allDisplaysMonitorRectsByID;
@@ -1442,7 +1997,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     else if ([self desktopVisibilityGeometryChangedForViewportSize:[self canvasViewportBounds].size]) [self.view setNeedsLayout];
 }
 - (void)renderFramebuffer:(BOOL)reset {
-    if (!self.lastFramebuffer || self.restoreViewportPending) return;
+    if (!self.hasDesktopContent || self.restoreViewportPending) return;
     NSDictionary *display = self.selectedDisplay;
     CGRect normalized = CompanionVNCNormalizedDisplayRect(display);
     CGRect crop = CompanionVNCViewportRect(self.framebufferSize, normalized, display != nil, self.displayAspect);
@@ -1450,7 +2005,6 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         [self releasePointer]; self.activeCrop = CGRectNull; self.image.image = nil;
         // Old display bounds must not blank the working desktop after a resize.
         self.selectedDisplay = nil;
-        self.displayPicker.selectedID = nil;
         crop = (CGRect){CGPointZero, self.framebufferSize};
         self.status.text = @"Display layout changed. Showing all displays.";
     }
@@ -1459,10 +2013,17 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (!self.cursorPositionKnown || ((self.trackpadMode || self.tabletop) && !CGRectContainsPoint(crop,self.cursorPosition))) {
         self.cursorPosition = CGPointMake(CGRectGetMidX(crop),CGRectGetMidY(crop)); self.cursorPositionKnown = YES;
     }
-    if (changed) { self.keyboardViewportSaved = NO; self.keyboardLayoutPending = NO; }
-    CGImageRef image = CGImageCreateWithImageInRect(self.lastFramebuffer.CGImage, crop);
-    self.image.image = image ? [UIImage imageWithCGImage:image] : nil;
-    if (image) CGImageRelease(image);
+    if (changed) {
+        self.keyboardViewportSaved = NO; self.keyboardLayoutPending = NO;
+        self.desktopOverview.preview = nil;
+    }
+    if (self.videoSurface) {
+        [self layoutVideoSurfaceForCrop:crop];
+    } else {
+        CGImageRef image = CGImageCreateWithImageInRect(self.lastFramebuffer.CGImage, crop);
+        self.image.image = image ? [UIImage imageWithCGImage:image] : nil;
+        if (image) CGImageRelease(image);
+    }
     if (reset || changed) {
         self.canvas.zoomScale = 1; self.image.frame = (CGRect){CGPointZero, crop.size};
         self.canvas.contentSize = crop.size; [self fitDesktop];
@@ -1475,7 +2036,6 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     NSNumber *previousID = self.selectedDisplay[@"id"], *displayID = display[@"id"];
     if (previousID != displayID && ![previousID isEqual:displayID]) self.lastVisibilityDesktopCrop = CGRectNull;
     self.selectedDisplay = display;
-    self.displayPicker.selectedID = displayID;
     self.views.accessibilityValue = display ? display[@"title"] : @"All Displays";
     [self.session viewChanged]; [self renderFramebuffer:YES];
 }
@@ -1491,15 +2051,30 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     return [self.canvas convertRect:[self canvasViewportBounds] toView:self.view];
 }
 - (void)layoutDesktopVisibilityBadge {
-    if (self.desktopVisibilityBadge.hidden || !self.image.image) return;
+    if (self.desktopVisibilityBadge.hidden || !self.hasRenderedDesktop) return;
     CGRect visible = CompanionVNCVisibleDesktop(self.image.frame, [self canvasViewportBounds], 0.5);
     BOOL full = CGRectEqualToRect(visible, CGRectMake(0, 0, 1, 1));
-    self.desktopVisibilityLabel.text = full ? @"Full desktop visible" : @"Cropped view";
-    CGSize labelSize = self.desktopVisibilityLabel.intrinsicContentSize;
+    NSString *fullTitle = @"Full desktop visible", *croppedTitle = @"Cropped view";
+    UILabel *label = self.desktopVisibilityLabel;
+    label.text = full ? fullTitle : croppedTitle;
+    NSDictionary *attributes = @{NSFontAttributeName: label.font};
+    CGFloat fullWidth = ceil([fullTitle sizeWithAttributes:attributes].width);
+    CGFloat croppedWidth = ceil([croppedTitle sizeWithAttributes:attributes].width);
     CGRect viewport = [self canvasViewportFrame];
     CGFloat previewWidth = 26, padding = 8, labelStart = padding + previewWidth + 6;
-    CGFloat width = MIN(ceil(labelSize.width) + labelStart + padding, MAX(0, viewport.size.width - 2 * padding));
-    CGFloat height = MIN(MAX(28, ceil(labelSize.height) + 8), MAX(0, viewport.size.height - 2 * padding));
+    UIButton *fit = self.desktopVisibilityBadge.fit;
+    CGFloat fitWidth = MAX(44, ceil(fit.intrinsicContentSize.width));
+    CGFloat available = MAX(0, viewport.size.width - 2 * padding);
+    // Reserve the larger of the two layouts even while crossing the fit threshold.
+    // Only the viewport and text size can change the badge's footprint.
+    BOOL roomForFit = viewport.size.height >= 44 + 2 * padding
+        && available >= labelStart + ceil(croppedWidth * label.minimumScaleFactor) + fitWidth + padding;
+    CGFloat trailing = roomForFit ? fitWidth : padding;
+    CGFloat width = MIN(labelStart + MAX(fullWidth + padding, croppedWidth + trailing), available);
+    CGFloat height = MIN(MAX(roomForFit ? 44 : 28, ceil(label.font.lineHeight) + 8), MAX(0, viewport.size.height - 2 * padding));
+    fit.hidden = full || !roomForFit;
+    fit.enabled = !fit.hidden && !self.desktopVisibilityZooming;
+    self.desktopVisibilityBadge.userInteractionEnabled = fit.enabled;
     CGRect frame = CGRectMake(CGRectGetMaxX(viewport) - width - padding, CGRectGetMinY(viewport) + padding, width, height);
     if (!self.statusBackdrop.hidden && CGRectIntersectsRect(frame, self.statusBackdrop.frame))
         frame.origin.y = MIN(CGRectGetMaxY(self.statusBackdrop.frame) + padding, CGRectGetMaxY(viewport) - height - padding);
@@ -1508,11 +2083,24 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.desktopOverview.frame = CGRectMake(padding, (height - 20) / 2, previewWidth, 20);
     self.desktopOverview.desktopSize = self.activeCrop.size;
     self.desktopOverview.visiblePortion = visible;
+    [self refreshVideoPreview];
     [self.desktopOverview setNeedsDisplay];
-    self.desktopVisibilityLabel.frame = CGRectMake(labelStart, 0, MAX(0, width - labelStart - padding), height);
+    label.frame = CGRectMake(labelStart, 0, MAX(0, width - labelStart - (fit.hidden ? padding : fitWidth)), height);
+    if (roomForFit) fit.frame = CGRectMake(width - fitWidth, 0, fitWidth, height);
+}
+- (void)fitCroppedDesktop {
+    if (self.desktopVisibilityBadge.hidden || self.desktopVisibilityBadge.fit.hidden || self.desktopVisibilityZooming
+        || ![self canShowDesktopVisibility] || self.presentedViewController || self.pointerHeld) return;
+    [self hideDesktopRotationShortcut];
+    [self fitDesktop];
+    [self showDesktopVisibilityBadge];
 }
 - (void)hideDesktopVisibilityBadge {
     self.desktopVisibilityZooming = NO;
+    if (self.desktopOverview.preview) {
+        self.desktopOverview.preview = nil;
+        [self.desktopOverview setNeedsDisplay];
+    }
     if (self.desktopVisibilityBadge.hidden) return;
     self.desktopVisibilityGeneration++;
     self.desktopVisibilityBadge.hidden = YES;
@@ -1571,10 +2159,28 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (UIInterfaceOrientationIsLandscape(orientation)) return CompanionVNCDesktopMatchDevice;
     return UIInterfaceOrientationIsPortrait(orientation) ? CompanionVNCDesktopPortrait : 0;
 }
+// Observe the screen or the usable side of a division. The canvas also
+// changes with keyboard, toolbar and zoom, none of which is a fold.
+- (DesktopWorkspace)desktopWorkspace {
+    NSInteger orientation = [self devicePresetForSceneOrientation];
+    if (!orientation) return (DesktopWorkspace){0};
+    CGRect safe = UIEdgeInsetsInsetRect(self.view.bounds, self.view.safeAreaInsets);
+    CGRect region = [self activeDivision], content, input;
+    DesktopPane pane;
+    if (CompanionVNCBookRegions(safe, region, &content, &input)) pane = DesktopBook;
+    else if (CompanionVNCTabletopRegions(safe, region, &content, &input)) pane = DesktopTabletop;
+    else return (DesktopWorkspace){self.view.bounds.size, DesktopFlat, orientation};
+    NSInteger preset = content.size.height > content.size.width ? CompanionVNCDesktopPortrait : CompanionVNCDesktopMatchDevice;
+    return (DesktopWorkspace){content.size, pane, preset};
+}
 - (BOOL)canOfferDesktopRotationToPreset:(NSInteger)preset {
     NSInteger current = self.verifiedVirtualDesktopSizePreset;
     CompanionVNCDesktopSize size;
-    return preset && preset != current && CompanionVNCDesktopUsesDeviceSize((int)current)
+    if (preset && preset == current) {
+        if (![self resolveDesktopSizePreset:preset viewportPixels:[self deviceDesktopViewportPixelsForPreset:preset] size:&size]
+            || CGSizeEqualToSize(self.verifiedVirtualDesktopPixels, CGSizeMake(size.width * 2, size.height * 2))) return NO;
+    }
+    return preset && CompanionVNCDesktopUsesDeviceSize((int)current)
         && [self displayChangeAllowed] && [self canShowDesktopVisibility]
         && [self resolveDesktopSizePreset:current viewportPixels:self.verifiedVirtualDesktopPixels size:&size]
         && [self desktopSizeMatchesPreset:current size:size];
@@ -1583,50 +2189,94 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (!self.desktopRotationPreset) return;
     self.desktopRotationGeneration++;
     self.desktopRotationPreset = 0;
+    self.desktopWorkspaceResize = NO;
+    self.desktopRotationPhase = DesktopRotationInactive;
     self.desktopRotationButton.hidden = YES;
+    self.dismissRotationButton.hidden = YES;
 }
-- (void)layoutDesktopRotationShortcut {
-    if (self.desktopRotationButton.hidden) return;
-    CGRect viewport = [self canvasViewportFrame];
-    CGSize size = self.desktopRotationButton.intrinsicContentSize;
-    CGFloat width = MIN(ceil(size.width), MAX(0, viewport.size.width - 16));
-    CGFloat height = MIN(MAX(44, ceil(size.height)), MAX(0, viewport.size.height - 16));
-    self.desktopRotationButton.frame = CGRectMake(CGRectGetMidX(viewport) - width / 2,
-        CGRectGetMaxY(viewport) - height - 8, width, height);
-}
-- (void)showDesktopRotationShortcutForGeneration:(NSUInteger)generation {
-    if (self.desktopRotationGeneration != generation) return;
-    NSInteger preset = self.desktopRotationPreset;
-    if ([self devicePresetForSceneOrientation] != preset || ![self canOfferDesktopRotationToPreset:preset]) {
-        [self hideDesktopRotationShortcut]; return;
-    }
-    NSString *title = preset == CompanionVNCDesktopPortrait ? @"Switch to Portrait" : @"Switch to Landscape";
-    UIButtonConfiguration *style = self.desktopRotationButton.configuration;
-    style.title = title;
-    style.image = [UIImage systemImageNamed:preset == CompanionVNCDesktopPortrait ? @"rectangle.portrait" : @"rectangle"];
-    self.desktopRotationButton.configuration = style;
-    self.desktopRotationButton.hidden = NO;
-    [self layoutDesktopRotationShortcut];
-    UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, title);
+- (void)scheduleDesktopRotationHide {
+    NSUInteger generation = ++self.desktopRotationGeneration;
     __weak typeof(self) weak = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         typeof(self) viewer = weak;
         if (viewer && viewer.desktopRotationGeneration == generation) [viewer hideDesktopRotationShortcut];
     });
 }
+- (void)layoutDesktopRotationShortcut {
+    if (self.desktopRotationPhase == DesktopRotationInactive) return;
+    CGRect viewport = [self canvasViewportFrame];
+    CGSize size = self.desktopRotationButton.intrinsicContentSize;
+    CGFloat closeWidth = 44, gap = 6;
+    CGFloat width = MIN(ceil(size.width), viewport.size.width - 16 - closeWidth - gap);
+    CGFloat margin = MIN(8, MAX(0, (viewport.size.height - 44) / 2));
+    CGFloat height = MIN(MAX(44, ceil(size.height)), viewport.size.height - 2 * margin);
+    // The scene can rotate before UIKit has replaced the portrait keyboard
+    // frame. A temporary lack of room is not a dismissal.
+    if (width < 44 || height < 44) {
+        self.desktopRotationButton.hidden = self.dismissRotationButton.hidden = YES;
+        return;
+    }
+    if (self.desktopRotationButton.hidden && ![self canOfferDesktopRotationToPreset:self.desktopRotationPreset]) {
+        [self hideDesktopRotationShortcut]; return;
+    }
+    CGFloat x = CGRectGetMidX(viewport) - (width + gap + closeWidth) / 2;
+    CGFloat y = CGRectGetMaxY(viewport) - height - margin;
+    self.desktopRotationButton.frame = CGRectMake(x, y, width, height);
+    self.dismissRotationButton.frame = CGRectMake(x + width + gap, y, closeWidth, height);
+    self.desktopRotationButton.hidden = self.dismissRotationButton.hidden = NO;
+    if (self.desktopRotationPhase == DesktopRotationAwaitingSpace) {
+        self.desktopRotationPhase = DesktopRotationOffered;
+        UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, self.desktopRotationButton.configuration.title);
+        [self scheduleDesktopRotationHide];
+    }
+}
+- (void)showDesktopRotationShortcutForGeneration:(NSUInteger)generation {
+    if (self.desktopRotationGeneration != generation) return;
+    NSInteger preset = self.desktopRotationPreset;
+    if (self.desktopWorkspace.preset != preset || ![self canOfferDesktopRotationToPreset:preset]) {
+        [self hideDesktopRotationShortcut]; return;
+    }
+    NSString *title = preset == CompanionVNCDesktopPortrait ? @"Switch to Portrait" : @"Switch to Landscape";
+    if (self.desktopWorkspaceResize) title = @"Resize Desktop";
+    UIButtonConfiguration *style = self.desktopRotationButton.configuration;
+    style.title = title;
+    style.image = [UIImage systemImageNamed:[DirectDesktopSizeOption optionForPreset:preset].symbol];
+    self.desktopRotationButton.configuration = style;
+    self.desktopRotationPhase = DesktopRotationAwaitingSpace;
+    [self layoutDesktopRotationShortcut];
+    // Bound a pending suggestion too. If the keyboard settles, the first
+    // usable layout starts the visible lifetime and invalidates this timer.
+    if (self.desktopRotationPhase == DesktopRotationAwaitingSpace) [self scheduleDesktopRotationHide];
+}
 - (void)updateDesktopRotationShortcut {
-    NSInteger preset = [self devicePresetForSceneOrientation];
-    NSInteger previous = self.lastDeviceOrientationPreset;
-    if (preset == previous) { [self layoutDesktopRotationShortcut]; return; }
-    self.lastDeviceOrientationPreset = preset;
-    if (self.displayConfirmation.kind == CompanionVNCDisplayConfirmationResize
-        && self.displayConfirmation.targetPreset != preset) [self cancelDisplayModeConfirmation];
+    DesktopWorkspace workspace = self.desktopWorkspace, last = self.lastDesktopWorkspace;
+    NSInteger preset = workspace.preset;
+    if (!preset || workspace.size.width <= 0 || workspace.size.height <= 0) return;
+    BOOL settling = self.desktopWorkspaceResize && self.desktopRotationPhase == DesktopRotationInactive;
+    if (preset == last.preset && !DesktopWorkspaceResized(last, workspace)
+        && !(settling && !CGSizeEqualToSize(workspace.size, last.size))) {
+        [self layoutDesktopRotationShortcut]; return;
+    }
+    self.lastDesktopWorkspace = workspace;
+    if (self.displayConfirmation.kind == CompanionVNCDisplayConfirmationResize) [self cancelDisplayModeConfirmation];
     [self hideDesktopRotationShortcut];
-    if (!previous || ![self canOfferDesktopRotationToPreset:preset]) return;
+    if (!last.preset) return;
+    DesktopWorkspace origin = settling ? self.resizeOrigin : last;
+    BOOL resize = DesktopWorkspaceResized(origin, workspace);
+    if (!resize && (preset == origin.preset || preset == self.verifiedVirtualDesktopSizePreset)) return;
+    if (![self canOfferDesktopRotationToPreset:preset]) return;
 
     self.desktopRotationPreset = preset;
     NSUInteger generation = ++self.desktopRotationGeneration;
     __weak typeof(self) weak = self;
+    if (resize) {
+        self.resizeOrigin = origin;
+        self.desktopWorkspaceResize = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            [weak showDesktopRotationShortcutForGeneration:generation];
+        });
+        return;
+    }
     if (![self.transitionCoordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
         CompanionVNCViewer *viewer = weak;
         if (context.isCancelled && viewer.desktopRotationGeneration == generation) [viewer hideDesktopRotationShortcut];
@@ -1636,10 +2286,23 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (void)confirmDesktopRotationShortcut {
     if (self.desktopRotationButton.hidden || self.presentedViewController) return;
     NSInteger preset = self.desktopRotationPreset;
-    if ([self devicePresetForSceneOrientation] != preset || ![self canOfferDesktopRotationToPreset:preset]) return;
+    if (self.desktopWorkspace.preset != preset || ![self canOfferDesktopRotationToPreset:preset]) return;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    if (self.protectedVideo) {
+        CompanionVNCDesktopSize size;
+        if (![self resolveDesktopSizePreset:preset viewportPixels:[self deviceDesktopViewportPixelsForPreset:preset] size:&size]) return;
+        UIAlertController *change = [self videoSizeConfirmation:preset pixels:CGSizeMake(size.width * 2, size.height * 2) rotation:YES];
+        if (change) [self presentViewController:change animated:YES completion:nil];
+        return;
+    }
+#endif
+    CompanionVNCDesktopSize size;
+    if (![self resolveDesktopSizePreset:preset viewportPixels:[self deviceDesktopViewportPixelsForPreset:preset] size:&size]) return;
     NSString *title = preset == CompanionVNCDesktopPortrait ? @"Switch to Portrait?" : @"Switch to Landscape?";
+    if (self.desktopWorkspaceResize) title = @"Resize Desktop?";
     UIAlertController *sheet = [self displayConfirmation:CompanionVNCDisplayConfirmationResize preset:preset title:title
         message:@"Screen sharing may pause while your Mac resizes. Open windows may move." action:@"Switch Display"];
+    self.displayConfirmation.targetPixels = CGSizeMake(size.width * 2, size.height * 2);
     sheet.overrideUserInterfaceStyle = self.overrideUserInterfaceStyle;
     sheet.popoverPresentationController.sourceView = self.view;
     sheet.popoverPresentationController.sourceRect = self.desktopRotationButton.frame;
@@ -1745,7 +2408,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.loginBottom.constant = CGRectGetMaxY(loginRegion);
     BOOL compact = !self.connectionPanelHost && (divided || loginRegion.size.height < 520) && !UIContentSizeCategoryIsAccessibilityCategory(self.traitCollection.preferredContentSizeCategory);
     self.loginMaxWidth.constant = self.connectionPanelHost ? 520 : compact ? 720 : 440;
-    self.login.spacing = compact ? 8 : 18;
+    if (!self.connectionPanelHost) self.login.spacing = compact ? 8 : 18;
     self.login.layoutMargins = self.connectionPanelHost ? UIEdgeInsetsMake(12,8,8,8) : compact ? UIEdgeInsetsMake(16,16,16,16) : UIEdgeInsetsMake(22,22,22,22);
     self.loginFields.spacing = compact ? 8 : 14;
     self.loginIntro.spacing = compact ? 8 : 16;
@@ -1773,7 +2436,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         CGFloat cardWidth = MIN(self.loginMaxWidth.constant, MAX(0, loginRegion.size.width - 32));
         CGSize fitting = [self.login systemLayoutSizeFittingSize:CGSizeMake(cardWidth, UILayoutFittingCompressedSize.height) withHorizontalFittingPriority:UILayoutPriorityRequired verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
     self.loginContentTop.constant = self.connectionPanelHost ? 12 : MAX(12, loginRegion.size.height - fitting.height - 12);
-        if (self.connectionPanelHost && !self.starting && !(self.session.running && !self.lastFramebuffer)) {
+        if (self.connectionPanelHost && !self.starting && !(self.session.running && !self.hasDesktopContent)) {
             CGSize footer = [self.loginActions systemLayoutSizeFittingSize:CGSizeMake(cardWidth, UILayoutFittingCompressedSize.height) withHorizontalFittingPriority:UILayoutPriorityRequired verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
             [self.connectionPanelHost setContentHeight:ceil(fitting.height + footer.height + 16) owner:self.loginPanelOwner];
         }
@@ -1863,6 +2526,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.tabletopLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody]; self.tabletopLabel.adjustsFontForContentSizeCategory = YES;
     self.tabletopLabel.textColor = UIColor.secondaryLabelColor; [self.tabletopPad addSubview:self.tabletopLabel];
     CompanionVNCTapGesture *tap = [[CompanionVNCTapGesture alloc] initWithTarget:self action:@selector(clickAt:)];
+    tap.delegate = self;
     UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(dragAt:)]; pan.maximumNumberOfTouches = 1;
     UILongPressGestureRecognizer *hold = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(holdAt:)]; hold.minimumPressDuration = .35;
     [pan requireGestureRecognizerToFail:hold]; [pan requireGestureRecognizerToFail:tap];
@@ -1921,6 +2585,15 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (CompanionVNCTrackpadFeedback *)feedbackForGesture:(UIGestureRecognizer *)gesture {
     return gesture.view == self.tabletopPad ? self.tabletopFeedback : self.trackpadFeedback;
 }
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+- (void)cancelGesturesForVideoLossInSession:(id<CompanionDesktopSession>)session {
+    if (session != self.session) return;
+    // The session's barrier already owns remote releases. Retire the
+    // recognizers locally so a continuing touch cannot press again.
+    self.pointerHeld = NO;
+    [self retirePointerForControlSequence];
+}
+#endif
 - (void)retirePointerForMenu {
     if (self.retiringPointerGestures) return;
     self.retiringPointerGestures = YES;
@@ -1940,63 +2613,87 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (void)presentViewController:(UIViewController *)controller animated:(BOOL)animated completion:(void (^)(void))completion {
     [self retirePointerForMenu]; [super presentViewController:controller animated:animated completion:completion];
 }
-- (void)chooseView {
-    if (self.restoreViewportPending) return;
-    if (!self.framebufferSize.width) return;
-    CompanionVNCDisplayPicker *picker = [CompanionVNCDisplayPicker new];
-    self.displayPicker = picker;
-    [self updateDisplayPicker];
-    __weak CompanionVNCViewer *weak = self;
-    picker.selectionHandler = ^(NSNumber *displayID) {
-        // A local choice explicitly hands control away from prior desktop touches.
-        [weak retirePointerForMenu];
-        // Resolve against the latest server layout, not a stale menu snapshot.
-        NSDictionary *selected = nil;
-        for (NSDictionary *d in weak.displayViews) if ([d[@"id"] isEqual:displayID]) { selected = d; break; }
-        weak.initialDisplayApplied = YES; weak.restoredDisplayID = nil;
-        BOOL changed = [weak.selectedDisplay[@"id"] unsignedIntValue] != displayID.unsignedIntValue;
-        if ([weak.session.desktopDisplayLayout[@"views"] count]) {
-            if ([weak applyStreamDisplay:displayID ?: @0]) {
-                if (changed) [weak.keyFeedback feedback:@"selection"];
-            } else {
-                weak.displaySelectionRejections++;
-                weak.displaySelectionRejectMask = (!weak.foreground || weak.exited ? 1 : 0)
-                    | (weak.inputInactive || weak.inputOnly || weak.textReview ? 2 : 0)
-                    | (weak.restoreViewportPending || weak.checkingResume ? 4 : 0)
-                    | (weak.pendingDesktopSizePreset || weak.pendingStreamDisplayID ? 8 : 0)
-                    | (weak.session.localPointerInteractionActive ? 16 : 0)
-                    | (!weak.session.desktopSizeAvailable ? 32 : 0);
-                weak.displayNoticeUntil = NSProcessInfo.processInfo.systemUptime + 4;
-                weak.status.text = @"Display could not be changed right now. Try again in a moment."; weak.status.hidden = NO;
-                [weak updateStatusPresentation]; [weak updateCursorDiagnostics];
-            }
-        } else {
-            [weak selectDisplay:selected];
-            if (changed && (!displayID || selected)) [weak.keyFeedback feedback:@"selection"];
-            if (weak.displaySelectionHandler) weak.displaySelectionHandler(selected[@"id"]);
-        }
-    };
-    if ([self.presentedViewController isKindOfClass:UINavigationController.class]) {
-        UINavigationController *navigation = (id)self.presentedViewController;
-        if ([navigation.topViewController isKindOfClass:CompanionVNCMenu.class]) {
-            [navigation pushViewController:picker animated:YES]; return;
-        }
-    }
-    UINavigationController *menu = [CompanionVNCMenu navigationControllerForContent:picker sourceView:self.views];
-    menu.preferredContentSize = CGSizeMake(360, MIN(520, 116 + 72 * (picker.displays.count + 1)));
-    [self presentViewController:menu animated:YES completion:nil];
+- (BOOL)localMonitorLayoutAvailable {
+    if (self.framebufferSize.height <= 0 || self.displayAspect <= 0) return NO;
+    CGFloat aspect = self.framebufferSize.width / self.framebufferSize.height;
+    return fabs(aspect - self.displayAspect) / self.displayAspect < .03;
 }
-- (void)updateDisplayPicker {
-    NSDictionary *catalogue = self.session.desktopDisplayLayout;
-    if ([catalogue[@"views"] count] && ![self.displayLayout[@"virtual"] boolValue]) {
-        self.displayPicker.layoutAspect = [catalogue[@"aspectRatio"] doubleValue];
-        self.displayPicker.displays = catalogue[@"views"];
-    } else {
-        self.displayPicker.layoutAspect = self.displayAspect;
-        CGFloat aspect = self.framebufferSize.width / self.framebufferSize.height;
-        self.displayPicker.displays = self.displayAspect > 0 && fabs(aspect - self.displayAspect) / self.displayAspect < .03 ? self.displayViews : @[];
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+// A protected mirror always carries just the main image. After switching to
+// Standard, keep the aggregate stream so choosing another crop is immediate.
+- (void)selectMirrorMonitor:(NSDictionary *)action {
+    if (![self displayChangeAllowed] || !self.currentFrameReady || self.presentedViewController
+        || ![action[@"monitorOwner"] isEqual:self.session.connectionIdentifier]) return;
+    NSDictionary *target = action[@"monitorTarget"];
+    BOOL main = [target[@"main"] boolValue], all = [target[@"all"] boolValue];
+    BOOL video = self.protectedVideo != nil;
+    NSArray *views = video ? self.session.desktopDisplayLayout[@"monitors"] : self.displayViews;
+    NSDictionary *display = [CompanionVNCDisplayPicker displayForTarget:target inDisplays:views];
+    if (views.count < 2 || (!all && !display) || (video && main)
+        || (!video && (!self.displayHandoff.monitorTarget || ![self localMonitorLayoutAvailable]))) return;
+    if (!video && [self.selectedDisplay[@"id"] unsignedIntValue] == [display[@"id"] unsignedIntValue]) return;
+    if (!video && !main) {
+        [self retirePointerForMenu];
+        self.displayHandoff.monitorTarget = target;
+        [self selectDisplay:display];
+        [self.keyFeedback feedback:@"selection"];
+        return;
     }
-    self.displayPicker.selectedID = self.selectedDisplay[@"id"];
+    if (!self.connectHandler || ![self.credentialState loginForResume]) return;
+    [self retirePointerForMenu];
+    BOOL files = self.filesTransferActiveHandler && self.filesTransferActiveHandler();
+    NSString *message = main ? @"Mac Companion will reconnect and try High Performance. If unavailable, it will use Standard."
+        : @"Mac Companion will reconnect using Standard to show this view.";
+    if (files) message = [message stringByAppendingString:@" File transfers using this connection will stop."];
+    UIAlertController *alert = [self displayConfirmation:CompanionVNCDisplayConfirmationSwitchMode preset:0
+        title:[NSString stringWithFormat:@"Switch to %@?", action[@"title"]] message:message action:@"Switch & Reconnect"];
+    self.displayConfirmation.monitorTarget = target;
+    self.displayConfirmation.warnedFiles = files;
+    [self presentViewController:alert animated:YES completion:nil];
+}
+#endif
+- (void)selectMonitor:(NSDictionary *)action {
+    // The menu is a snapshot. Never apply a stale stream choice as a local crop.
+    if (self.inputOnly || self.restoreViewportPending || self.displayHandoff.active
+        || [self.session.diagnosticCounters[@"layoutVirtual"] boolValue]) return;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    if (action[@"monitorTarget"]) { [self selectMirrorMonitor:action]; return; }
+    if (self.protectedVideo || self.displayHandoff.monitorTarget) return;
+#endif
+    NSArray *displays = self.session.desktopDisplayLayout[@"views"];
+    BOOL streaming = displays.count > 0;
+    if (streaming != [action[@"streaming"] boolValue] || (!streaming && ![self localMonitorLayoutAvailable])) return;
+    if (!streaming) {
+        if (!self.currentFrameReady || self.inputInactive || self.checkingResume) return;
+        displays = self.displayViews;
+    }
+    NSNumber *displayID = action[@"displayID"];
+    NSDictionary *selected = nil;
+    for (NSDictionary *d in displays) if ([d[@"id"] isEqual:displayID]) { selected = d; break; }
+    if (displays.count < 2 || !displayID || (displayID.unsignedIntValue && !selected)) return;
+    [self retirePointerForMenu];
+    self.initialDisplayApplied = YES; self.restoredDisplayID = nil;
+    BOOL changed = [self.selectedDisplay[@"id"] unsignedIntValue] != displayID.unsignedIntValue;
+    if (streaming) {
+        if (self.currentFrameReady && [self applyStreamDisplay:displayID]) {
+            if (changed) [self.keyFeedback feedback:@"selection"];
+        } else {
+            self.displaySelectionRejections++;
+            self.displaySelectionRejectMask = (!self.foreground || self.exited ? 1 : 0)
+                | (self.inputInactive || self.inputOnly || self.textReview ? 2 : 0)
+                | (self.restoreViewportPending || self.checkingResume ? 4 : 0)
+                | (self.pendingDesktopSizePreset || self.pendingStreamDisplayID ? 8 : 0)
+                | (self.session.localPointerInteractionActive ? 16 : 0)
+                | (!self.session.desktopSizeAvailable ? 32 : 0);
+            self.displayNoticeUntil = NSProcessInfo.processInfo.systemUptime + 4;
+            self.status.text = @"Display could not be changed right now. Try again in a moment."; self.status.hidden = NO;
+            [self updateStatusPresentation]; [self updateCursorDiagnostics];
+        }
+    } else {
+        [self selectDisplay:selected];
+        if (changed) [self.keyFeedback feedback:@"selection"];
+        if (self.displaySelectionHandler) self.displaySelectionHandler(selected[@"id"]);
+    }
 }
 - (void)chooseInputMode { [self showInputMenu]; }
 - (void)setTrackpadModeEnabled:(BOOL)enabled {
@@ -2059,6 +2756,12 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     }
     return valid;
 }
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
+    // The canvas and tabletop tap recognizers see the first touch even if it
+    // becomes a drag or a pinch. Keep that touch in the original gesture.
+    [self hideDesktopRotationShortcut];
+    return YES;
+}
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldRequireFailureOfGestureRecognizer:(UIGestureRecognizer *)other {
     return gesture == self.secondaryTap && other == self.smartTap && !self.inputOnly;
 }
@@ -2094,6 +2797,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 }
 - (void)holdAt:(UILongPressGestureRecognizer *)gesture {
     if (![self remotePointerInputAvailable]) return;
+    if (gesture.state != UIGestureRecognizerStateBegan && !self.pointerHeld) return;
     CGPoint p; if (![self pointerForGesture:gesture point:&p]) { [self releasePointer]; return; }
     BOOL held = gesture.state == UIGestureRecognizerStateBegan || gesture.state == UIGestureRecognizerStateChanged;
     if (held) [self followTrackpadPointer:p];
@@ -2185,7 +2889,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         || self.presentedViewController || self.canvas.dragging || self.canvas.decelerating || self.canvas.zooming
         || self.canvas.zoomScale <= self.canvas.minimumZoomScale * 1.01) return;
     CGPoint local = CGPointZero;
-    if (!self.image.image || !CompanionVNCCursorLocalPoint(self.activeCrop, point, &local)) return;
+    if (!self.hasRenderedDesktop || !CompanionVNCCursorLocalPoint(self.activeCrop, point, &local)) return;
     CGPoint anchor = [self.image convertPoint:local toView:self.canvas];
     CGRect visible = [self canvasViewportBounds];
     CGPoint offset = CompanionVNCFollowOffset(self.canvas.contentSize, visible, anchor);
@@ -2218,7 +2922,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (!self.diagnosticHandler || self.diagnosticScheduled) return;
     self.diagnosticScheduled = YES;
     NSUInteger generation = self.diagnosticGeneration;
-    __weak CompanionVNCViewer *weak = self; __weak CompanionVNCSession *owner = self.session;
+    __weak CompanionVNCViewer *weak = self; __weak id<CompanionDesktopSession> owner = self.session;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         CompanionVNCViewer *strong = weak;
         if (!strong || strong.session != owner || strong.diagnosticGeneration != generation) return;
@@ -2268,7 +2972,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
             && !self.presentedViewController && !self.textReview;
         BOOL settled = self.lastLocalPointerInputAt <= 0 || NSProcessInfo.processInfo.systemUptime - self.lastLocalPointerInputAt >= .2;
         BOOL inView = !(self.trackpadMode || self.tabletop) || CGRectContainsPoint(self.activeCrop,position);
-        BOOL seed = !self.localAimPinned && (!self.login.hidden || !self.lastFramebuffer)
+        BOOL seed = !self.localAimPinned && (!self.login.hidden || !self.hasDesktopContent)
             && self.foreground && !self.exited && !self.inputInactive;
         if (![self localPointerContactActive] && (seed || (ready && settled && inView && !echo))) {
             // One source of truth: rendering and the next click change together.
@@ -2280,7 +2984,12 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 }
 - (void)updateCursor {
     BOOL ready = self.foreground && !self.exited && !self.inputInactive && !self.checkingResume
-        && !self.restoreViewportPending && !self.inputOnly && self.login.hidden && !self.recoveryController && self.image.image;
+        && !self.restoreViewportPending && !self.inputOnly && self.login.hidden && !self.recoveryController && self.hasRenderedDesktop;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    // Protected video includes the Mac's pointer. Keep the local target
+    // for input and viewport following, but never put an arrow over it.
+    if (self.protectedVideo) ready = NO;
+#endif
     CGPoint local = CGPointZero;
     CGPoint position = self.cursorPosition;
     BOOL known = self.cursorPositionKnown;
@@ -2481,7 +3190,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.loginPurpose.hidden = self.inputOnly;
     self.loginSubtitle.accessibilityHint = self.inputOnly ? @"Control this Mac without video" : @"View and control this Mac";
     self.loginIcon.image = [UIImage systemImageNamed:self.inputOnly ? @"rectangle.and.hand.point.up.left" : @"desktopcomputer"];
-    BOOL progress = self.starting || (self.session.running && !self.lastFramebuffer);
+    BOOL progress = self.starting || (self.session.running && !self.hasDesktopContent);
     BOOL loginVisible = !self.login.hidden;
     BOOL immersive = !loginVisible && !self.inputOnly;
     self.view.backgroundColor = loginVisible && self.connectionPanelHost ? UIColor.clearColor : immersive ? UIColor.blackColor : UIColor.systemBackgroundColor;
@@ -2497,7 +3206,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     void (^showChrome)(void) = ^{
         self.loginScroll.hidden = !loginVisible;
         self.loginBackdrop.view.hidden = self.connectionPanelHost || !loginVisible;
-        self.canvas.hidden = loginVisible;
+        // A new Metal layer must participate in display before its first
+        // presentation receipt. An opaque cover stays above it during setup.
+        self.canvas.hidden = loginVisible && !self.videoSurface;
         self.cursorOverlay.hidden = loginVisible || self.inputOnly;
     };
     if (visibilityChanged && self.view.window && !UIAccessibilityIsReduceMotionEnabled()) {
@@ -2509,7 +3220,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
             UIViewController *content = self.loginPanelContent;
             if (progress) {
                 self.loginProgressContent = [DirectConnectionBridge updateProgress:self.loginProgressContent name:self.macName ?: @"Mac" inputOnly:self.inputOnly desktopSize:self.displayHandoff.active ? self.displayHandoff.targetPreset : self.restoredDesktopSizePreset message:self.displayHandoff.fullRestart ? @"Switching display mode…" : @"Connecting…" progress:self.connectionProgress addresses:self.connectionAddresses ?: @[] sshPort:self.sshPort ?: 22 screenSharingPort:self.servicePort ?: 5900 cancel:^{ [weak showMacs]; } heightChanged:^(CGFloat height) {
-                    if (weak.starting || (weak.session.running && !weak.lastFramebuffer)) {
+                    if (weak.starting || (weak.session.running && !weak.hasDesktopContent)) {
                         weak.loginProgressHeight = height;
                         [weak.connectionPanelHost setContentHeight:height owner:weak.loginPanelOwner];
                     }
@@ -2527,14 +3238,11 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     BOOL canRetryMode = self.displayHandoff.failedPreset != nil && [self.credentialState loginForResume] != nil;
     // Keep the editors mounted so they can reappear with the same state if login is needed.
     BOOL hideFields = progress || verifyIdentity || (displayFailure && canRetryMode);
-    self.loginPurpose.hidden = hideFields || self.inputOnly;
+    self.loginPurpose.hidden = hideFields || self.inputOnly || !self.loginNotice.hidden;
     self.loginFields.hidden = hideFields;
     self.loginFields.userInteractionEnabled = !hideFields;
-    self.loginDetails.hidden = progress || !self.loginIssueDetails.length;
-    self.loginDetailsText.text = self.loginIssueDetails.length ? [NSString stringWithFormat:@"%@\n\n%@", [self configuredConnectionDetails], self.loginIssueDetails] : [self configuredConnectionDetails];
-    self.loginDetailsText.hidden = self.loginDetails.hidden || !self.loginDetailsExpanded;
-    self.loginDetails.imageView.transform = CGAffineTransformMakeRotation(self.loginDetailsExpanded ? -M_PI : 0);
-    self.loginDetails.accessibilityValue = self.loginDetailsExpanded ? @"Expanded" : @"Collapsed";
+    self.loginDetails.hidden = progress || !self.loginDetailsModel.snapshot;
+    if (self.connectionPanelHost) self.login.spacing = self.loginDetails.hidden ? 18 : 12;
     self.connect.hidden = progress;
     self.loginClose.hidden = YES; self.loginCancel.hidden = NO;
     self.connect.enabled = !progress && (verifyIdentity || canRetryMode || (self.username.text.length > 0 && self.password.text.length > 0));
@@ -2554,14 +3262,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     // hidden spinner in a horizontal stack can retain a one-line label height.
     self.progressRow.axis = UILayoutConstraintAxisVertical;
     if (progress) [self.spinner startAnimating]; else [self.spinner stopAnimating];
-    if (self.connectionPanelHost && loginVisible && !progress) {
-        CGFloat width = MIN(520, MAX(0, self.loginPanelContent.view.bounds.size.width - 32));
-        if (width > 0) {
-            CGSize fitting = [self.login systemLayoutSizeFittingSize:CGSizeMake(width, UILayoutFittingCompressedSize.height) withHorizontalFittingPriority:UILayoutPriorityRequired verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
-            CGSize footer = [self.loginActions systemLayoutSizeFittingSize:CGSizeMake(width, UILayoutFittingCompressedSize.height) withHorizontalFittingPriority:UILayoutPriorityRequired verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
-            [self.connectionPanelHost setContentHeight:ceil(fitting.height + footer.height + 16) owner:self.loginPanelOwner];
-        }
-    }
+    if (self.connectionPanelHost && loginVisible && !progress) [self updateLoginPanelHeight];
     self.controls.hidden = !self.loginScroll.hidden;
     self.toolbar.hidden = !self.loginScroll.hidden || self.fullscreen || self.recoveryPanel != nil;
     [self updateTrackpadTip];
@@ -2574,6 +3275,15 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (self.presentationHandler) self.presentationHandler(value);
 }
 - (void)setInputOnly:(BOOL)value {
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    if (value && !_inputOnly && self.protectedVideo && !self.approvedVideoChange) {
+        if (self.protectedVideo.videoChangeAvailable && !self.presentedViewController) {
+            UIAlertController *alert = [self inputOnlyConfirmation];
+            if (alert) [self presentViewController:alert animated:YES completion:nil];
+        }
+        return;
+    }
+#endif
     BOOL replacingDisplay = self.deferredDisplayFailure || self.displayHandoff.failedPreset != nil || self.displayHandoff.active || self.restoreViewportPending
         || self.pendingDesktopSizePreset || self.pendingStreamDisplayID || (!self.session.running && self.recoveryController);
     if (value && !_inputOnly && self.isViewLoaded && replacingDisplay) {
@@ -2627,6 +3337,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (void)discardInputOnlyPresentation {
     self.restoreViewportPending = self.awaitingReplacementLayout = NO;
     self.pendingRestorationFrame = nil; self.resumeDisplayID = nil;
+    [self retireVideoSurface];
     self.lastFramebuffer = nil; self.image.image = nil; self.framebufferSize = CGSizeZero; self.activeCrop = CGRectNull;
     self.selectedDisplay = nil; self.displayViews = @[]; self.displayLayout = nil; self.displayAspect = 0;
 }
@@ -2683,7 +3394,6 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if ([kind isEqual:@"customize"]) { [self.remoteControls showSettings]; return; }
     if ([kind isEqual:@"copyText"]) { [self showCopyScreenText]; return; }
     if ([kind isEqual:@"viewMenu"]) { [self showViewMenu]; return; }
-    if ([kind isEqual:@"desktopSizeMenu"]) { [self showDesktopSizeMenu]; return; }
     if ([kind isEqual:@"mirrorDisplay"]) { [self confirmDisplayModePreset:0]; return; }
     if ([kind isEqual:@"virtualDisplay"]) {
         NSInteger preset = self.requestedVirtualDesktopSizePreset ?: (self.restoredDesktopSizePreset > 0
@@ -2691,6 +3401,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         [self confirmDisplayModePreset:CompanionVNCDesktopPresetValid((int)preset) ? preset : CompanionVNCDesktopBalanced]; return;
     }
     if ([kind isEqual:@"desktopSize"]) {
+        // A menu can outlive the virtual layout that supplied its choices.
+        if (!self.currentFrameReady || ![self.session.diagnosticCounters[@"layoutVirtual"] boolValue]) return;
         NSInteger preset = [action[@"preset"] integerValue];
         if ([self applyDesktopSizePreset:preset advertisedPixels:action[@"resizePixels"]]
             && self.pendingDesktopSizePreset && feedback) [self.keyFeedback feedback:@"selection"];
@@ -2723,7 +3435,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     }
     if ([kind isEqual:@"trackpadKeyboardBar"]) { [self.remoteControls toggleTrackpadKeyboardBar]; return; }
     if ([kind isEqual:@"keyboard"]) { [self toggleKeyboardWithFeedback:feedback]; return; }
-    if ([kind isEqual:@"displays"]) { [self chooseView]; return; }
+    if ([kind isEqual:@"selectMonitor"]) { [self selectMonitor:action]; return; }
     if ([kind isEqual:@"input"]) { if (self.settingsHandler) self.settingsHandler(); return; }
     if ([kind isEqual:@"fit"]) { [self fitDesktop]; [self showDesktopVisibilityBadge]; return; }
     if ([kind isEqual:@"keys"]) { [self.remoteControls showKeypad]; return; }
@@ -2909,7 +3621,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 }
 - (BOOL)sessionKeyInputAvailable {
     return self.foreground && !self.exited && !self.inputInactive && !self.restoreViewportPending
-        && !self.checkingResume && !self.textReview && !self.controlsCustomization && self.session.connected;
+        && !self.checkingResume && !self.textReview && !self.controlsCustomization && self.session.connected
+        && (![self.session conformsToProtocol:@protocol(CompanionDesktopVideoSession)] || self.currentFrameReady);
 }
 - (BOOL)remotePointerInputAvailable {
     // The session owns the reservation, including cancellation and lifecycle
@@ -2942,7 +3655,6 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     menu.view.userInteractionEnabled = NO;
     for (UIViewController *controller in menu.viewControllers) {
         if ([controller isKindOfClass:CompanionVNCMenu.class]) ((CompanionVNCMenu *)controller).selectionHandler = nil;
-        else if ([controller isKindOfClass:CompanionVNCDisplayPicker.class]) ((CompanionVNCDisplayPicker *)controller).selectionHandler = nil;
     }
     // A presentation in progress is dismissed by its completion below.
     if (menu.presentingViewController && !menu.isBeingPresented) [menu dismissViewControllerAnimated:NO completion:nil];
@@ -2958,7 +3670,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     NSUInteger generation = self.sessionMenuGeneration;
     CompanionVNCMenu *picker = requiresKeyInput ? [CompanionVNCKeyMenu new] : [CompanionVNCMenu new]; picker.title = title; picker.sections = sections;
     __weak CompanionVNCViewer *weak = self;
-    __weak CompanionVNCSession *owner = self.session;
+    __weak id<CompanionDesktopSession> owner = self.session;
     picker.selectionHandler = ^(NSDictionary *item) {
         CompanionVNCViewer *strong = weak;
         // Dismissal is asynchronous. A copied callback must not reach a retired
@@ -2982,23 +3694,23 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 }
 - (BOOL)canCopyScreenText {
     return self.foreground && !self.exited && !self.inputInactive && !self.displayHandoff.active && !self.restoreViewportPending && !self.checkingResume && !self.inputOnly && !self.textReview
-        && self.session.desktopFrameReady && self.lastFramebuffer && !CGRectIsNull(self.activeCrop)
+        && self.currentFrameReady && self.hasDesktopContent && !CGRectIsNull(self.activeCrop)
         && !CGRectIsEmpty(self.activeCrop) && self.activeCrop.size.width*self.activeCrop.size.height <= 32*1024*1024;
 }
 - (void)showCopyScreenText {
     if (![self canCopyScreenText] || self.presentedViewController) return;
     CGRect visible = [self.image convertRect:[self canvasViewportBounds] fromView:self.canvas];
-    CGImageRef image = CGImageCreateWithImageInRect(self.lastFramebuffer.CGImage,self.activeCrop);
-    if (!image) return;
-    CompanionVNCTextReview *review = [[CompanionVNCTextReview alloc] initWithImage:[UIImage imageWithCGImage:image] visibleRect:visible];
-    CGImageRelease(image);
+    UIImage *snapshot = [self desktopSnapshot];
+    if (!snapshot || ![self canCopyScreenText]) return;
+    [self hideDesktopVisibilityBadge];
+    CompanionVNCTextReview *review = [[CompanionVNCTextReview alloc] initWithImage:snapshot visibleRect:visible];
     self.textReviewCrop=self.activeCrop; self.textReviewFramebuffer=self.framebufferSize;
     self.textReviewZoom=self.canvas.minimumZoomScale > 0 ? self.canvas.zoomScale/self.canvas.minimumZoomScale : 1;
     self.textReviewCenter=[self viewportCenter];
     [self releasePointer]; [self resetModifiers]; [self cancelTrackpadTouches]; [self.view endEditing:YES]; [self.loginScroll endEditing:YES];
     self.zoomGeneration++; self.smartZoomPending=NO;
     self.textReview=review; NSUInteger token=++self.textReviewGeneration;
-    CompanionVNCSession *owner=self.session; __weak CompanionVNCViewer *weak=self;
+    id<CompanionDesktopSession> owner=self.session; __weak CompanionVNCViewer *weak=self;
     __weak CompanionVNCTextReview *weakReview=review;
     review.returnHandler=^{
         if (weak.session==owner && weak.textReview==weakReview && weak.textReviewGeneration==token) [weak invalidateTextReview:YES];
@@ -3030,18 +3742,24 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (self.presentedViewController==review) [self dismissViewControllerAnimated:NO completion:nil];
     if (resume && self.foreground && !self.exited && self.session.running) {
         [self.session resumeInputAfterReview];
-        self.textReviewViewportPending = !self.session.desktopFrameReady;
+        self.textReviewViewportPending = !self.currentFrameReady;
         if (!self.textReviewViewportPending && CGSizeEqualToSize(self.framebufferSize,self.textReviewFramebuffer)
             && CGRectEqualToRect(self.activeCrop,self.textReviewCrop))
             [self applyViewportRatio:self.textReviewZoom center:self.textReviewCenter];
     }
     if (resume) [self revealDeferredTextReviewFailure];
 }
+- (BOOL)desktopSizeChoiceAvailable {
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    if (self.protectedVideo) return !self.closingVideo && self.protectedVideo.videoChangeAvailable;
+#endif
+    return self.session.desktopSizeAvailable;
+}
 - (BOOL)displayChangeAllowed {
     return self.foreground && !self.exited && !self.inputInactive && !self.inputOnly && !self.textReview
         && !self.deferredDisplayFailure && !self.displayHandoff.active && !self.restoreViewportPending
         && !self.checkingResume && !self.pendingDesktopSizePreset
-        && !self.pendingStreamDisplayID && self.session.desktopSizeAvailable;
+        && !self.pendingStreamDisplayID && [self desktopSizeChoiceAvailable];
 }
 - (BOOL)applyStreamDisplay:(NSNumber *)identifier {
     if (![self displayChangeAllowed] || !identifier || identifier.longLongValue < 0 || identifier.unsignedLongLongValue > UINT32_MAX) return NO;
@@ -3053,9 +3771,15 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     return YES;
 }
 - (void)cancelDisplayModeConfirmation {
-    UIAlertController *alert = self.displayConfirmation.alert;
+    CompanionVNCDisplayConfirmation *confirmation = self.displayConfirmation;
+    UIAlertController *alert = confirmation.alert;
     self.displayConfirmation = nil;
     if (alert && self.presentedViewController == alert) [alert dismissViewControllerAnimated:NO completion:nil];
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    if (confirmation.confirmingPhysicalScreen && self.closingVideo == confirmation) {
+        [self finishVideoChange:confirmation released:NO];
+    }
+#endif
 }
 - (UIAlertController *)displayConfirmation:(CompanionVNCDisplayConfirmationKind)kind preset:(NSInteger)preset
                                      title:(NSString *)title message:(NSString *)message action:(NSString *)action {
@@ -3079,8 +3803,171 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     }]];
     return alert;
 }
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+- (id<CompanionDesktopVideoRecovery>)protectedVideo {
+    return [self.session conformsToProtocol:@protocol(CompanionDesktopVideoRecovery)] ? (id)self.session : nil;
+}
+- (UIAlertController *)videoSizeConfirmation:(NSInteger)preset pixels:(CGSize)pixels rotation:(BOOL)rotation {
+    if (!self.protectedVideo || ![self displayChangeAllowed] || ![self.credentialState loginForResume]) return nil;
+    BOOL files = self.filesTransferActiveHandler && self.filesTransferActiveHandler();
+    NSString *name = [DirectDesktopSizeOption optionForPreset:preset].title ?: @"Virtual Display";
+    BOOL live = self.protectedVideo.supportsLiveVirtualResize;
+    NSString *message = [NSString stringWithFormat:live
+        ? @"Use %@ (%ld × %ld px). Open windows may move. Mac Companion may reconnect if needed."
+        : @"Reconnect to use %@ (%ld × %ld px). Open windows may move.",
+        name, (long)pixels.width, (long)pixels.height];
+    if (files) message = [message stringByAppendingString:live
+        ? @" Reconnecting will stop file transfers using this connection."
+        : @" File transfers using this connection will stop."];
+    UIAlertController *alert = [self displayConfirmation:rotation ? CompanionVNCDisplayConfirmationResize
+        : CompanionVNCDisplayConfirmationVideoSize preset:preset title:@"Change Desktop Size?"
+        message:message action:live ? @"Switch Display" : @"Switch & Reconnect"];
+    self.displayConfirmation.targetPixels = pixels;
+    self.displayConfirmation.warnedFiles = files;
+    if (rotation) {
+        alert.popoverPresentationController.sourceView = self.view;
+        alert.popoverPresentationController.sourceRect = self.desktopRotationButton.frame;
+    }
+    return alert;
+}
+- (BOOL)videoChangeIsCurrent:(CompanionVNCDisplayConfirmation *)change {
+    if (change.owner != self.session || !self.protectedVideo || change.interrupted
+        || !self.connectionForegroundAvailable || self.inputOnly || self.textReview
+        || self.displayHandoff.active || self.restoreViewportPending || self.checkingResume
+        || !self.connectHandler || ![self.credentialState loginForResume]) return NO;
+    if (!change.warnedFiles && self.filesTransferActiveHandler && self.filesTransferActiveHandler()) return NO;
+    if (change.kind == CompanionVNCDisplayConfirmationInputOnly) return YES;
+    // A monitor handoff can stay in Mirror while changing engines.
+    if (change.kind == CompanionVNCDisplayConfirmationSwitchMode && change.targetPreset == 0) return YES;
+    NSInteger preset = change.targetPreset;
+    CompanionVNCDesktopSize size;
+    return [self resolveDesktopSizePreset:preset viewportPixels:change.confirmedViewport size:&size]
+        && CGSizeEqualToSize(change.targetPixels, CGSizeMake(size.width * 2, size.height * 2));
+}
+- (void)clearResizePreview {
+    [self.resizePreview removeFromSuperview];
+    self.resizePreview = nil;
+}
+- (void)finishLiveResize:(CompanionVNCDisplayConfirmation *)change {
+    if (self.closingVideo != change || self.session != change.owner) return;
+    [self clearResizePreview];
+    self.closingVideo = nil;
+    self.starting = NO;
+    self.status.hidden = YES;
+    if (!change.interrupted && self.connectionForegroundAvailable && self.currentFrameReady
+        && self.session.connected && [self.session.diagnosticCounters[@"layoutVirtual"] boolValue]
+        && CGSizeEqualToSize(self.videoSurface.pixelSize, change.targetPixels)) {
+        if (CompanionVNCDesktopUsesDeviceSize((int)change.targetPreset))
+            [self captureDesktopViewportPixels:change.confirmedViewport forPreset:change.targetPreset];
+        [self retainDesktopSizePreset:change.targetPreset];
+    }
+    [self updateStatusPresentation];
+    [self updateConnectionChrome];
+    [self updateDesktopRotationShortcut];
+}
+- (void)finishVideoChange:(CompanionVNCDisplayConfirmation *)change released:(BOOL)released {
+    if (self.closingVideo != change || self.session != change.owner) return;
+    self.closingVideo = nil;
+    self.starting = NO;
+    if (!released || ![self videoChangeIsCurrent:change]) {
+        NSInteger stage = released ? 123 : self.protectedVideo.videoChangeFailureStage;
+        if (self.session.stateHandler) self.session.stateHandler(@"Disconnected", @{@"failureStage":@(stage)});
+        return;
+    }
+    self.approvedVideoChange = change;
+    if (change.kind == CompanionVNCDisplayConfirmationInputOnly) [self restartInputOnlyConnection];
+    else [self restartDisplayModePreset:change.targetPreset];
+    self.approvedVideoChange = nil;
+}
+- (BOOL)beginVideoChange:(CompanionVNCDisplayConfirmation *)change {
+    if (self.closingVideo || ![self displayChangeAllowed]) return NO;
+    if (change.kind == CompanionVNCDisplayConfirmationResize
+        && (self.desktopWorkspace.preset != change.targetPreset || ![self canOfferDesktopRotationToPreset:change.targetPreset])) return NO;
+    BOOL virtualSize = (change.kind == CompanionVNCDisplayConfirmationVideoSize ||
+                        change.kind == CompanionVNCDisplayConfirmationResize)
+        && CompanionVNCDesktopPresetValid((int)change.targetPreset);
+    // Validate against the live viewport now. After release starts a fold
+    // can refit the viewer, but cannot change the accepted desktop size.
+    BOOL desktop = virtualSize || change.kind == CompanionVNCDisplayConfirmationSwitchMode;
+    if (desktop && CompanionVNCDesktopUsesDeviceSize((int)change.targetPreset))
+        change.confirmedViewport = [self deviceDesktopViewportPixelsForPreset:change.targetPreset];
+    if (![self videoChangeIsCurrent:change]) return NO;
+    self.closingVideo = change;
+    __weak CompanionVNCViewer *weak = self;
+    BOOL live = virtualSize && self.protectedVideo.supportsLiveVirtualResize;
+    BOOL accepted;
+    if (live) {
+        accepted = [self.protectedVideo resizeVirtualDisplayInViewer:self pixels:change.targetPixels
+            landscape:change.targetPreset != CompanionVNCDesktopPortrait completion:^(BOOL presented) {
+                CompanionVNCViewer *viewer = weak;
+                if (!viewer || viewer.closingVideo != change || viewer.session != change.owner) return;
+                if (presented) [viewer finishLiveResize:change];
+                else {
+                    [viewer clearResizePreview];
+                    [viewer finishVideoChange:change released:YES];
+                }
+            }];
+        if (accepted) {
+            // A bounded still of the previously presented picture has no
+            // frame receipt, input authority or persistence.
+            UIImage *last = [self.videoSurface snapshotForCrop:self.activeCrop maximumDimension:1536];
+            if (last) {
+                self.resizePreview = [[UIImageView alloc] initWithImage:last];
+                self.resizePreview.frame = self.image.bounds;
+                self.resizePreview.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+                self.resizePreview.contentMode = UIViewContentModeScaleAspectFit;
+                self.resizePreview.backgroundColor = UIColor.blackColor;
+                self.resizePreview.layer.zPosition = 1;
+                [self.image addSubview:self.resizePreview];
+            }
+        }
+    } else accepted = [self.protectedVideo retireForVideoChangeToDesktop:desktop completion:^(BOOL clean) {
+        CompanionVNCViewer *viewer = weak;
+        if (!viewer || viewer.closingVideo != change || viewer.session != change.owner) return;
+        if (clean && change.kind == CompanionVNCDisplayConfirmationInputOnly
+            && viewer.protectedVideo.requiresTrackpadConfirmation && [viewer videoChangeIsCurrent:change]) {
+            // Trackpad never requests a layout or pixels. The user's observation
+            // must follow release and is valid for this one pending switch only.
+            if (viewer.presentedViewController || !viewer.view.window) {
+                [viewer finishVideoChange:change released:NO];
+                return;
+            }
+            UIAlertController *alert = [viewer displayConfirmation:change.kind preset:0
+                title:@"Is your Mac’s screen back on?"
+                message:@"Check the Mac before continuing. Trackpad & Keyboard won’t show the Mac’s screen here."
+                action:@"Screen Is On"];
+            viewer.closingVideo = viewer.displayConfirmation;
+            viewer.closingVideo.confirmingPhysicalScreen = YES;
+            viewer.closingVideo.warnedFiles = change.warnedFiles;
+            [viewer presentViewController:alert animated:YES completion:nil];
+            return;
+        }
+        [viewer finishVideoChange:change released:clean];
+    }];
+    if (!accepted) { self.closingVideo = nil; return NO; }
+    self.starting = YES;
+    [self hideDesktopRotationShortcut];
+    [self releasePointer]; [self cancelTrackpadTouches]; [self resetModifiers];
+    self.status.text = live ? @"Resizing Desktop…" : @"Switching display mode…";
+    self.status.hidden = NO;
+    [self updateStatusPresentation];
+    return YES;
+}
+#endif
 - (UIAlertController *)inputOnlyConfirmation {
     if (!self.connectionForegroundAvailable || self.inputOnly || self.textReview) return nil;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    if (self.protectedVideo) {
+        if (![self displayChangeAllowed]) return nil;
+        BOOL files = self.filesTransferActiveHandler && self.filesTransferActiveHandler();
+        NSString *message = @"Your connection will restart without showing the desktop.";
+        if (files) message = [message stringByAppendingString:@" File transfers using this connection will stop."];
+        UIAlertController *alert = [self displayConfirmation:CompanionVNCDisplayConfirmationInputOnly preset:0
+            title:@"Use Trackpad & Keyboard?" message:message action:@"Switch & Reconnect"];
+        self.displayConfirmation.warnedFiles = files;
+        return alert;
+    }
+#endif
     return [self displayConfirmation:CompanionVNCDisplayConfirmationInputOnly preset:0 title:@"Use Trackpad & Keyboard?"
                              message:@"File transfers using this connection will stop." action:@"Continue"];
 }
@@ -3090,10 +3977,24 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     BOOL filesActive = self.filesTransferActiveHandler && self.filesTransferActiveHandler();
     NSString *message = preset > 0 ? @"Your connection will restart. Your Mac’s screen may go dark."
         : @"Your connection will restart to show your Mac’s displays.";
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    CGSize targetPixels = CGSizeZero;
+    if (self.protectedVideo && preset > 0) {
+        CompanionVNCDesktopSize size;
+        if (![self resolveDesktopSizePreset:preset viewportPixels:[self deviceDesktopViewportPixelsForPreset:preset] size:&size]) return nil;
+        targetPixels = CGSizeMake(size.width * 2, size.height * 2);
+        message = [message stringByAppendingFormat:@" Desktop size: %ld × %ld px.", (long)targetPixels.width, (long)targetPixels.height];
+    }
+#endif
     if (filesActive) message = [message stringByAppendingString:@" File transfers using this connection will stop."];
-    return [self displayConfirmation:CompanionVNCDisplayConfirmationSwitchMode preset:preset
+    UIAlertController *alert = [self displayConfirmation:CompanionVNCDisplayConfirmationSwitchMode preset:preset
                                title:preset > 0 ? @"Switch to Virtual Display?" : @"Switch to Mirror Mac Screen?"
                              message:message action:@"Switch & Reconnect"];
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    self.displayConfirmation.warnedFiles = filesActive;
+    self.displayConfirmation.targetPixels = targetPixels;
+#endif
+    return alert;
 }
 - (void)confirmDisplayModePreset:(NSInteger)preset {
     if (self.presentedViewController) return;
@@ -3104,13 +4005,33 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (!confirmation || self.displayConfirmation != confirmation) return NO;
     self.displayConfirmation = nil;
     if (!confirmation.owner || confirmation.owner != self.session) return NO;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    if (confirmation.confirmingPhysicalScreen) {
+        BOOL valid = self.closingVideo == confirmation && [self.protectedVideo consumeTrackpadRelease];
+        [self finishVideoChange:confirmation released:valid];
+        return valid;
+    }
+    if (confirmation.monitorTarget) {
+        BOOL video = self.protectedVideo != nil;
+        NSArray *views = video ? self.session.desktopDisplayLayout[@"monitors"] : self.displayViews;
+        if (views.count < 2 || !self.currentFrameReady || [self.session.diagnosticCounters[@"layoutVirtual"] boolValue]
+            || (!confirmation.warnedFiles && self.filesTransferActiveHandler && self.filesTransferActiveHandler())
+            || (![confirmation.monitorTarget[@"all"] boolValue]
+                && ![CompanionVNCDisplayPicker displayForTarget:confirmation.monitorTarget inDisplays:views])) return NO;
+        if (!video) return [self restartDisplayModePreset:0 monitor:confirmation.monitorTarget];
+    }
+    if (self.protectedVideo) return [self beginVideoChange:confirmation];
+#endif
     if (confirmation.kind == CompanionVNCDisplayConfirmationInputOnly) {
         if (!self.connectionForegroundAvailable || self.inputOnly || self.textReview) return NO;
         [self restartInputOnlyConnection]; [self.keyFeedback feedback:@"selection"]; return YES;
     }
     NSInteger target = confirmation.targetPreset;
     if (confirmation.kind == CompanionVNCDisplayConfirmationResize) {
-        if ([self devicePresetForSceneOrientation] != target || ![self canOfferDesktopRotationToPreset:target]) return NO;
+        if (self.desktopWorkspace.preset != target || ![self canOfferDesktopRotationToPreset:target]) return NO;
+        CompanionVNCDesktopSize size;
+        if (![self resolveDesktopSizePreset:target viewportPixels:[self deviceDesktopViewportPixelsForPreset:target] size:&size]
+            || !CGSizeEqualToSize(confirmation.targetPixels, CGSizeMake(size.width * 2, size.height * 2))) return NO;
         [self hideDesktopRotationShortcut];
         BOOL accepted = [self applyDesktopSizePreset:target];
         if (accepted && self.pendingDesktopSizePreset) [self.keyFeedback feedback:@"selection"];
@@ -3123,6 +4044,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     return accepted;
 }
 - (void)retireDisplayModeStream {
+    [self detachVideoOwner];
     [self retireSessionMenu];
     [self releasePointer]; [self cancelTrackpadTouches]; [self resetModifiers];
     // Intentional retirement cannot publish a generic failure over mode recovery.
@@ -3189,7 +4111,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self discardPendingDisplayPreferences];
     [self retireDisplayModeStream];
     if (self.retireDesktopStreamHandler) self.retireDesktopStreamHandler();
-    self.status.text = @"Display switch stopped. Waiting for Files…";
+    self.status.text = stage == 142 ? @"Desktop disconnected. Waiting for Files…" : @"Display switch stopped. Waiting for Files…";
     self.status.hidden = NO;
     [self updateStatusPresentation];
     [self reportDiagnostics:self.latestCounters];
@@ -3250,11 +4172,29 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self startResuming:YES];
 }
 - (BOOL)restartDisplayModePreset:(NSInteger)preset {
+    NSDictionary *monitor = self.displayHandoff.failedPreset ? self.displayHandoff.monitorTarget : nil;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    if (self.approvedVideoChange) monitor = self.approvedVideoChange.monitorTarget;
+#endif
+    return [self restartDisplayModePreset:preset monitor:preset == 0 ? monitor : nil];
+}
+- (BOOL)restartDisplayModePreset:(NSInteger)preset monitor:(NSDictionary *)monitor {
     if (preset < 0 || preset > CompanionVNCDesktopPortrait || !self.connectionForegroundAvailable
         || self.inputOnly || self.textReview || self.deferredDisplayFailure) return NO;
-    if (!self.displayHandoff.failedPreset && ![self displayChangeAllowed]) return NO;
-    if (!self.displayHandoff.failedPreset && [self.session.diagnosticCounters[@"layoutVirtual"] boolValue] == (preset > 0)) return YES;
-    BOOL wasVirtual = [self.session.diagnosticCounters[@"layoutVirtual"] boolValue]
+    BOOL approvedVideo = NO, retryingStoppedVideo = NO;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    if (self.protectedVideo) {
+        approvedVideo = self.approvedVideoChange.owner == self.session && self.approvedVideoChange.targetPreset == preset;
+        // The failed owner stays attached for diagnostics. An explicit retry of
+        // that target needs a new connection, not a live switch or a wake.
+        retryingStoppedVideo = self.displayHandoff.failedPreset != nil && self.displayHandoff.targetPreset == preset
+            && !self.starting && !self.session.running && !self.closingVideo;
+        if (!approvedVideo && !retryingStoppedVideo) return NO;
+    }
+#endif
+    if (!approvedVideo && !self.displayHandoff.failedPreset && ![self displayChangeAllowed]) return NO;
+    if (!monitor && !approvedVideo && !self.displayHandoff.failedPreset && [self.session.diagnosticCounters[@"layoutVirtual"] boolValue] == (preset > 0)) return YES;
+    BOOL wasVirtual = approvedVideo || [self.session.diagnosticCounters[@"layoutVirtual"] boolValue]
         || (preset == 0 && self.displayHandoff.failedPreset != nil);
     if (![self.credentialState loginForResume]) {
         [self.credentialState editWithUsername:self.username.text ?: @"" password:self.password.text ?: @"" remember:self.remember.on];
@@ -3263,7 +4203,17 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     }
     NSInteger fallbackFrom = self.displayHandoff.failedPreset ? self.displayHandoff.fallbackFromPreset : 0;
     CGSize fallbackPixels = fallbackFrom ? self.displayHandoff.fallbackPixels : CGSizeZero;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    // Forwarding or the reference query can fail while the Standard
+    // placeholder is installed. An explicit retry still owns this change.
+    BOOL retryingProtectedSwitch = self.displayHandoff.protectedSwitch &&
+        self.displayHandoff.failedPreset != nil && self.displayHandoff.targetPreset == preset;
+#endif
     self.displayHandoff = [CompanionVNCDisplayHandoff new];
+    self.displayHandoff.monitorTarget = monitor;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    self.displayHandoff.protectedSwitch = approvedVideo || retryingStoppedVideo || retryingProtectedSwitch;
+#endif
     self.displayHandoff.fallbackFromPreset = fallbackFrom;
     self.displayHandoff.fallbackPixels = fallbackPixels;
     self.displayHandoff.previousPreset = self.restoredDesktopSizePreset;
@@ -3278,14 +4228,16 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.selectedDisplay = nil; self.displayViews = @[]; self.displayLayout = nil; self.displayAspect = 0;
     self.resumeDisplayID = nil; self.resumeCropSize = CGSizeZero; self.awaitingReplacementLayout = NO;
     self.pendingRestorationFrame = nil; self.initialDisplayApplied = YES;
-    [self startResuming:YES]; return self.starting;
+    if (retryingStoppedVideo) [self startResuming:YES retryingStoppedVideo:YES];
+    else [self startResuming:YES];
+    return self.starting;
 }
 - (BOOL)applyMirrorDisplay { return [self restartDisplayModePreset:0]; }
 - (void)showDesktopSizeFallbackNotice {
     NSDictionary *stats = self.session.diagnosticCounters;
     NSInteger width = [stats[@"framebufferWidth"] integerValue], height = [stats[@"framebufferHeight"] integerValue];
     if (width <= 0 || height <= 0) return;
-    NSString *notice = [NSString stringWithFormat:@"Requested size unavailable. Showing %ld × %ld pixels.", (long)width, (long)height];
+    NSString *notice = [NSString stringWithFormat:@"Requested size unavailable. Showing %ld × %ld px.", (long)width, (long)height];
     self.displayNoticeUntil = NSProcessInfo.processInfo.systemUptime + 5;
     self.status.text = notice;
     self.status.hidden = NO;
@@ -3299,9 +4251,18 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 }
 - (void)completeDisplayModeVerified:(BOOL)verified {
     if (!self.displayHandoff.active) return;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    if (![self validateVideoStartup]) return;
+#endif
     NSInteger target = self.displayHandoff.targetPreset;
     [self.displayHandoff finishWithOutcome:verified ? 2 : 1];
     self.desktopSizeRestored = YES;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    if (target == 0 && self.displayHandoff.monitorTarget) {
+        if (self.protectedVideo) self.displayHandoff.monitorTarget = nil;
+        else [self applyMonitorTarget];
+    }
+#endif
     self.session.displayHandoffInputBlocked = NO; self.statusGeneration++;
     if (verified && !self.displayHandoff.fallbackFromPreset) [self retainDesktopSizePreset:target];
     else if (CompanionVNCDesktopUsesDeviceSize((int)target) || self.displayHandoff.fallbackFromPreset) {
@@ -3312,7 +4273,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     }
     if (target == 0) [self restoreSavedDisplay];
 }
-- (void)expireDisplayModeVerification:(CompanionVNCSession *)owner generation:(NSUInteger)generation {
+- (void)expireDisplayModeVerification:(id<CompanionDesktopSession>)owner generation:(NSUInteger)generation {
     CompanionVNCDisplayHandoff *handoff = self.displayHandoff;
     if (self.session != owner || ![handoff.verificationDeadline isEqual:@(generation)]
         || !handoff.active || !self.connectionForegroundAvailable) return;
@@ -3333,13 +4294,13 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (CompanionVNCDesktopUsesDeviceSize((int)handoff.targetPreset)) failure = 119;
     [self finishDisplayModeAttemptWithFailure:failure];
 }
-- (void)scheduleVirtualDisplayHandoffDeadline:(CompanionVNCSession *)owner generation:(NSUInteger)generation {
-    __weak CompanionVNCViewer *weak = self; __weak CompanionVNCSession *weakOwner = owner;
+- (void)scheduleVirtualDisplayHandoffDeadline:(id<CompanionDesktopSession>)owner generation:(NSUInteger)generation {
+    __weak CompanionVNCViewer *weak = self; __weak id<CompanionDesktopSession> weakOwner = owner;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         [weak checkVirtualDisplayHandoffDeadline:weakOwner generation:generation];
     });
 }
-- (void)checkVirtualDisplayHandoffDeadline:(CompanionVNCSession *)owner generation:(NSUInteger)generation {
+- (void)checkVirtualDisplayHandoffDeadline:(id<CompanionDesktopSession>)owner generation:(NSUInteger)generation {
     CompanionVNCDisplayHandoff *handoff = self.displayHandoff;
     if (!owner || self.session != owner || ![handoff.verificationDeadline isEqual:@(generation)]
         || (!handoff.resizeRequested && owner.replacementVirtualDisplayPreset == 0) || !self.connectionForegroundAvailable) return;
@@ -3359,7 +4320,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (handoff.phase == CompanionVNCDisplayHandoffPhaseConnecting) handoff.phase = CompanionVNCDisplayHandoffPhaseVerifying;
     NSUInteger generation = ++handoff.verificationGeneration;
     handoff.verificationDeadline = @(generation);
-    __weak CompanionVNCViewer *weak = self; __weak CompanionVNCSession *owner = self.session;
+    __weak CompanionVNCViewer *weak = self; __weak id<CompanionDesktopSession> owner = self.session;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 40 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         if (weak.displayHandoff == handoff) [weak expireDisplayModeVerification:owner generation:generation];
     });
@@ -3389,9 +4350,12 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (!stats[@"layoutVirtual"]) return;
     BOOL virtual = [stats[@"layoutVirtual"] boolValue];
     BOOL hasLayout = [stats[@"layoutCount"] unsignedIntegerValue] > 0;
-    BOOL freshFrame = self.session.desktopFrameReady && !self.restoreViewportPending;
+    BOOL freshFrame = self.currentFrameReady && !self.restoreViewportPending;
     if (!freshFrame && !(handoff.targetPreset > 0 && hasLayout && !virtual && self.session.established)) return;
     if (!hasLayout) {
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+        if (handoff.requiresVerifiedVirtualLayout) return;
+#endif
         // Initial legacy connections keep their ordinary behavior. A mode change
         // on a previously validated Apple host must wait for its new metadata.
         if (!self.displayHandoff.fullRestart && ![stats[@"appleDisplayProtocol"] boolValue]) [self completeDisplayModeVerified:NO];
@@ -3419,7 +4383,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (!virtual) { [self completeDisplayModeVerified:YES]; return; }
     [self advanceRecoveryTo:CompanionVNCRecoveryPhaseReplacing];
     handoff.phase = CompanionVNCDisplayHandoffPhaseRetryScheduled; self.starting = YES;
-    CompanionVNCSession *owner = self.session; __weak CompanionVNCViewer *weak = self;
+    id<CompanionDesktopSession> owner = self.session; __weak CompanionVNCViewer *weak = self;
     BOOL exhausted = self.displayHandoff.recoveryAttempts >= 1;
     dispatch_async(dispatch_get_main_queue(), ^{
         CompanionVNCViewer *strong = weak;
@@ -3451,14 +4415,14 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     CGFloat toolbarSpace = self.fullscreen ? 0
         : MAX(self.toolbar.bounds.size.height, self.toolbar.intrinsicContentSize.height) + DesktopCanvasMargin + DesktopToolbarBottomMargin;
     CGSize usable;
-    if (project) {
+    CGRect content, input;
+    CGRect division = [self activeDivision];
+    BOOL book = CompanionVNCBookRegions(safe, division, &content, &input);
+    BOOL divided = book || CompanionVNCTabletopRegions(safe, division, &content, &input);
+    if (project && !divided) {
         // Rotate the current safe area. The shortcut rows stay below the desktop.
         usable = CGSizeMake(safe.size.height, safe.size.width - DesktopCanvasMargin - toolbarSpace);
     } else {
-        CGRect content, input;
-        CGRect division = [self activeDivision];
-        BOOL book = CompanionVNCBookRegions(safe, division, &content, &input);
-        BOOL divided = book || CompanionVNCTabletopRegions(safe, division, &content, &input);
         CGFloat bottom = CGRectGetMaxY(safe) - (book ? 0 : toolbarSpace);
         if (divided) bottom = MIN(bottom, CGRectGetMaxY(content) - DesktopCanvasMargin);
         usable = CGSizeMake(divided ? content.size.width : safe.size.width, bottom - [self immersiveCanvasTopInset]);
@@ -3468,6 +4432,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (BOOL)resolveDesktopSizePreset:(NSInteger)preset viewportPixels:(CGSize)pixels size:(CompanionVNCDesktopSize *)size {
     if (preset < CompanionVNCDesktopLargerText || preset > CompanionVNCDesktopPortrait
         || (preset == CompanionVNCDesktopPortrait && UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPhone)) return NO;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    if (self.protectedVideo) return CompanionVNCDesktopSizeForVideoViewport((int)preset, pixels.width, pixels.height, size);
+#endif
     return CompanionVNCDesktopSizeForDeviceViewport((int)preset, pixels.width, pixels.height, size);
 }
 - (BOOL)resolveDesktopSizePreset:(NSInteger)preset size:(CompanionVNCDesktopSize *)size {
@@ -3493,7 +4460,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         && CompanionVNCDesktopSizeMatches(layoutWidth, layoutHeight, size.width * 2, size.height * 2,
                                           requiresOrientation)
         && [stats[@"framebufferWidth"] intValue] == layoutWidth && [stats[@"framebufferHeight"] intValue] == layoutHeight
-        && self.session.desktopFrameReady;
+        && self.currentFrameReady;
 }
 - (void)recordVerifiedDesktopSize:(NSInteger)preset {
     if (preset <= 0) return;
@@ -3528,13 +4495,26 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     CGSize pixels = deviceSize ? [self deviceDesktopViewportPixelsForPreset:preset] : CGSizeZero;
     CompanionVNCDesktopSize size;
     if (![self resolveDesktopSizePreset:preset viewportPixels:pixels size:&size]) {
-        if (advertised) [self showDesktopSizeMenu];
+        if (advertised) [self showViewMenu];
         return NO;
     }
     if (advertised && !CGSizeEqualToSize(advertised.CGSizeValue, CGSizeMake(size.width * 2, size.height * 2))) {
-        [self showDesktopSizeMenu];
+        [self showViewMenu];
         return NO;
     }
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    if (self.protectedVideo) {
+        CGSize target = CGSizeMake(size.width * 2, size.height * 2);
+        if ([self.session.diagnosticCounters[@"layoutVirtual"] boolValue] && CGSizeEqualToSize(self.protectedVideo.videoSurface.pixelSize, target)) {
+            [self retainDesktopSizePreset:preset];
+            return YES;
+        }
+        if (self.presentedViewController) return NO;
+        UIAlertController *alert = [self videoSizeConfirmation:preset pixels:target rotation:NO];
+        if (alert) [self presentViewController:alert animated:YES completion:nil];
+        return NO;
+    }
+#endif
     if ([self desktopSizeMatchesPreset:preset size:size]) { [self retainDesktopSizePreset:preset]; return YES; }
     [self releasePointer]; [self cancelTrackpadTouches]; [self resetModifiers];
     CGSize previousPixels = [self capturedDesktopViewportPixelsForPreset:preset];
@@ -3550,9 +4530,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (void)updateDesktopSizeState {
     if (self.pendingStreamDisplayID) {
         NSInteger result = [self.session.diagnosticCounters[@"probeOutcome"] integerValue];
-        if ((result == 2 && self.session.desktopFrameReady) || result == 3 || result == 4 || !self.session.running) {
+        if ((result == 2 && self.currentFrameReady) || result == 3 || result == 4 || !self.session.running) {
             NSNumber *identifier = self.pendingStreamDisplayID; self.pendingStreamDisplayID = nil;
-            if (result == 2 && self.session.desktopFrameReady) {
+            if (result == 2 && self.currentFrameReady) {
                 NSDictionary *selected = nil;
                 for (NSDictionary *d in self.displayViews) if ([d[@"id"] isEqual:identifier]) selected = d;
                 [self selectDisplay:identifier.unsignedIntValue ? selected : nil];
@@ -3565,14 +4545,14 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
                 self.status.text = @"The Mac couldn’t stream that display. Showing the current desktop."; self.status.hidden = NO;
             }
             self.restoringStreamViewport = NO;
-            [self updateStatusPresentation]; [self updateDisplayPicker];
+            [self updateStatusPresentation];
         }
     }
     if (self.displayHandoff.active && self.foreground && !self.inputInactive) [self updateDisplayModeRestoration];
     if (self.pendingDesktopSizePreset) {
         NSDictionary *stats = self.session.diagnosticCounters;
         NSInteger result = [stats[@"probeOutcome"] integerValue];
-        if (result == 2 && self.session.desktopFrameReady) {
+        if (result == 2 && self.currentFrameReady) {
             if ([self desktopSizeMatchesPreset:self.pendingDesktopSizePreset]) {
                 [self retainDesktopSizePreset:self.pendingDesktopSizePreset];
                 self.status.hidden = YES;
@@ -3598,7 +4578,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         self.displayNoticeUntil = 0; self.status.hidden = YES; [self updateStatusPresentation];
     }
     if (!self.desktopSizeRestored && self.foreground && !self.inputInactive && !self.inputOnly
-        && !self.restoreViewportPending && !self.checkingResume && self.session.desktopFrameReady) {
+        && !self.restoreViewportPending && !self.checkingResume && self.currentFrameReady) {
         if (self.restoredDesktopSizePreset == 0) { self.desktopSizeRestored = YES; [self restoreSavedDisplay]; }
         else if (self.session.desktopSizeAvailable) {
             self.desktopSizeRestored = YES;
@@ -3606,37 +4586,32 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         }
     }
 }
-- (void)showDesktopSizeMenu {
-    if (self.inputOnly || ![self.session.diagnosticCounters[@"layoutVirtual"] boolValue]
-        || ![self.session.desktopDisplayLayout[@"views"] count]) return;
+- (NSArray<NSDictionary *> *)desktopSizeChoices {
     NSMutableArray *items = [NSMutableArray new];
-    NSArray *titles = @[@"Larger Text", @"Balanced", @"More Space", @"Device Landscape", @"Device Portrait"];
     [self.view layoutIfNeeded];
     NSInteger verifiedPreset = self.verifiedVirtualDesktopSizePreset;
     CompanionVNCDesktopSize verifiedSize;
     BOOL verifiedDeviceIsActive = CompanionVNCDesktopUsesDeviceSize((int)verifiedPreset)
         && [self resolveDesktopSizePreset:verifiedPreset viewportPixels:self.verifiedVirtualDesktopPixels size:&verifiedSize]
         && [self desktopSizeMatchesPreset:verifiedPreset size:verifiedSize];
-    for (NSInteger preset = CompanionVNCDesktopLargerText; preset <= CompanionVNCDesktopPortrait; preset++) {
+    for (DirectDesktopSizeOption *option in DirectDesktopSizeOption.options) {
+        NSInteger preset = option.preset;
         CompanionVNCDesktopSize size;
         BOOL deviceSize = CompanionVNCDesktopUsesDeviceSize((int)preset);
         CGSize pixels = deviceSize ? [self deviceDesktopViewportPixelsForPreset:preset] : CGSizeZero;
         if (![self resolveDesktopSizePreset:preset viewportPixels:pixels size:&size]) continue;
         BOOL selected = verifiedDeviceIsActive ? preset == verifiedPreset
             : !deviceSize && [self desktopSizeMatchesPreset:preset size:size];
-        NSString *detail = deviceSize ? @" px" : preset == CompanionVNCDesktopBalanced ? @" · Recommended" : @"";
-        NSString *subtitle = [NSString stringWithFormat:@"%u × %u%@", deviceSize ? size.width * 2u : size.width,
-                              deviceSize ? size.height * 2u : size.height, detail];
+        NSString *detail = preset == CompanionVNCDesktopBalanced ? @" · Recommended" : @"";
+        NSString *subtitle = [NSString stringWithFormat:@"%u × %u px%@", size.width * 2u, size.height * 2u, detail];
         if (selected && verifiedDeviceIsActive && (verifiedSize.width != size.width || verifiedSize.height != size.height))
             subtitle = [@"Resize to " stringByAppendingString:subtitle];
-        NSString *symbol = preset == CompanionVNCDesktopPortrait ? @"rectangle.portrait" : deviceSize ? @"rectangle" : @"display";
-        NSMutableDictionary *row = [@{@"kind": @"desktopSize", @"preset": @(preset), @"title": titles[preset-1],
-            @"subtitle": subtitle, @"symbol": symbol, @"selected": @(selected),
-            @"disabled": @(!self.session.desktopSizeAvailable || self.inputOnly || self.restoreViewportPending || self.inputInactive)} mutableCopy];
+        NSMutableDictionary *row = [@{@"kind": @"desktopSize", @"preset": @(preset), @"title": option.title,
+            @"subtitle": subtitle, @"symbol": option.symbol, @"selected": @(selected)} mutableCopy];
         if (deviceSize) row[@"resizePixels"] = [NSValue valueWithCGSize:CGSizeMake(size.width * 2, size.height * 2)];
         [items addObject:row];
     }
-    [self presentMenu:@"Desktop Size" sections:@[@{@"title": @"Desktop Size", @"items": items}]];
+    return items;
 }
 // Build one immutable menu snapshot when it opens. Live frames and readiness
 // changes must not replace a row while the user is reaching for it.
@@ -3649,26 +4624,44 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         // The active stream can contain one monitor while the retained host
         // catalogue still offers multiple monitors and All Displays.
         NSArray *availableDisplays = sizingSupported ? catalogue[@"views"] : self.displayViews;
+        BOOL monitorHandoff = NO;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+        if (self.protectedVideo) {
+            availableDisplays = catalogue[@"monitors"];
+            monitorHandoff = YES;
+        } else if (self.displayHandoff.monitorTarget) {
+            availableDisplays = self.displayViews;
+            monitorHandoff = YES;
+        }
+#endif
         BOOL busy = !self.foreground || self.inputInactive || self.displayHandoff.active || self.restoreViewportPending || self.checkingResume
-            || self.pendingDesktopSizePreset || self.pendingStreamDisplayID || !self.session.desktopFrameReady;
+            || self.pendingDesktopSizePreset || self.pendingStreamDisplayID || !self.currentFrameReady;
         BOOL unavailable = busy || ![self displayChangeAllowed];
         NSMutableArray *modeItems = [NSMutableArray new];
         if (sizingSupported) {
-            [modeItems addObjectsFromArray:@[
-                @{@"kind": @"virtualDisplay", @"title": @"Virtual Display", @"subtitle": @"Remote desktop · Mac screen may go dark", @"symbol": @"display", @"selected": @(virtualDisplay), @"disabled": @(unavailable)},
-                @{@"kind": @"mirrorDisplay", @"title": @"Mirror Mac Screen", @"subtitle": @"Original resolution · Mac screen stays visible", @"symbol": @"display.2", @"selected": @(!virtualDisplay && self.session.desktopFrameReady), @"disabled": @(unavailable)}]];
-            if (virtualDisplay) [modeItems addObject:@{@"kind": @"desktopSizeMenu", @"title": @"Desktop Size", @"symbol": @"arrow.up.left.and.arrow.down.right", @"submenu": @YES, @"push": @YES, @"disabled": @(unavailable)}];
+            [modeItems addObject:@{@"kind": @"virtualDisplay", @"title": @"Virtual Display", @"subtitle": @"Remote desktop · Mac screen may go dark", @"symbol": @"display", @"selected": @(virtualDisplay), @"disabled": @(unavailable)}];
+            if (virtualDisplay) {
+                [modeItems addObject:@{@"kind": @"desktopSizeMenu", @"title": @"Desktop Size",
+                    @"choices": [self desktopSizeChoices], @"disabled": @(unavailable)}];
+            }
+            [modeItems addObject:@{@"kind": @"mirrorDisplay", @"title": @"Mirror Mac Screen", @"subtitle": @"Original resolution · Mac screen stays visible", @"symbol": @"display.2", @"selected": @(!virtualDisplay && self.currentFrameReady), @"disabled": @(unavailable)}];
         }
         if (!virtualDisplay && availableDisplays.count > 1) {
-            [modeItems addObject:@{@"kind": @"displays", @"title": @"Choose Display", @"symbol": @"display.2", @"submenu": @YES, @"push": @YES,
-                @"disabled": @(busy || (sizingSupported && ![self displayChangeAllowed]))}];
+            CGFloat aspect = sizingSupported ? [catalogue[@"aspectRatio"] doubleValue] : self.displayAspect;
+            BOOL primaryVideo = monitorHandoff && catalogue[@"monitors"] != nil;
+            if (primaryVideo) aspect = [catalogue[@"monitorAspect"] doubleValue];
+            NSArray *choices = [CompanionVNCDisplayPicker choicesForDisplays:availableDisplays layoutAspect:aspect
+                selectedID:self.selectedDisplay[@"id"] streaming:sizingSupported
+                monitorOwner:monitorHandoff ? self.session.connectionIdentifier : nil primaryVideo:primaryVideo];
+            [modeItems addObject:@{@"kind": @"displays", @"title": @"Monitor", @"choices": choices,
+                @"disabled": @(sizingSupported ? unavailable : busy || ![self localMonitorLayoutAvailable])}];
         }
         if (modeItems.count) [sections addObject:@{@"title": @"Screen Sharing", @"items": modeItems}];
         CGPoint fittedOffset = CGPointMake(-self.canvas.contentInset.left, -self.canvas.contentInset.top);
         BOOL fitted = fabs(self.canvas.zoomScale - self.canvas.minimumZoomScale) < .001
             && fabs(self.canvas.contentOffset.x - fittedOffset.x) < 1 && fabs(self.canvas.contentOffset.y - fittedOffset.y) < 1;
         [sections addObject:@{@"title": @"View", @"items": @[
-            @{@"kind": @"fit", @"title": @"Fit to Window", @"symbol": @"arrow.down.right.and.arrow.up.left", @"disabled": @(busy || !self.lastFramebuffer || fitted)},
+            @{@"kind": @"fit", @"title": @"Fit to Window", @"symbol": @"arrow.down.right.and.arrow.up.left", @"disabled": @(busy || !self.hasDesktopContent || fitted)},
             @{@"kind": @"copyText", @"title": @"Copy Text from Screen", @"symbol": @"text.viewfinder", @"disabled": @(![self canCopyScreenText])}]}];
     }
     NSMutableArray *presentation = [@[
@@ -3685,7 +4678,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (void)showViewMenu { [self presentMenu:@"Display" sections:[self displayMenuSections]]; }
 - (NSArray<NSDictionary *> *)inputMenuSections {
     NSMutableArray *sections = [NSMutableArray new];
-    if (!self.inputOnly) [sections addObject:@{@"title": @"Mouse Mode", @"items": @[
+    if (!self.inputOnly) [sections addObject:@{@"title": @"Pointer Mode", @"items": @[
         @{@"kind": @"setPointer", @"title": @"Pointer", @"symbol": @"cursorarrow", @"selected": @(!self.trackpadMode)},
         @{@"kind": @"setTrackpad", @"title": @"Trackpad", @"symbol": @"cursorarrow.motionlines", @"selected": @(self.trackpadMode)}]}];
     [sections addObject:@{@"title": @"Keyboard", @"items": @[
@@ -3705,7 +4698,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     __weak CompanionVNCViewer *weak = self;
     [self showRecoveryController:[DirectRecoveryBridgeV1 interruptedTextWithDone:^{
         [weak acknowledgeTextSendWarning];
-    }] overFrame:self.lastFramebuffer != nil];
+    }] overFrame:self.hasDesktopContent];
 }
 - (void)acknowledgeTextSendWarning {
     self.textSendInterrupted = NO;
@@ -3725,7 +4718,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self.view endEditing:YES]; [self.loginScroll endEditing:YES]; [self clearControlModifiers]; [self releasePointer];
     [self cancelTrackpadTouches]; [self.controls close];
     __weak CompanionVNCViewer *weak = self;
-    __weak CompanionVNCSession *owner = self.session;
+    __weak id<CompanionDesktopSession> owner = self.session;
     NSUInteger generation = self.textGeneration;
     self.textComposer.interruptionHandler = ^{ weak.textSendInterrupted = YES; };
     void (^present)(void) = ^{
@@ -3763,11 +4756,49 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (self.presentedViewController) [self dismissViewControllerAnimated:YES completion:present];
     else present();
 }
+- (DesktopConnectionSnapshot *)connectionSnapshot {
+    return [self connectionSnapshotForStage:self.loginIssueDetails.length ? @(self.recoveryStage) : nil];
+}
+- (DesktopConnectionSnapshot *)connectionSnapshotForStage:(NSNumber *)stage {
+    BOOL ready = self.session.connected && self.connectionForegroundAvailable && !self.displayHandoff.active
+        && !self.checkingResume && !self.restoreViewportPending && (self.inputOnly || self.currentFrameReady);
+    BOOL video = NO;
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    video = self.protectedVideo != nil;
+#endif
+    return [[DesktopConnectionSnapshot alloc] initWithReady:ready video:video inputOnly:self.inputOnly
+        virtualDisplay:ready && [self.session.diagnosticCounters[@"layoutVirtual"] boolValue]
+        size:self.framebufferSize displayCount:self.displayViews.count addresses:self.connectionAddresses ?: @[]
+        activeAddress:self.activeConnectionAddress sshPort:self.sshPort ?: 22 screenPort:self.servicePort ?: 5900
+        stage:stage
+        macName:self.macName username:self.attemptUsername peerIP:self.connectionPeerIP hadFrame:self.hasDesktopContent
+        progress:self.connectionProgress startupWait:[self startupWaitForStage:stage.integerValue]];
+}
+- (BOOL)copyFailureSummary {
+    if (!self.connectionForegroundAvailable || !self.loginIssueDetails.length || !self.recoveryController) return NO;
+    [self.connectionSnapshot copySummary];
+    return YES;
+}
+- (void)closeConnectionSheet {
+    UIViewController *sheet = self.connectionSheet;
+    self.connectionSheet = nil;
+    if (sheet.presentingViewController && !sheet.isBeingPresented) [sheet dismissViewControllerAnimated:NO completion:nil];
+}
 - (void)showConnectionDetails {
-    NSString *message = [NSString stringWithFormat:@"%@\n\n%@\n\nDesktop: %.0f × %.0f\nIndividual displays: %lu", self.status.text ?: @"", [self configuredConnectionDetails], self.framebufferSize.width, self.framebufferSize.height, (unsigned long)self.displayViews.count];
-    UIAlertController *details = [UIAlertController alertControllerWithTitle:@"Connection Details" message:message preferredStyle:UIAlertControllerStyleAlert];
-    [details addAction:[UIAlertAction actionWithTitle:@"Done" style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:details animated:YES completion:nil];
+    if (!self.connectionForegroundAvailable || self.presentedViewController) return;
+    DesktopConnectionSnapshot *snapshot = self.connectionSnapshot;
+    __weak typeof(self) weak = self;
+    __weak id<CompanionDesktopSession> owner = self.session;
+    UIViewController *details = [snapshot controllerWithCopy:^BOOL{
+        if (!weak.connectionForegroundAvailable || !weak.connectionSheet || weak.session != owner
+            || ![weak.connectionSnapshot.summary isEqualToString:snapshot.summary]) return NO;
+        [snapshot copySummary];
+        return YES;
+    }];
+    self.connectionSheet = details;
+    [self presentViewController:details animated:YES completion:^{
+        if (weak.connectionSheet != details) [details dismissViewControllerAnimated:NO completion:nil];
+    }];
 }
 - (void)showSessionMenu {
     NSMutableDictionary *details = [@{@"kind": @"details", @"title": @"Connection Details", @"symbol": @"info.circle"} mutableCopy];

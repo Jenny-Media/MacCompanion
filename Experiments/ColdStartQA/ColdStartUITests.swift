@@ -130,6 +130,29 @@ import XCTest
         }
     }
 
+    func testTerminalLoginCanCopyDetailsBeforeConnecting() {
+        let app = launch(["--connect-flow"]); defer { app.terminate() }
+        XCTAssertTrue(app.buttons["Manage Free Mac"].waitForExistence(timeout: 8))
+        app.buttons["Manage Free Mac"].tap()
+        app.buttons["Terminal"].tap()
+        let details = app.buttons["terminal-login-details"]
+        XCTAssertTrue(details.waitForExistence(timeout: 5))
+        tapVisibleControl(details)
+        let copy = app.buttons["connection-copy-summary"]
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["connection-technical-details"].exists)
+        for _ in 0..<4 where !copy.isHittable { app.scrollViews.firstMatch.swipeUp() }
+        XCTAssertTrue(copy.isHittable)
+        XCTAssertEqual(copy.label, "Copy Summary")
+        copy.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == %@", "Copied")).firstMatch.waitForExistence(timeout: 2))
+        let cancel = app.buttons["terminal-login-cancel"]
+        XCTAssertTrue(cancel.isHittable)
+        capture("terminal-login-details-copy", app)
+        cancel.tap()
+        XCTAssertTrue(details.waitForNonExistence(timeout: 5))
+    }
+
     func testTerminalMethodMenuDoesNotClaimASavedLoginAndPreservesAccountDraft() {
         let app = launch(["--connect-flow"]); defer { app.terminate() }
         XCTAssertTrue(app.buttons["Manage Free Mac"].waitForExistence(timeout: 8))
@@ -478,6 +501,58 @@ import XCTest
         app.buttons["qa-resolve-store"].tap()
         XCTAssertTrue(app.textFields["mac-login-username"].waitForExistence(timeout: 5))
     }
+    func testQuickConnectDisplayChoicesStayInsideScreenSharingOptions() {
+        let app = launch(["--empty-library", "--connect-flow"])
+        defer { app.terminate() }
+        let add = app.buttons["macs-add"]
+        XCTAssertTrue(add.waitForExistence(timeout: 8))
+        add.tap()
+        let host = app.textFields["quick-connect-host"]
+        XCTAssertTrue(host.waitForExistence(timeout: 5))
+        host.tap()
+        host.typeText("synthetic.invalid")
+        let size = app.buttons["mac-desktop-size"]
+        let mirror = app.buttons["mac-display-mirror"]
+        XCTAssertFalse(size.exists)
+        XCTAssertFalse(mirror.exists)
+        app.buttons["quick-connect-options"].tap()
+        XCTAssertTrue(app.navigationBars["Connection Options"].waitForExistence(timeout: 5))
+        let form = app.descendants(matching: .any)["quick-connect-options-form"].firstMatch
+        let connect = app.buttons["quick-connect-options-submit"]
+        // Native forms also expose rows behind the pinned Connect button.
+        func revealDisplayChoices() {
+            for _ in 0..<4 where !mirror.isHittable || mirror.frame.maxY > connect.frame.minY - 8 { form.swipeUp() }
+            XCTAssertLessThanOrEqual(mirror.frame.maxY, connect.frame.minY - 8)
+            XCTAssertTrue(size.isHittable)
+        }
+        revealDisplayChoices()
+        size.tap()
+        let more = app.buttons["More Space"]
+        XCTAssertTrue(more.waitForExistence(timeout: 4))
+        capture("quick-connect-size-options", app)
+        more.tap()
+        revealDisplayChoices()
+        mirror.tap()
+        XCTAssertTrue(mirror.isSelected)
+        XCTAssertFalse(size.exists)
+        app.buttons["mac-display-virtual"].tap()
+        XCTAssertTrue(size.waitForExistence(timeout: 4))
+        XCTAssertTrue((size.value as? String)?.contains("More Space") == true || size.label.contains("More Space"))
+        capture("quick-connect-display", app)
+        let terminal = app.buttons["Terminal"].firstMatch
+        for _ in 0..<3 where !terminal.isHittable || terminal.frame.minY < app.navigationBars["Connection Options"].frame.maxY { form.swipeDown() }
+        terminal.tap()
+        XCTAssertFalse(size.exists)
+        XCTAssertFalse(mirror.exists)
+        app.buttons["Trackpad & Keyboard"].firstMatch.tap()
+        XCTAssertFalse(size.exists)
+        XCTAssertFalse(mirror.exists)
+        app.buttons["Screen Sharing"].firstMatch.tap()
+        revealDisplayChoices()
+        XCTAssertTrue((size.value as? String)?.contains("More Space") == true || size.label.contains("More Space"))
+        app.buttons["quick-connect-options-cancel"].tap()
+        XCTAssertTrue(app.buttons["Add your first Mac"].waitForExistence(timeout: 5))
+    }
     func testQuickConnectionSheetExpandsOptionsAndCancelDoesNotSaveMac() {
         let app = launch(["--empty-library", "--connect-flow"]); defer { app.terminate() }
         let add = app.buttons["macs-add"]
@@ -665,7 +740,14 @@ import XCTest
             capture("checklist-\(mode)-collapsed", app)
             details.tap()
             XCTAssertEqual(details.value as? String, "Expanded")
-            let encryption = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Encrypted")).firstMatch
+            let technical = app.buttons["connection-technical-details"]
+            for _ in 0..<4 where !technical.isHittable { app.scrollViews.firstMatch.swipeUp() }
+            XCTAssertTrue(technical.isHittable)
+            XCTAssertTrue(app.buttons["connection-copy-summary"].exists)
+            let encryption = app.descendants(matching: .any).matching(
+                NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "Encryption", "Enabled")).firstMatch
+            XCTAssertFalse(encryption.exists)
+            technical.tap()
             for _ in 0..<4 where !encryption.isHittable { app.scrollViews.firstMatch.swipeUp() }
             XCTAssertTrue(encryption.isHittable); XCTAssertTrue(cancel.isHittable)
             let panel = app.otherElements["connection-sheet"].firstMatch

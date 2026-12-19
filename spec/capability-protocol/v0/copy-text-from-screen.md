@@ -23,7 +23,9 @@ scale. The snapshot has a frozen-screen caption; at accessibility sizes the crop
 the same state as its accessibility value to keep the image unobscured. Prefer system
 Live Text selection on supported devices: analyze the bounded original image
 automatically, allow native word/range selection, and expose Copy, optional editable
-review and Back. Keep normal one-finger pan and pinch zoom on this local image. Native
+review and Back. Highlight selectable words only after installing an analysis with
+text results. Remove highlights before clearing that analysis. Keep normal
+one-finger pan and pinch zoom on this local image. Native
 image analysis remains local, bounded and generation-owned; its system text menu only
 exports text through an explicit user action.
 
@@ -53,10 +55,14 @@ Returning to Screen Sharing retains the current complete live baseline and the s
 socket; local review does not request a new full image or restart the baseline deadline.
 Ordinary and composed input remain suspended until review ends. A real baseline reset,
 replacement owner, background pause or interruption retains its independent readiness
-checks; leaving review cannot bypass them. Connection failures end transport and
-activity immediately, while the frozen image and local text remain available. Defer the
-recovery card until Back; never discard the user's local selection or draft because the
-remote host ended. Background and app lock still retire the private snapshot and editor.
+checks. Leaving review cannot bypass them. Connection failures end transport and
+activity immediately. During the wait for held input to be released there is
+no review to return from. Discard that pending snapshot, reject late acknowledgments
+and show the ordinary recovery card. Once the review is presented, preserve the
+frozen image, local selection and editable draft on remote failure. Defer recovery
+until Back. Background and app lock still retire the private snapshot and editor.
+Clear the desktop overview preview when entering review. Never use a frozen
+review to admit new input or extract a second image from a retired owner.
 If the display baseline changes during presentation, the superseded callback cannot
 reopen input; wait for a complete frame from the current baseline. Explicit
 cancellation/replacement/background/lock/closure clears the snapshot, local editor,

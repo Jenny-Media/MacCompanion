@@ -14,6 +14,17 @@ import UIKit
     private(set) var framebuffer = CGSize.zero
     private(set) var displays: [Display] = []
     private(set) var connected = false
+    private var submittedAccount: String?
+    private var technicalDetails = DirectTechnicalDetailsState()
+    var connectionSummary: DirectConnectionSummary {
+        let resolution = framebuffer.width > 0 && framebuffer.height > 0
+            ? "\(Int(framebuffer.width)) × \(Int(framebuffer.height)) px" : nil
+        let failure = connected || connecting ? nil : recovery?.reason
+        return .init(service: .desktop, status: connected ? .connected : connecting ? .connecting : failure == nil ? .idle : .stopped,
+                     username: submittedAccount, failure: failure, encrypted: connected ? true : nil, engine: connected ? "Standard" : nil,
+                     display: connected ? "Mirror Mac Screen" : nil, resolution: resolution, displayCount: displays.count,
+                     technicalDetails: technicalDetails)
+    }
     var activeEndpoint: DirectConnectionEndpoint? { connected ? tunnel?.endpoint : nil }
     private(set) var connecting = false
     private(set) var suspended = false
@@ -63,13 +74,15 @@ import UIKit
     }
     func connect(username: String, password: String, remember: Bool) {
         guard !closed, !connecting, !connected, DirectAppLockV1.shared.canAccess else { return }
+        technicalDetails = .init()
+        submittedAccount = username
         guard !username.isEmpty, !password.isEmpty, username.utf8.count <= 63, password.utf8.count <= 63,
               !username.contains("\0"), !password.contains("\0") else {
             recovery = .make(.loginRejected, message: "Enter a Mac account and password of 1–63 UTF-8 bytes each, with no NUL characters."); return
         }
         do { if !remember { try DesktopCredentialStoreV1.remove(mac.id) } }
         catch { recovery = .make(.removeFailed); return }
-        retire(); let token = generation
+        retire(keepingAttempt: true); let token = generation
         let next = CompanionVNCSession(); transport = next
         connecting = true; recovery = nil; status = "Opening encrypted connection…"
         pendingLogin = remember ? .init(username: username, password: password) : nil
@@ -123,7 +136,7 @@ import UIKit
                     }
                 } else if !next.running {
                     let notice = DirectRecoveryNotice.make(.desktopDisconnected, message: self.status)
-                    self.retire(); self.recovery = notice; self.status = notice.title
+                    self.retire(keepingAttempt: true); self.recovery = notice; self.status = notice.title
                 }
             }
         }
@@ -162,7 +175,7 @@ import UIKit
             } catch {
                 guard self.generation == token else { return }
                 let reason = DirectTerminalSession.reason(for: error, keyLogin: false)
-                self.retire(); self.recovery = .make(reason); self.status = self.recovery?.title ?? "Connection ended"
+                self.retire(keepingAttempt: true); self.recovery = .make(reason); self.status = self.recovery?.title ?? "Connection ended"
             }
         }
     }
@@ -286,7 +299,7 @@ import UIKit
     func resume() { guard !closed, connected, DirectAppLockV1.shared.canAccess else { return }; suspended = false; transport?.resume() }
     func disconnect() { retire(); status = "Disconnected" }
     func close() { guard !closed else { return }; retire(); closed = true }
-    private func retire() {
+    private func retire(keepingAttempt: Bool = false) {
         releaseInput(); generation = UUID()
         attemptingAddress = nil
         trustReply?.resume(returning: false); trustReply = nil; trust = nil
@@ -296,6 +309,7 @@ import UIKit
         let previousTunnel = tunnel; tunnel = nil; previousTunnel?.cancelReads()
         Task { await previousTunnel?.close() }
         connected = false; connecting = false; suspended = false; pendingLogin = nil
+        if !keepingAttempt { submittedAccount = nil }
         image = nil; cursor = nil; framebuffer = .zero; displays = []; layoutAspect = 0; fit()
     }
 }

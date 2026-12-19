@@ -798,16 +798,24 @@ import StoreKitTest
         panel.view.translatesAutoresizingMaskIntoConstraints = false
         let width = panel.view.widthAnchor.constraint(equalToConstant: 390), height = panel.view.heightAnchor.constraint(equalToConstant: 800)
         NSLayoutConstraint.activate([width, height, panel.view.topAnchor.constraint(equalTo: root.view.topAnchor), panel.view.leadingAnchor.constraint(equalTo: root.view.leadingAnchor)])
-        try await Task.sleep(for: .milliseconds(400)); panel.view.endEditing(true)
+        // The test supplies its own flat rectangles and keyboard frame.
+        // A host scene's division need not match these synthetic sizes.
+        panel.setDivisionForComposerTesting(NSValue(cgRect: .null))
+        panel.simulatedKeyboardFrame = .zero
         func descendants(_ v: UIView) -> [UIView] { [v] + v.subviews.flatMap(descendants) }
+        try await waitForComposerUI("the compact editor") {
+            descendants(panel.view).contains { $0 is UITextView && $0.isFirstResponder }
+        }
         let editor = try XCTUnwrap(descendants(panel.view).compactMap { $0 as? UITextView }.first)
-        draft.edit("synthetic bubble draft"); try await Task.sleep(for: .milliseconds(80))
+        panel.view.endEditing(true)
+        try await waitForComposerUI("the compact editor to resign focus") { !editor.isFirstResponder }
+        draft.edit("synthetic bubble draft")
+        try await waitForComposerUI("the short draft to reach the editor") { editor.text == draft.text }
         editor.selectedRange = NSRange(location: 2, length: 3); let selection = editor.selectedRange
         for large in [false, true] {
             panel.traitOverrides.preferredContentSizeCategory = large ? .accessibilityExtraExtraExtraLarge : .large
             for size in [CGSize(width: 390, height: 800), CGSize(width: 320, height: 180), CGSize(width: 844, height: 200)] {
                 width.constant = size.width; height.constant = size.height; root.view.layoutIfNeeded()
-                panel.simulatedKeyboardFrame = .zero
                 for issue in [false, true] {
                     draft.issue = issue ? "Synthetic delivery error" : nil
                     try await Task.sleep(for: .milliseconds(120)); panel.view.setNeedsLayout(); panel.view.layoutIfNeeded()
@@ -949,7 +957,7 @@ import StoreKitTest
         let viewer = CompanionVNCViewer(); viewer.loadViewIfNeeded()
         let controls = try XCTUnwrap(viewer.value(forKey: "controls") as? CompanionVNCControls)
         installSharedControlDefaults(viewer)
-        let owner = viewer.session
+        let owner = try XCTUnwrap(viewer.session as? CompanionVNCSession)
         // An established input-only owner admits video only for bounded geometry.
         // Seed a normal desktop so each requested transition can actually occur.
         owner.setValue(800, forKey: "framebufferWidth"); owner.setValue(600, forKey: "framebufferHeight")
@@ -979,7 +987,7 @@ import StoreKitTest
         let previous = scene.windows.first(where: \.isKeyWindow), window = UIWindow(windowScene: scene)
         let viewer = CompanionVNCViewer(); viewer.inputOnly = true; viewer.macName = "Synthetic Mac"
         window.rootViewController = viewer; window.makeKeyAndVisible(); viewer.loadViewIfNeeded()
-        let owner = viewer.session
+        let owner = try XCTUnwrap(viewer.session as? CompanionVNCSession)
         owner.inputOnly = true
         for key in ["running", "inputReady", "established"] { owner.setValue(true, forKey: key) }
         defer {
@@ -1180,7 +1188,7 @@ import StoreKitTest
         let vectors = try XCTUnwrap(fixture["interruptionCases"] as? [[String: Any]])
         XCTAssertNotNil(vectors.first { $0["name"] as? String == "replacement-composer-delivery-before-layout" })
         let viewer = CompanionVNCViewer(); viewer.loadViewIfNeeded()
-        let owner = viewer.session
+        let owner = try XCTUnwrap(viewer.session as? CompanionVNCSession)
         for key in ["running", "inputReady", "established", "baselinePresented"] { owner.setValue(true, forKey: key) }
         let probe = ComposerAdmissionProbe(); viewer.setValue(probe, forKey: "textComposer")
         defer { viewer.perform(NSSelectorFromString("stopViewer")); owner.setValue(false, forKey: "running") }
@@ -1224,8 +1232,9 @@ import StoreKitTest
             viewer.perform(NSSelectorFromString("start"))
             (viewer.value(forKey: "credentialState") as? DirectDesktopLoginState)?.authenticated()
             viewer.session.inputOnly = mode == "trackpad"
-            viewer.session.setValue(true, forKey: "running"); viewer.session.setValue(true, forKey: "inputReady")
-            viewer.session.setValue(true, forKey: "established"); viewer.session.setValue(true, forKey: "baselinePresented")
+            let standard = try XCTUnwrap(viewer.session as? CompanionVNCSession)
+            standard.setValue(true, forKey: "running"); standard.setValue(true, forKey: "inputReady")
+            standard.setValue(true, forKey: "established"); standard.setValue(true, forKey: "baselinePresented")
             viewer.perform(NSSelectorFromString("showTextComposer"))
             try await Task.sleep(for: .milliseconds(350))
             let composer = try XCTUnwrap(viewer.value(forKey: "textComposer") as? DirectTextComposer)
@@ -1236,7 +1245,7 @@ import StoreKitTest
             viewer.perform(NSSelectorFromString("background"))
             XCTAssertEqual(viewer.value(forKey: "textSendInterrupted") as? Bool, true)
             XCTAssertFalse(composer.draft.active); XCTAssertEqual(composer.draft.text, "")
-            viewer.session.setValue(false, forKey: "running")
+            standard.setValue(false, forKey: "running")
             var replacements = 0
             viewer.connectHandler = { _, _, _ in replacements += 1 }
             viewer.foregrounded()
@@ -1245,7 +1254,7 @@ import StoreKitTest
             // Establish the replacement's real viewer callbacks and report a
             // synthetic connected framebuffer, without opening a network socket.
             viewer.prepareConnection()
-            let owner = viewer.session
+            let owner = try XCTUnwrap(viewer.session as? CompanionVNCSession)
             // Mirror verification, like normal recovery, requires the replacement's
             // complete baseline rather than a synthetic Connected label alone.
             for key in ["running", "established", "inputReady", "baselinePresented"] { owner.setValue(true, forKey: key) }

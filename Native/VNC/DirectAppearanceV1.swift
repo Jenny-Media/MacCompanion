@@ -21,6 +21,13 @@ enum DirectTerminalAppearance: String, CaseIterable, Identifiable {
     case app, light, dark
     var id: String { rawValue }
     var title: String { self == .app ? "Follow App" : rawValue.capitalized }
+    var symbol: String {
+        switch self {
+        case .app: "circle.lefthalf.filled"
+        case .light: "sun.max.fill"
+        case .dark: "moon.fill"
+        }
+    }
     #if os(iOS) || os(visionOS)
     func style(app: DirectAppAppearance) -> UIUserInterfaceStyle { self == .app ? app.interfaceStyle : self == .dark ? .dark : .light }
     #endif

@@ -61,7 +61,7 @@ def build(args, parser, session):
     vendor = ROOT / terminal_lock['Citadel']['localPath']
     if {str(p.relative_to(vendor)): sha(p) for p in sorted(vendor.rglob('*')) if p.is_file()} != terminal_lock['Citadel']['files']:
         raise SystemExit('Vendored SSH source does not match its recorded upstream patch hashes.')
-    from verify_direct_client_dependencies import validate
+    from verify_direct_client_dependencies import validate, verify_standard_application, verify_standard_project
     validate()
     inputs = source_inputs()
     args.output = args.output.resolve()
@@ -182,7 +182,9 @@ def build(args, parser, session):
         'targets': {'MacCompanionIOS': target, 'MacCompanionSessionActivity': widget},
         'schemes': {'MacCompanionIOS': {'build': {'targets': {'MacCompanionIOS': 'all'}}, **{action: {'config': 'Debug'} for action in ['run', 'test', 'profile', 'analyze', 'archive']}}}}
     write_if_changed(args.output / 'project.json', json.dumps(spec, indent=2))
+    verify_standard_project(args.output / 'project.json')
     run(shutil.which('xcodegen') or '/opt/homebrew/bin/xcodegen', 'generate', '--use-cache', '--cache-path', args.output / '.xcodegen-cache', '--spec', args.output / 'project.json', '--project', args.output)
+    verify_standard_project(args.output / 'NormalVNCDevelopment.xcodeproj/project.pbxproj')
     package_lock = args.output / 'NormalVNCDevelopment.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved'
     package_lock.parent.mkdir(parents=True, exist_ok=True)
     write_if_changed(package_lock, (ROOT / 'Native/Terminal/Package.resolved').read_bytes())
@@ -214,6 +216,7 @@ def build(args, parser, session):
     verify_checkouts(args.output / 'DerivedData/SourcePackages', expected_pins, previous=package_sources, transforms=transforms)
     app = args.output / ('DerivedData/Build/Products/Debug-' + args.sdk) / APP_BUNDLE_NAME
     naming = verify_app_name(app, 'ios')
+    verify_standard_application(app)
     if plistlib.loads((app / 'Info.plist').read_bytes()).get('ITSAppUsesNonExemptEncryption') is not False:
         raise SystemExit('Built app is missing the approved export compliance metadata.')
     verify_cursor(cursor_source, cursor_tree)
@@ -223,7 +226,7 @@ def build(args, parser, session):
         'appNaming': naming, 'normalSourceRoot': True, 'releaseAdmitted': False, 'sdk': args.sdk, 'app': str(app),
         'packageSources': package_sources, 'swiftTermPressEndpoint': json.loads((ROOT / 'spec/dependency-policy/v0/direct-client-development.json').read_text())['uikitSwiftTermPressEndpoint'],
         'cursorAdapter': cursor_provenance, 'upstream': LOCK, 'terminalDependencies': terminal_lock, 'terminalPackagePins': expected_pins, 'libVNCClientSHA256': sha(build / 'libvncclient.a'), 'inputs': inputs,
-        'normalApplicationBinarySHA256': sha(app / 'Mac Companion'), 'installed': False}
+        'normalApplicationBinarySHA256': sha(app / 'Mac Companion'), 'screenSharingProfile': 'standard', 'installed': False}
     report = session.publish(report, app)
     print('Normal VNC app:', report['app'])
 

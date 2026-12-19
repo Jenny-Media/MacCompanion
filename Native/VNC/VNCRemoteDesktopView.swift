@@ -1,7 +1,74 @@
 #if os(iOS) && MACCOMPANION_VNC_DEVELOPMENT
+import CryptoKit
 import Observation
 import SwiftUI
 import UIKit
+
+/// Standard can leave its virtual desktop alive after the viewer exits.
+/// Preserve the remaining quiet interval across relaunch, never a route
+/// or login. A missing cache doesn't change the required layout checks.
+struct PendingVirtualReleases {
+    private let file: URL
+    private let interval: TimeInterval
+    // This key can only add a wait. Each record must still verify its own
+    // SSH pin and the Screen Sharing service before it can open a desktop.
+    struct Service {
+        fileprivate let timingID: String
+
+        init?(key: String?, port: Int) {
+            guard let key, let identity = TerminalSecretStore.HostIdentity(key: key),
+                  (1...65535).contains(port) else { return nil }
+            let scope = "virtual-release-v1\0\(identity.keyType)\0\(identity.fingerprint)\0\(port)"
+            timingID = "service:" + Data(SHA256.hash(data: Data(scope.utf8))).base64EncodedString()
+        }
+    }
+    private var deadlines: [String: ContinuousClock.Instant] = [:]
+
+    init(file: URL, interval: TimeInterval, date: Date = .now, now: ContinuousClock.Instant = .now) {
+        self.file = file
+        self.interval = interval
+        guard let data = try? Data(contentsOf: file) else { return }
+        let decoder = JSONDecoder()
+        let saved: [String: Date]
+        if let entries = try? decoder.decode([String: Date].self, from: data) {
+            saved = entries
+        } else if let legacy = try? decoder.decode([UUID: Date].self, from: data) {
+            saved = Dictionary(uniqueKeysWithValues: legacy.map { ($0.key.uuidString, $0.value) })
+        } else { return }
+        for (id, expiry) in saved {
+            let remaining = expiry.timeIntervalSince(date)
+            if remaining > 0, remaining <= interval { deadlines[id] = now + .seconds(remaining) }
+        }
+        if deadlines.count != saved.count { persist(date: date, now: now) }
+    }
+
+    func deadline(for id: UUID, service: @autoclosure () -> Service? = nil,
+                  now: ContinuousClock.Instant = .now) -> ContinuousClock.Instant? {
+        guard deadlines.values.contains(where: { $0 > now }) else { return nil }
+        let record = deadlines[id.uuidString] ?? now
+        let shared = service().flatMap { deadlines[$0.timingID] } ?? now
+        let until = max(record, shared)
+        return until > now ? until : nil
+    }
+
+    mutating func record(_ id: UUID, service: Service? = nil, date: Date = .now,
+                         now: ContinuousClock.Instant = .now) {
+        deadlines = deadlines.filter { $0.value > now }
+        let until = now + .seconds(interval)
+        deadlines[id.uuidString] = until
+        if let service { deadlines[service.timingID] = until }
+        persist(date: date, now: now)
+    }
+
+    private func persist(date: Date, now: ContinuousClock.Instant) {
+        let saved = deadlines.mapValues { until in
+            date.addingTimeInterval(now.duration(to: until) / .seconds(1))
+        }
+        if let data = try? JSONEncoder().encode(saved) {
+            try? data.write(to: file, options: [.atomic, .completeFileProtection])
+        }
+    }
+}
 
 // UIKit owns keyboard occlusion and restores the desktop viewport. Keep its
 // controller at the container size instead of also shrinking it in SwiftUI.
@@ -19,6 +86,7 @@ struct DirectDesktopSessionView: View {
     var inputOnly = false
     var autoConnect = true
     var displayMode: DirectDesktopLaunchMode?
+    var quickDesktopPreset: Int?
     var connectionMacNames: [String] = []
     let showMacs: @MainActor () -> Void
     var connectionPanel: DirectConnectionPanelHost?
@@ -27,9 +95,10 @@ struct DirectDesktopSessionView: View {
     @State private var immersive = false
     @State private var appearance = DirectAppearanceV1.shared
     @State private var files: DirectFilesSession
-    init(mac: DirectMacRecordV1, inputOnly: Bool = false, autoConnect: Bool = true, displayMode: DirectDesktopLaunchMode? = nil, connectionMacNames: [String] = [], files: DirectFilesSession? = nil, libraryURL: URL = DirectMacLibraryV1.defaultURL, connectionPanel: DirectConnectionPanelHost? = nil, loginRetentionAllowed: Bool = true, connectionEstablished: @escaping @MainActor () -> Bool = { true }, showMacs: @escaping @MainActor () -> Void) {
+    init(mac: DirectMacRecordV1, inputOnly: Bool = false, autoConnect: Bool = true, displayMode: DirectDesktopLaunchMode? = nil, quickDesktopPreset: Int? = nil, connectionMacNames: [String] = [], files: DirectFilesSession? = nil, libraryURL: URL = DirectMacLibraryV1.defaultURL, connectionPanel: DirectConnectionPanelHost? = nil, loginRetentionAllowed: Bool = true, connectionEstablished: @escaping @MainActor () -> Bool = { true }, showMacs: @escaping @MainActor () -> Void) {
         self.connectionPanel = connectionPanel; self.loginRetentionAllowed = loginRetentionAllowed; self.connectionEstablished = connectionEstablished
         self.mac = mac; self.inputOnly = inputOnly; self.autoConnect = autoConnect; self.displayMode = displayMode
+        self.quickDesktopPreset = quickDesktopPreset
         self.connectionMacNames = connectionMacNames; self.showMacs = showMacs
         _files = State(initialValue: files ?? DirectFilesWorkspace.session(mac, libraryURL: libraryURL))
     }
@@ -38,6 +107,7 @@ struct DirectDesktopSessionView: View {
             (immersive ? Color.black : connectionPanel == nil ? Color(uiColor: .systemBackground) : Color.clear).ignoresSafeArea()
             if !files.macRemoved {
                 VNCRemoteDesktopView(mac: mac, inputOnly: inputOnly, autoConnect: autoConnect, displayMode: displayMode,
+                                     quickDesktopPreset: quickDesktopPreset,
                                      connectionMacNames: connectionMacNames, files: files,
                                      showMacs: showMacs, connectionPanel: connectionPanel, loginRetentionAllowed: loginRetentionAllowed, connectionEstablished: connectionEstablished, chromeChanged: { immersive = $0 })
                     .directDesktopSafeArea()
@@ -56,6 +126,7 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
     var inputOnly = false
     var autoConnect = true
     var displayMode: DirectDesktopLaunchMode?
+    var quickDesktopPreset: Int?
     var connectionMacNames: [String] = []
     let files: DirectFilesSession
     let showMacs: @MainActor () -> Void
@@ -99,10 +170,10 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
         viewer.trackpadHapticsEnabled = VNCSessionPreferences.trackpadHaptics
         viewer.restoredDisplayID = VNCSessionPreferences.display(mac.id)
         let virtualSize = VNCSessionPreferences.virtualDesktopSize(mac.id)
-        let requestedSize = VNCSessionPreferences.requestedDeviceDesktopSize(mac.id)
+        let requestedSize = quickDesktopPreset == nil ? VNCSessionPreferences.requestedDeviceDesktopSize(mac.id) : nil
         viewer.preferredVirtualDesktopSizePreset = virtualSize
         viewer.requestedVirtualDesktopSizePreset = requestedSize ?? 0
-        viewer.restoredDesktopSizePreset = displayMode?.preset(virtualSize: virtualSize) ?? VNCSessionPreferences.desktopSize(mac.id)
+        viewer.restoredDesktopSizePreset = quickDesktopPreset ?? displayMode?.preset(virtualSize: virtualSize) ?? VNCSessionPreferences.desktopSize(mac.id)
         viewer.verifiedVirtualDesktopSizePreset = VNCSessionPreferences.verifiedVirtualDesktopSize(mac.id)
         viewer.verifiedVirtualDesktopPixels = VNCSessionPreferences.verifiedVirtualDesktopPixels(mac.id)
         viewer.desktopSizeVerifiedHandler = { selected, pixels in
@@ -181,17 +252,54 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
     }
 
     @MainActor @Observable final class Coordinator {
+        private static var retiringVirtualDisplays = PendingVirtualReleases(
+            file: URL.cachesDirectory.appending(path: "PendingVirtualReleases-v1.json"),
+            interval: CompanionVNCViewer.virtualDisplayReleaseDelay)
+        @ObservationIgnored private var verifiedHostKey: String?
+        @ObservationIgnored private weak var standardDesktop: CompanionVNCSession?
         let files: DirectFilesSession
         let mac: DirectMacRecordV1
         @ObservationIgnored weak var viewer: CompanionVNCViewer?
         private let accessOwnerID = UUID()
         private var accessLease: UUID?
-        private var authenticatedAccount = ""
         var authenticatedGeneration = UUID()
         private var work: Task<Void, Never>?
         private var generation = UUID()
         private var diagnosticTicket = UUID()
+        private var desktopSSH: DesktopSSHSession?
         private var tunnel: DirectDesktopSSHTunnel?
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+#if !MACCOMPANION_DEVICE_TRIAL && !MACCOMPANION_INTERNAL_HP_BETA
+        // Only hosted QA can inject a policy or observe launch measurements.
+        @ObservationIgnored var videoPolicy: DesktopProtectedLaunch.Policy?
+        @ObservationIgnored var observeLaunch: DesktopLaunchMetrics.Observer?
+#endif
+        // Retirement owns this offer until the synchronous viewer restart
+        // claims it. An interrupted switch cannot leave a cached SSH session.
+        @MainActor private final class ModeSwitch {
+            weak var viewer: CompanionVNCViewer?
+            let parent: DesktopSSHSession
+            let pin: String
+            let origin: HighPerformanceRoute.Eligibility
+            var claimed = false
+#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA
+            var path: DesktopDeviceTrial.PathObservation?
+#endif
+            init(_ viewer: CompanionVNCViewer, _ parent: DesktopSSHSession, _ pin: String,
+                 _ origin: HighPerformanceRoute.Eligibility) {
+                self.viewer = viewer
+                self.parent = parent
+                self.pin = pin
+                self.origin = origin
+            }
+        }
+        @ObservationIgnored private weak var pendingSwitch: ModeSwitch?
+#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA
+        @ObservationIgnored private weak var activePath: DesktopDeviceTrial.PathObservation?
+#endif
+        @ObservationIgnored private var videoLaunch: DesktopProtectedLaunch?
+        @ObservationIgnored private var launchMetrics: DesktopLaunchMetrics?
+#endif
         private var trackpadVolumeWork: Task<Void, Never>?
         private var retirement: Task<Void, Never>?
         private var trustReply: CheckedContinuation<Bool, Never>?
@@ -202,7 +310,7 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
         let activity: VNCSessionActivityController
         private enum BackgroundPause {
             case idle
-            case awaitingRelease(UUID, CompanionVNCSession)
+            case awaitingRelease(UUID, any CompanionDesktopSession)
             case released(UUID)
 
             var id: UUID? {
@@ -284,9 +392,18 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
                 MainActor.assumeIsolated {
                     guard let self, case .awaitingRelease(let current, _) = self.backgroundPause, current == token else { return }
                     self.backgroundPause = .released(token)
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                    // Input release is complete. Keep the remainder of the
+                    // existing one-second allowance for protected wake and
+                    // socket shutdown, even if the activity has no pending work.
+                    let drain = (self.viewer?.session as? DesktopProtectedSession)?.backgroundDrain
+#endif
                     Task { [weak self] in
                         guard let self else { return }
                         await self.activity.waitForUpdates()
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                        _ = await drain?.value
+#endif
                         if self.backgroundPause.id == token { self.finishBackgroundWork() }
                     }
                 }
@@ -309,6 +426,7 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
             if backgroundTask != .invalid { UIApplication.shared.endBackgroundTask(backgroundTask); backgroundTask = .invalid }
         }
         func recordDiagnostics(_ counters: [AnyHashable: Any]) {
+#if !MACCOMPANION_PROTECTED_TRANSPORT_QA
             let ticket = UUID(); diagnosticTicket = ticket
             let generation = generation, owner = tunnel
             Task { [weak self] in
@@ -323,9 +441,22 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
                     try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
                 }
             }
+#endif
+        }
+        // A forwarded child can install a virtual layout before it receives
+        // the pixels that permit saving the login.
+        func trackStandardDesktop(_ child: CompanionVNCSession) {
+            guard !removed, let viewer, !viewer.inputOnly, viewer.session === child else { return }
+            standardDesktop = child
         }
         func saveSuccessfulLogin() {
             guard !removed else { return }
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+            if let session = viewer?.session, session.connected {
+                launchMetrics?.finish(session is DesktopProtectedSession ? .highPerformance : .standard)
+                launchMetrics = nil
+            }
+#endif
             let canRetain = connectionEstablished()
             guard canRetain else {
                 let loginRequested = remember
@@ -342,9 +473,52 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
             catch { viewer?.showLoginRetentionFailure() }
             self.login = nil
         }
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+        private func offerModeSwitch() -> ModeSwitch? {
+            guard let viewer, viewer.switchingProtectedDisplayMode, viewer.connectionForegroundAvailable,
+                  let video = viewer.session as? DesktopProtectedSession,
+                  let policy = video.recoveryPolicy, policy.replacement.stagesReplacement,
+                  policy.ownsConnection(), let origin = policy.eligibility(), origin.admitsVideo,
+                  let parent = desktopSSH, parent.id == video.startup.owner.parent,
+                  parent.macID == mac.id, let verifiedHostKey, let accessLease,
+                  DirectMacConnections.shared.owns(accessLease, macID: mac.id),
+                  !(files.isBorrowed && files.transferActive) else { return nil }
+            let offer = ModeSwitch(viewer, parent, verifiedHostKey, origin)
+#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA
+            offer.path = activePath
+#endif
+            return offer
+        }
+
+        private func checkModeSwitch(_ handoff: ModeSwitch, request: DesktopProtectedLaunch.Request,
+                                     pending: CompanionVNCSession, generation token: UUID,
+                                     user: String, password: String) throws {
+            let parent = handoff.parent
+            var target = handoff.origin
+            target.desktop = target.desktop == .virtual ? .mirror : .virtual
+            guard !Task.isCancelled, generation == token, !removed, let viewer, viewer === handoff.viewer,
+                  viewer.canReplacePending(pending, preset: request.preset),
+                  request.selection == target, request.policy.eligibility() == target,
+                  desktopSSH === parent, parent.macID == mac.id, parent.account.utf8.elementsEqual(user.utf8),
+                  parent.screenSharingPort == mac.port, parent.endpoint.port == mac.sshPort,
+                  mac.addresses.contains(parent.endpoint.address), DirectAppLockV1.shared.canAccess,
+                  DirectClientPlatformV1.sessionAvailable, let accessLease,
+                  DirectMacConnections.shared.owns(accessLease, macID: mac.id) else { throw CancellationError() }
+            try DirectMacAccessStore.checkConnection(macID: mac.id, username: user, password: password,
+                key: nil, ssh: false, ownerID: accessOwnerID)
+            guard try TerminalSecretStore.matchesTrustedHostKey(handoff.pin, id: mac.id) else {
+                throw TerminalSecretStore.Failure.rejectedKey
+            }
+        }
+#endif
         func connect(user: String, password: String, remember: Bool) {
             guard !removed, DirectAppLockV1.shared.canAccess, DirectClientPlatformV1.sessionAvailable else { return }
             guard work == nil else { return }
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+            let entered = ContinuousClock.now
+            let offer = viewer?.switchingProtectedDisplayMode == true ? pendingSwitch : nil
+            pendingSwitch = nil
+#endif
             let u = Array(user.utf8), p = Array(password.utf8)
             guard (1...63).contains(u.count), (1...63).contains(p.count), !u.contains(0), !p.contains(0) else {
                 viewer?.showInvalidLogin(); return
@@ -355,8 +529,20 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
             }
             catch { viewer?.showLoginRetentionFailure(); return }
             let token = UUID(); generation = token
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+            launchMetrics?.finish(.interrupted)
+#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA
+            let trial = DesktopDeviceTrial(viewer: viewer, macID: mac.id, sshPort: mac.sshPort,
+                                           screenPort: mac.port, continuing: offer?.path)
+            activePath = trial?.path
+            let measurement: DesktopLaunchMetrics? = DesktopLaunchMetrics(start: entered, observer: DesktopDeviceTrial.observe)
+#else
+            let measurement = observeLaunch.map { DesktopLaunchMetrics(start: entered, observer: $0) }
+#endif
+            launchMetrics = measurement
+#endif
             viewer?.identityVerificationGuide = nil
-            authenticatedAccount = user; authenticatedGeneration = token
+            authenticatedGeneration = token
             accessLease = DirectMacConnections.shared.begin(macID: mac.id, kind: "desktop", ownerID: accessOwnerID,
                 pendingAccessChange: DirectMacAccessStore.willRetainChange(macID: mac.id, username: user, password: password, key: nil, ssh: false, remember: remember), disconnect: { [weak self] in self?.disconnect() })
             login = remember ? .init(username: user, password: password) : nil
@@ -368,21 +554,62 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
             if viewer?.restoredDesktopSizePreset == 0 {
                 viewer?.restoredDisplayID = VNCSessionPreferences.display(mac.id)
             }
-            viewer?.prepareConnection()
+            let standard = CompanionVNCSession()
+            viewer?.prepareConnection(with: standard)
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA
+            let request = DesktopProtectedLaunch.Request(viewer: viewer, policy: trial?.policy)
+#else
+            let request = DesktopProtectedLaunch.Request(viewer: viewer, policy: videoPolicy)
+#endif
+            let handoff = request?.policy.replacement.stagesReplacement == true ? offer : nil
+            if let handoff {
+                handoff.claimed = true
+                desktopSSH = handoff.parent
+                verifiedHostKey = handoff.pin
+                viewer?.finishMirrorCleanup()
+            }
+#endif
             work = Task { [weak self] in
-                guard let self, let viewer else { return }
+                guard let self, let viewer else {
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                    await retiring?.value
+                    await handoff?.parent.close()
+#endif
+                    return
+                }
                 do {
-                    // Retire native input and the preceding SSH owner before reuse.
+                    // Join native input, the desktop channel and any retiring SSH owner.
                     await retiring?.value
                     for _ in 0..<200 {
                         if previous?.running != true { break }
                         try await Task.sleep(for: .milliseconds(50))
                     }
-                    if mirrorGrace > 0 {
+                    try Task.checkCancellation()
+                    guard generation == token, viewer.session === standard else { throw CancellationError() }
+                    var cleanupDeadline: ContinuousClock.Instant?
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                    let needsCleanup = handoff == nil
+#else
+                    let needsCleanup = true
+#endif
+                    if needsCleanup && mirrorGrace > 0 {
+                        cleanupDeadline = .now + .seconds(mirrorGrace)
+                    } else if needsCleanup, let until = Self.retiringVirtualDisplays.deadline(
+                        for: mac.id, service: .init(key: try? TerminalSecretStore.hostKey(mac.id), port: mac.port)) {
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                        let needsPhysicalLayout = request != nil
+#else
+                        let needsPhysicalLayout = false
+#endif
+                        if viewer.beginPendingDisplayCleanupIfNeeded(needsPhysicalLayout) {
+                            cleanupDeadline = until
+                        }
+                    }
+                    if let deadline = cleanupDeadline {
                         // Stay completely disconnected beyond the inspected host's
                         // no-viewer exit timer. Reopening during this interval can
                         // preserve the very virtual display we are trying to retire.
-                        let deadline = ContinuousClock.now.advanced(by: .seconds(mirrorGrace))
                         var displayed = -1
                         while ContinuousClock.now < deadline {
                             try Task.checkCancellation()
@@ -398,22 +625,58 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
                               DirectAppLockV1.shared.canAccess, DirectClientPlatformV1.sessionAvailable else { throw CancellationError() }
                         viewer.finishMirrorCleanup()
                     }
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                    // Local release can finish before macOS accepts another
+                    // Screen Sharing viewer. Never stack this on a cleanup wait.
+                    if cleanupDeadline == nil, let request, request.resizingVirtual {
+                        try await Task.sleep(for: HighPerformanceStartup.VirtualResize.settle)
+                        guard viewer.canReplacePending(standard, preset: request.preset),
+                              request.policy.eligibility() == request.selection else { throw CancellationError() }
+                    }
+#endif
                     try Task.checkCancellation()
-                    guard generation == token, previous?.running != true, viewer.connectionForegroundAvailable, DirectAppLockV1.shared.canAccess,
+                    guard generation == token, viewer.session === standard, previous?.running != true, viewer.connectionForegroundAvailable, DirectAppLockV1.shared.canAccess,
                           DirectClientPlatformV1.sessionAvailable else { throw CancellationError() }
-                    let opened = try await DirectDesktopSSHTunnel.open(addresses: mac.addresses,
-                        sshPort: mac.sshPort, screenSharingPort: mac.port, username: user, password: password,
-                        coordinatorOwnsParent: true,
-                        validateHost: { [weak self] key in
-                            guard let self else { throw CancellationError() }
-                            try await self.verifyHost(key, generation: token)
-                        }, attemptingAddress: { [weak self] address in
-                            guard let self, self.generation == token else { return }
-                            self.viewer?.showAttemptingAddress(address)
-                        }, progress: { [weak self] message in
-                            guard let self, self.generation == token else { return }
-                            self.viewer?.showConnectionProgress(message)
-                        })
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                    measurement?.mark(.sshStart)
+                    var reused: DirectDesktopSSHTunnel?
+                    let reuseStart = ContinuousClock.now
+                    if let handoff, let request {
+                        try checkModeSwitch(handoff, request: request, pending: standard,
+                                            generation: token, user: user, password: password)
+                        reused = try await handoff.parent.openModeSwitchStream()
+                        if reused == nil {
+                            try checkModeSwitch(handoff, request: request, pending: standard,
+                                                generation: token, user: user, password: password)
+                        }
+                    }
+#else
+                    let reused: DirectDesktopSSHTunnel? = nil
+#endif
+                    let opened: DirectDesktopSSHTunnel
+                    if let reused {
+                        opened = reused
+                    } else {
+                        opened = try await DirectDesktopSSHTunnel.open(addresses: mac.addresses,
+                            sshPort: mac.sshPort, screenSharingPort: mac.port, username: user, password: password,
+                            coordinatorOwnsParent: true, macID: mac.id,
+                            validateHost: { [weak self] key in
+                                guard let self else { throw CancellationError() }
+                                try await self.verifyHost(key, generation: token)
+#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA
+                                trial?.didVerifyHost(for: self.mac.id)
+#endif
+                            }, attemptingAddress: { [weak self] address in
+                                guard let self, self.generation == token else { return }
+                                self.viewer?.showAttemptingAddress(address)
+                            }, routeReport: { [weak self] address, outcome, ms in
+                                guard let self, self.generation == token else { return }
+                                self.viewer?.recordRoute(address, outcome: outcome, elapsedMS: ms)
+                            }, progress: { [weak self] message in
+                                guard let self, self.generation == token else { return }
+                                self.viewer?.showConnectionProgress(message)
+                            })
+                    }
                     guard generation == token, !Task.isCancelled, viewer.connectionForegroundAvailable,
                           DirectAppLockV1.shared.canAccess, DirectClientPlatformV1.sessionAvailable else {
                         if generation == token, !Task.isCancelled, !viewer.connectionForegroundAvailable {
@@ -424,11 +687,71 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
                         }
                         await opened.close(); throw CancellationError()
                     }
+                    guard viewer.session === standard else {
+                        await opened.close()
+                        throw CancellationError()
+                    }
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                    if let handoff, let request {
+                        do {
+                            try checkModeSwitch(handoff, request: request, pending: standard,
+                                                generation: token, user: user, password: password)
+                        } catch {
+                            await opened.close()
+                            throw error
+                        }
+                        if reused != nil {
+                            viewer.showAttemptingAddress(opened.session.endpoint.address)
+                            viewer.showConnectionProgress("Opening encrypted connection…")
+#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA
+                            trial?.didVerifyHost(for: mac.id)
+#endif
+                        }
+                    }
+#endif
+                    desktopSSH = opened.session
                     tunnel = opened
-                    viewer.session.connectSocket(opened.takeSocket(), username: user, password: password)
+                    viewer.connectionPeerIP = opened.session.peer.ipAddress
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                    measurement?.mark(.sshReady, at: reused == nil ? opened.session.authenticatedAt : reuseStart)
+                    measurement?.mark(.forwarded)
+#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA
+                    let admitted = try trial?.admit(opened.session) == true
+#if MACCOMPANION_DEVICE_TRIAL
+                    if admitted && request == nil { print("DesktopGate layout") }
+#endif
+#else
+                    let admitted = true
+#endif
+                    if let request, admitted {
+                        let candidate = DesktopProtectedLaunch(request: request, viewer: viewer, initial: standard, metrics: measurement,
+                            ownsConnection: { [weak self, weak viewer, weak parent = opened.session] in
+                                guard let self, let viewer, let parent else { return false }
+                                return self.generation == token && !self.removed && self.viewer === viewer &&
+                                    self.desktopSSH === parent
+                            }, takeStandard: { [weak self] child in
+                                self?.tunnel = child
+                                self?.videoLaunch = nil
+                                if let desktop = self?.viewer?.session as? CompanionVNCSession {
+                                    self?.trackStandardDesktop(desktop)
+                                }
+                            })
+                        videoLaunch = candidate
+                        let handled = try await candidate.start(child: opened, mac: mac.id, user: user, password: password)
+                        guard generation == token else { return }
+                        if handled { work = nil; return }
+                        videoLaunch = nil
+                    }
+                    measurement?.mark(.standardStarted)
+#endif
+                    trackStandardDesktop(standard)
+                    standard.connectSocket(opened.takeSocket(), username: user, password: password)
                     work = nil
                 } catch {
                     if generation == token {
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                        measurement?.failedOpening(error)
+#endif
                         if error is CancellationError, !Task.isCancelled, !viewer.connectionForegroundAvailable {
                             // Control Center and other temporary inactivity are a
                             // lifecycle pause, not explicit cancellation of login.
@@ -483,13 +806,14 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
         func showFiles() {
             guard let viewer, viewer.presentedViewController == nil, DirectAppLockV1.shared.canAccess else { return }
             let controller = UIHostingController(rootView: DirectFilesView(mac: mac, session: files, retainWhenDismissed: true).usingConnection { [weak self] in
-                guard let self, let tunnel = self.tunnel, self.viewer?.session.running == true else { return nil }
+                guard let self, let parent = self.desktopSSH, parent.isActive,
+                      parent.macID == self.mac.id, self.viewer?.session.running == true else { return nil }
                 let generation = self.authenticatedGeneration
-                return .init(client: tunnel.client, macID: self.mac.id, ownerID: self.accessOwnerID, account: self.authenticatedAccount,
-                    keyID: nil, generation: generation, endpoint: tunnel.endpoint, isCurrent: { [weak self, weak tunnel] in
-                        guard let self, let tunnel else { return false }
+                return .init(client: parent.client, macID: self.mac.id, ownerID: self.accessOwnerID, account: parent.account,
+                    keyID: nil, generation: generation, endpoint: parent.endpoint, isCurrent: { [weak self, weak parent] in
+                        guard let self, let parent, parent.isActive else { return false }
                         // Files borrows the SSH owner. The desktop channel can end while an admitted transfer finishes.
-                        return self.tunnel === tunnel && self.authenticatedGeneration == generation
+                        return self.desktopSSH === parent && self.authenticatedGeneration == generation
                     })
             }.directAppearance())
             controller.modalPresentationStyle = .pageSheet
@@ -541,12 +865,24 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
         }
         private func verifyHost(_ key: String, generation token: UUID) async throws {
             guard generation == token, !Task.isCancelled, DirectAppLockV1.shared.canAccess else { throw CancellationError() }
-            if try !TerminalSecretStore.matchesTrustedHostKey(key, id: mac.id) {
+            let trusted = try TerminalSecretStore.matchesTrustedHostKey(key, id: mac.id)
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+            // A recovered parent must present the original key. Revoking trust
+            // during the dial must never turn recovery into a first-use prompt.
+            if let verifiedHostKey {
+                guard trusted else { throw TerminalSecretStore.Failure.rejectedKey }
+                guard key == verifiedHostKey else { throw TerminalSecretStore.HostKeyMismatch(key: key) }
+            }
+#endif
+            if !trusted {
                 guard let fingerprint = TerminalSecretStore.fingerprint(key), let viewer else { throw TerminalSecretStore.Failure.rejectedKey }
                 // UIKit reports an ancestor's presented connection sheet here.
                 // The shared panel replaces its contents for trust; only the
                 // legacy presentation path needs an unused modal presenter.
                 guard viewer.connectionPanelHost?.isVisible == true || viewer.presentedViewController == nil else { throw TerminalSecretStore.Failure.rejectedKey }
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                launchMetrics?.mark(.trustPrompt)
+#endif
                 let accepted = await withCheckedContinuation { reply in
                     trustReply = reply
                     let controller = UIHostingController(rootView: TerminalServerTrustView(macName: mac.name,
@@ -560,10 +896,14 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
                     else { viewer.present(controller, animated: true) }
                 }
                 guard generation == token, !Task.isCancelled, DirectAppLockV1.shared.canAccess else { throw CancellationError() }
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                launchMetrics?.mark(.trustDecision)
+#endif
                 guard accepted else { throw TerminalSecretStore.Failure.rejectedKey }
                 do { try TerminalSecretStore.approveHostKey(key, id: mac.id) }
                 catch TerminalSecretStore.Failure.changedKey { throw TerminalSecretStore.HostKeyMismatch(key: key) }
             }
+            verifiedHostKey = key
             viewer?.showConnectionProgress("Verifying SSH server…")
         }
         func answerTrust(_ accepted: Bool) {
@@ -578,26 +918,59 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
         }
         func disconnect() {
             retireTrackpadVolume()
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+            launchMetrics?.finish(.interrupted)
+            launchMetrics = nil
+            let offer = offerModeSwitch()
+            pendingSwitch = offer
+            (viewer?.session as? DesktopProtectedSession)?.reserveDisplayRelease()
+#endif
             let pendingConnection = work
             generation = UUID(); work?.cancel(); work = nil; answerTrust(false)
             viewer?.showAttemptingAddress(nil)
             let native = viewer?.session
+            // The viewer can already hold the next requested preset. Only the
+            // layout of the outgoing desktop can require a release interval.
+            if let standardDesktop, native === standardDesktop,
+               (standardDesktop.diagnosticCounters?["layoutVirtual"] as? NSNumber)?.boolValue == true {
+                Self.retiringVirtualDisplays.record(mac.id, service: .init(key: verifiedHostKey, port: mac.port))
+            }
+            verifiedHostKey = nil
+            standardDesktop = nil
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+            videoLaunch?.cancel()
+            videoLaunch = nil
+#endif
             native?.stop(); login = nil; remember = false
             let lease = accessLease; accessLease = nil
             let retired = tunnel; tunnel = nil
+            let parent = desktopSSH; desktopSSH = nil
             files.disconnectBorrowed(authenticatedGeneration)
             let earlier = retirement
-            retirement = Task {
+            retirement = Task { [weak self] in
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                if self?.pendingSwitch === offer { self?.pendingSwitch = nil }
+                let keepParent = offer?.claimed == true
+#else
+                let keepParent = false
+#endif
                 await earlier?.value
                 // A cancelled opener can own a forwarded channel before it has
                 // published `tunnel`. Its cleanup must finish before our quiet
                 // interval or the next connection, just like an established one.
                 await pendingConnection?.value
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                if let video = native as? DesktopProtectedSession {
+                    _ = await video.backgroundDrain?.value
+                    await video.stopDrain?.value
+                }
+#endif
                 for _ in 0..<200 {
                     if native?.running != true { break }
                     try? await Task.sleep(for: .milliseconds(50))
                 }
-                await retired?.close()
+                await retired?.closeStream()
+                if !keepParent { await parent?.close() }
                 DirectMacConnections.shared.end(lease)
             }
         }

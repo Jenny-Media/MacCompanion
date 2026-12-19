@@ -1536,6 +1536,15 @@ private final class HeldParentWrite: ChannelOutboundHandler, Sendable {
         XCTAssertTrue(session.connected,session.status); XCTAssertEqual(record.passwordRequests,1)
         XCTAssertEqual(session.activeEndpoint, .init(address: "127.0.0.1", port: mac.sshPort))
         try await wait { String(decoding:output,as:UTF8.self).contains("synthetic-ready") }
+        let summary = session.connectionSummary.text(name: mac.name, addresses: mac.addresses,
+            endpoint: session.activeEndpoint, sshPort: mac.sshPort, screenPort: nil)
+        XCTAssertTrue(summary.contains("Status: Connected"))
+        XCTAssertTrue(summary.contains("In use: 127.0.0.1\n  TCP connected"))
+        XCTAssertTrue(summary.contains("Encryption: Enabled"))
+        XCTAssertTrue(summary.contains("127.0.0.2 (tried)"))
+        XCTAssertTrue(summary.contains("Username: synthetic\n"))
+        XCTAssertFalse(summary.contains("synthetic-only"))
+        XCTAssertFalse(summary.contains("synthetic-ready"))
         session.send(Array("A".utf8)); session.send(Array("B".utf8)); session.resize(columns:100,rows:30)
         try await wait { String(decoding:output,as:UTF8.self).hasSuffix("AB") && record.size == [100,30] }
         XCTAssertEqual(record.size,[100,30]); XCTAssertEqual(try TerminalSecretStore.login(mac.id)?.username,"synthetic")
@@ -1778,7 +1787,77 @@ private final class HeldParentWrite: ChannelOutboundHandler, Sendable {
         try await wait { !session.connecting }
         XCTAssertFalse(session.connected); XCTAssertEqual(record.passwordRequests,0); XCTAssertNil(session.trust)
         XCTAssertEqual(session.recovery?.reason, .serverChanged)
+        let summary = session.connectionSummary.text(name: mac.name, addresses: mac.addresses,
+                                                      sshPort: mac.sshPort, screenPort: nil)
+        XCTAssertTrue(summary.contains("Status: Connection stopped"))
+        XCTAssertTrue(summary.contains("TCP connected"))
+        XCTAssertTrue(summary.contains("Stage: Verifying SSH server identity"))
+        XCTAssertFalse(summary.contains("SHA256"))
+        XCTAssertFalse(summary.contains("synthetic-only"))
+        session.clearRecovery()
+        XCTAssertNil(session.connectionSummary.username)
+        XCTAssertTrue(session.connectionSummary.reports.isEmpty)
         try await server.close()
+    }
+    func testFilesConnectionDetailsKeepOnlyCurrentAddressOutcomes() async throws {
+        let peer = try await server(record: SSHTestRecord(), key: NIOSSHPrivateKey(ed25519Key: .init()))
+        let mac = DirectMacRecordV1(id: UUID(), name: "Synthetic Files", addresses: ["127.0.0.2", "127.0.0.1"],
+                                    sshPort: try XCTUnwrap(peer.localAddress?.port))
+        try await peer.close()
+        let files = DirectFilesSession(mac: mac)
+        defer { files.close(); try? TerminalSecretStore.remove(mac.id) }
+        files.connect(username: "reader", password: "synthetic-only", key: nil, remember: false)
+        try await wait { files.phase != .connecting }
+        let failed = files.connectionSummary
+        XCTAssertEqual(failed.status, .stopped)
+        XCTAssertTrue(failed.technicalDetailsExpanded())
+        failed.technicalDetails.userChoice = false
+        XCTAssertFalse(files.connectionSummary.technicalDetailsExpanded())
+        XCTAssertEqual(failed.attempted, mac.addresses)
+        XCTAssertEqual(failed.reports.count, 2)
+        XCTAssertEqual(failed.reports["127.0.0.1"]?.outcome, .refused)
+        let text = failed.text(name: mac.name, addresses: mac.addresses, sshPort: mac.sshPort, screenPort: nil)
+        XCTAssertTrue(text.contains("Service: Files"))
+        XCTAssertTrue(text.contains("Fallback 1: 127.0.0.1 (tried)"))
+        XCTAssertTrue(text.contains("Username: reader"))
+        XCTAssertFalse(text.contains("Screen Sharing"))
+        XCTAssertFalse(text.contains("verified"))
+        XCTAssertFalse(text.contains("synthetic-only"))
+        files.beginStandaloneAttempt()
+        files.reportConnectionRecovery(.missingLogin, message: "Key unavailable")
+        let missing = files.connectionSummary
+        XCTAssertNil(missing.username)
+        XCTAssertTrue(missing.attempted.isEmpty && missing.reports.isEmpty)
+        XCTAssertFalse(missing.text(name: mac.name, addresses: mac.addresses,
+                                    sshPort: mac.sshPort, screenPort: nil).contains("reader"))
+        files.connect(username: "reader", password: "synthetic-only", key: nil, remember: false)
+        try await wait { files.phase != .connecting }
+        XCTAssertTrue(files.connectionSummary.technicalDetailsExpanded())
+        files.close()
+        XCTAssertTrue(files.connectionSummary.reports.isEmpty)
+        XCTAssertTrue(files.connectionSummary.attempted.isEmpty)
+    }
+    func testFailedTerminalSummaryKeepsRouteUntilNewAttempt() async throws {
+        let peer = try await server(record: SSHTestRecord(), key: NIOSSHPrivateKey(ed25519Key: .init()))
+        let mac = DirectMacRecordV1(id: UUID(), name: "Synthetic Mac", addresses: ["127.0.0.1"],
+                                    sshPort: try XCTUnwrap(peer.localAddress?.port))
+        try await peer.close()
+        let session = DirectTerminalSession(mac: mac)
+        defer { session.stop(); try? TerminalSecretStore.remove(mac.id) }
+        session.connect(username: "tester", password: "synthetic-only", remember: false)
+        try await wait { !session.connecting }
+        XCTAssertEqual(session.recovery?.reason, .macUnreachable)
+        XCTAssertEqual(session.connectionSummary.reports["127.0.0.1"]?.outcome, .refused)
+        XCTAssertTrue(session.recovery?.message.contains("refused") == true)
+        XCTAssertEqual(session.connectionSummary.username, "tester")
+        XCTAssertTrue(session.connectionSummary.technicalDetailsExpanded())
+        session.connectionSummary.technicalDetails.userChoice = false
+        XCTAssertFalse(session.connectionSummary.technicalDetailsExpanded())
+        session.connect(username: "", password: "", remember: false)
+        XCTAssertTrue(session.connectionSummary.technicalDetailsExpanded())
+        XCTAssertNil(session.connectionSummary.username)
+        XCTAssertTrue(session.connectionSummary.reports.isEmpty)
+        XCTAssertEqual(session.connectionSummary.stage, "Checking login")
     }
     func testRejectedFirstHostKeyCancelsWithoutSavingOrSendingLogin() async throws {
         let record=SSHTestRecord(),key=NIOSSHPrivateKey(ed25519Key:.init()),server=try await server(record:record,key:key)

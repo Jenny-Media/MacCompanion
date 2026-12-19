@@ -34,8 +34,14 @@ struct MacDirectDesktopView: View {
                         .frame(height: 104)
                     Toggle("Save login on this Mac", isOn: $draft.remember).disabled(session.connecting)
                         .help("Store this Mac’s Screen Sharing credentials in Keychain.")
-                    DisclosureGroup("Connection Details") { DirectConnectionDetailsRows(mac: mac, desktop: true) }
-                        .font(.subheadline).disabled(session.connecting)
+                    DisclosureGroup("Connection Details") {
+                        DirectConnectionDetailsRows(mac: mac, desktop: true,
+                            context: .init(service: .desktop,
+                                status: session.connecting ? .connecting : session.recovery == nil ? .idle : .stopped,
+                                username: session.submittedAccount, failure: session.recovery?.reason, technicalDetails: session.technicalDetails),
+                            notice: session.recovery)
+                    }
+                    .font(.subheadline)
                     if let notice = issue ?? session.recovery {
                         DirectRecoveryCard(notice: notice, primary: notice.reason == .savedDataUnavailable
                             ? .init(title: "Retry Saved Login", perform: loadLogin) : nil)

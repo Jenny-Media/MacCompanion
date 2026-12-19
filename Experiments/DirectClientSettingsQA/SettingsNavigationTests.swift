@@ -17,6 +17,52 @@ import UIKit
         let attachment = XCTAttachment(screenshot: app.screenshot()); attachment.name = name
         attachment.lifetime = .keepAlways; add(attachment)
     }
+    func testSettingsSheetRowsOpenTheirDestinations() throws {
+        try checkSheetRows(appearance: "light")
+    }
+    func testSettingsSheetRowsInDarkMode() throws {
+        try checkSheetRows(appearance: "dark")
+    }
+    private func checkSheetRows(appearance: String) throws {
+        continueAfterFailure = false
+        let app = app()
+        app.launchArguments = ["-direct-client-appearance-v1", appearance]
+        app.launch(); defer { app.terminate() }
+        XCTAssertTrue(app.buttons["open-app-settings"].waitForExistence(timeout: 10))
+        app.buttons["open-app-settings"].tap()
+        XCTAssertTrue(app.navigationBars["App Settings"].waitForExistence(timeout: 5))
+        capture("app-settings-destinations-" + appearance, app: app)
+
+        func open(_ row: String, title: String) {
+            let button = app.buttons[row]
+            for _ in 0..<4 where !button.isHittable { app.swipeUp() }
+            XCTAssertTrue(button.isHittable, row)
+            button.tap()
+            XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5), row)
+        }
+        for (row, title, close) in [
+            ("settings-mac-shortcuts", "My Macs Shortcuts", "Cancel"),
+            ("settings-pro", "Mac Companion Pro", "Done"),
+            ("Set Up Your Mac", "Set Up Your Mac", "Done")
+        ] {
+            open(row, title: title)
+            // Duo can host toolbar buttons outside the navigation bar.
+            let buttons = app.buttons.matching(identifier: close).allElementsBoundByIndex
+            try XCTUnwrap(buttons.last(where: \.isHittable), close).tap()
+            XCTAssertTrue(app.navigationBars[title].waitForNonExistence(timeout: 5))
+        }
+        for _ in 0..<4 where !app.buttons["Controls"].isHittable { app.swipeDown() }
+        open("Controls", title: "Controls")
+        capture("controls-destinations-" + appearance, app: app)
+        for mode in ["Screen Sharing", "Terminal", "Trackpad & Keyboard"] {
+            open(mode, title: mode == "Terminal" ? "Terminal Controls" : "Remote Mac Controls")
+            if mode != "Terminal" {
+                XCTAssertTrue(app.staticTexts["Favorites for \(mode). Keyboard rows are shared by both remote modes."].exists)
+            }
+            app.buttons["terminal-controls-cancel"].tap()
+            XCTAssertTrue(app.navigationBars["Controls"].waitForExistence(timeout: 5))
+        }
+    }
     func testAddMacShowsFullPortLabelsAndConsistentModeRows() {
         continueAfterFailure = false
         let app = app(); app.launch(); defer { app.terminate() }

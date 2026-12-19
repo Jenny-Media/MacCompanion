@@ -77,9 +77,10 @@ import Observation
         var preferences: [UUID: DirectLocalBackup.Mac]
         // Older recovery copies contain only the portable preferences.
         var desktopSizes: [UUID: VNCSessionPreferences.LocalDesktopSizes]?
+        var appShortcuts: DirectMacShortcuts?
         static let maximumBytes = 70 * 1024 * 1024
         func validate() throws {
-            guard version == 2, macs.map({ $0.count <= 2 * 1024 * 1024 }) ?? true,
+            guard version == 2, appShortcuts?.isValid != false, macs.map({ $0.count <= 2 * 1024 * 1024 }) ?? true,
                   terminal.count <= 20 * 1024 * 1024, remoteMac.count <= 20 * 1024 * 1024 else { throw Failure.storage }
             let saved = try records
             guard preferences.count <= 64, Set(preferences.keys) == Set(saved.map(\.id)) else { throw Failure.storage }
@@ -200,6 +201,7 @@ import Observation
         let old = try readSnapshot(recoveryURL)
         var backup = try DirectLocalBackup(macs: old.records, terminal: old.profile(.terminal), remoteMac: old.profile(.remoteMac), createdAt: old.createdAt)
         backup.macs = try old.settings.map { $0.0 }
+        backup.appShortcuts = old.appShortcuts
         try backup.validate()
         return backup
     }
@@ -208,7 +210,8 @@ import Observation
             try backup.validate()
             let records = try backup.macs.map { try $0.record() }
             try await perform(records: records, terminal: backup.terminal, remote: backup.remoteMac,
-                recovered: [.terminal: backup.terminalRecovered, .remoteMac: backup.remoteRecovered], settings: Array(zip(backup.macs, records.map(\.id))))
+                recovered: [.terminal: backup.terminalRecovered, .remoteMac: backup.remoteRecovered],
+                settings: Array(zip(backup.macs, records.map(\.id))), appShortcuts: backup.appShortcuts)
             problem = nil; message = "Backup restored. Previous data is available below."
         } catch { record(error) }
     }
@@ -219,13 +222,13 @@ import Observation
             let terminal = try old.profile(.terminal), remote = try old.profile(.remoteMac)
             try await perform(records: old.records, terminal: terminal, remote: remote,
                 recovered: [.terminal: terminal.syncState.recovered, .remoteMac: remote.syncState.recovered],
-                settings: old.settings, desktopSizes: old.desktopSizes)
+                settings: old.settings, appShortcuts: old.appShortcuts, desktopSizes: old.desktopSizes)
             problem = nil; message = "Previous data restored."
         } catch { record(error) }
     }
     private func perform(records: [DirectMacRecordV1], terminal: TerminalControlsProfile,
                          remote: TerminalControlsProfile, recovered: [TerminalControlsFamily: [DirectControlsRecoveredChange]],
-                         settings: [(DirectLocalBackup.Mac, UUID)],
+                         settings: [(DirectLocalBackup.Mac, UUID)], appShortcuts: DirectMacShortcuts?,
                          desktopSizes: [UUID: VNCSessionPreferences.LocalDesktopSizes]? = nil) async throws {
         guard Self.activeRestore == nil else { throw Failure.busy }
         guard canAccess() else { throw Failure.locked }
@@ -267,7 +270,7 @@ import Observation
             guard canAccess(), !sessionsActive() else { throw Failure.locked }
             try replaceMacs(records)
             guard try DirectMacLibraryV1.readRecords(at: library.storageURL) == records else { throw Failure.storage }
-            apply(settings, desktopSizes: desktopSizes)
+            apply(settings, appShortcuts: appShortcuts, desktopSizes: desktopSizes)
             try persistPreferences()
             // All stores have succeeded before the atomic commit point.
             phase = .committing(staged)
@@ -297,11 +300,14 @@ import Observation
         guard canAccess(), let terminal = try stores[.terminal]?.read(), let remote = try stores[.remoteMac]?.read() else { throw Failure.storage }
         let value = Snapshot(macs: try files.read(library.storageURL, 2 * 1024 * 1024), terminal: terminal, remoteMac: remote,
             preferences: Dictionary(uniqueKeysWithValues: library.macs.map { ($0.id, readPreferences($0)) }),
-            desktopSizes: Dictionary(uniqueKeysWithValues: library.macs.map { ($0.id, .init(mac: $0.id)) }))
+            desktopSizes: Dictionary(uniqueKeysWithValues: library.macs.map { ($0.id, .init(mac: $0.id)) }),
+            appShortcuts: VNCSessionPreferences.appShortcuts)
         try value.validate(); return value
     }
-    private func apply(_ settings: [(DirectLocalBackup.Mac, UUID)],
+    private func apply(_ settings: [(DirectLocalBackup.Mac, UUID)], appShortcuts: DirectMacShortcuts?,
                        desktopSizes: [UUID: VNCSessionPreferences.LocalDesktopSizes]?) {
+        // Older backups have no app-level setting. Keep this device's defaults.
+        if let appShortcuts { VNCSessionPreferences.appShortcuts = appShortcuts }
         for (preferences, id) in settings {
             applyPreferences(preferences, id)
             desktopSizes?[id]?.apply(to: id)
@@ -324,7 +330,7 @@ import Observation
         try terminal.write(value.terminal); try remote.write(value.remoteMac)
         if let macs = value.macs { try DirectClientPlatformV1.write(macs, to: library.storageURL) }
         else { try files.remove(library.storageURL) }
-        apply(try value.settings, desktopSizes: value.desktopSizes)
+        apply(try value.settings, appShortcuts: value.appShortcuts, desktopSizes: value.desktopSizes)
         try persistPreferences()
     }
     private func rollBack(_ staged: StagedRestore) throws {

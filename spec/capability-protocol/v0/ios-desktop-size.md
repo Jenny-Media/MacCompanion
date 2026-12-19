@@ -1,9 +1,20 @@
 # Direct iOS desktop size
 
 The direct iOS client may request a landscape virtual desktop from the built-in
-Mac Screen Sharing service. It retains SSH forwarding, host-key verification,
+Mac Screen Sharing service. Standard retains SSH forwarding, host-key verification,
 ARD authentication, foreground ownership and the existing input/frame epochs.
 No authentication, pairing, cryptographic record layer or host helper is added.
+
+The gated [High Performance route](ios-high-performance.md) must satisfy the
+same five virtual size choices, density, orientation, foreground ownership,
+viewport and input epochs. Select Standard before a key query when the
+exact target cannot be represented. Never clip, round, swap orientation or
+persist a substitution. A staged size can arrive after initial video. Keep
+that video covered until a fresh complete presentation matches the intended
+layout. A deliberate switch to Mirror reevaluates the route after normal retirement.
+An unsupported in-session resize preserves the last verified size and uses
+the existing recovery UI. The Standard-specific wire messages below remain
+confined to Standard.
 
 The independent bounded message-29 builder and message-13 selection vectors in
 `ios-dynamic-resolution-prototype-v1.json`, indexed by the sole fixture manifest,
@@ -25,12 +36,16 @@ Desktop Size is shown directly in Display only for Virtual Display and offers La
 (1440 × 900), all landscape 16:10 at density 2. Device Landscape and, on iPhone,
 Device Portrait size the virtual desktop for the scene’s usable viewing area in
 the chosen orientation. Include safe areas and space reserved for the shortcut
-rows. For the opposite orientation, project the current safe area and reserve the
+rows. In a divided workspace, size the desktop from its own pane and exclude
+the separate input pane. For the opposite orientation on a flat screen,
+project the current safe area and reserve the
 rows below the projected desktop. The docked software keyboard does not contribute
 to the requested size. Measure at connection time or when explicitly choosing a
 preset. Convert the viewing area to pixels using the scene’s screen, then use the
 bounded message-29 builder to convert to density-2 points and round down to the
-four-point alignment. Preserve the aspect ratio within the supported range. For
+four-point alignment. The gated [High Performance path](ios-high-performance.md#virtual-desktop-sizing)
+adapts device-dependent dimensions for the encoder while preserving the
+original viewport for Standard. Preserve the aspect ratio within the supported range. For
 an unusually wide or tall viewport use the closest supported aspect ratio. The requested
 orientation must match the Mac’s layout for these choices. Older presets
 continue to accept host-rotated layouts. A portable backup represents the
@@ -38,7 +53,17 @@ device-specific choices as Balanced. Same-device recovery and restore rollback
 preserve the default size, remembered virtual size, pending choice, and last
 verified size.
 
-Edit Mac shows Desktop Size directly below the selected Virtual Display mode.
+In Edit Mac, Quick Connect’s Screen Sharing options and the connected Display
+menu, place the Desktop Size picker
+immediately below the selected Virtual Display mode. Show each available
+preset with the same name and symbol in each menu. During a session, open
+the choices in place, mark the verified preset and include the target
+dimensions in pixels. Confirm a reconnect with the preset name and pixel dimensions.
+Keep the main Quick Connect sheet compact. Only an explicit choice in
+Connection Options overrides the saved settings for a Screen Sharing launch.
+With multiple monitors in Mirror mode, show the active monitor directly under
+Mirror Mac Screen. Offer All Displays and individual monitors in place, using
+only geometry for previews. A menu selection still requires a current layout.
 Mirror Mac Screen hides the picker while retaining the chosen virtual size.
 Edit Mac can stage a device-specific request for the next Virtual Display
 connection. Edits to other Mac settings preserve the default size and the
@@ -54,10 +79,29 @@ Rotation, keyboard, composer, Fit and Zoom refit the local viewport and preserve
 the session and host window positions. On iPhone, after rotating to a different
 orientation while a verified device-size preset is active, briefly offer **Switch to
 Landscape** or **Switch to Portrait** at the bottom of the viewport. The shortcut
-disappears after five seconds or when rotating back. A tap opens a confirmation
-sheet explaining that screen sharing may pause and open windows may move. Cancel
-keeps the current desktop. Switch Display uses the same explicit resize and
-verification as Display → Desktop Size. Revalidate the connection and orientation
+disappears after three visible seconds, on explicit dismissal, on returning to desktop
+input, or when rotating back. A native keyboard frame may settle after
+the scene rotates. Allow up to three seconds for space above the keyboard
+and toolbar to fit both 44-point targets. Recheck eligibility before showing
+the suggestion. Start the display timer when both controls first fit.
+Further layout changes must not extend it or revive a dismissed suggestion.
+On iPhone, a change between flat, Book and Tabletop layouts or a substantial
+change in the viewing area can offer **Resize Desktop** even without a turn.
+Use the desktop pane's orientation in a divided workspace. Wait for 500 ms
+of stable geometry. Ignore keyboard, toolbar, zoom and transient changes.
+Require a verified device preset and a different target. Recheck the owner,
+dimensions and workspace before acting. Keep the same dismissal behavior
+and confirmation as a rotation. Never resize or reconnect just because the
+user folds or unfolds the phone.
+Dismissal never resizes or consumes the next
+desktop gesture. A tap on the switch action opens a confirmation
+sheet explaining that screen sharing may pause or reconnect and open windows may move. Cancel
+keeps the current desktop. On Standard, switch orientations in place. Keep the
+same SSH connection and any active transfers. The first virtual display
+descriptor must accommodate both orientations even if the first mode is
+short on one axis. Only the requested mode determines the active size.
+Preserve the previous verified preference until matching fresh pixels arrive.
+Revalidate the connection, target dimensions and orientation
 before sending the resize. Evaluate the rotation shortcut after layout releases
 any active pointer gesture. The Desktop Size checkmark follows the active
 verified host geometry and identifies one active preset. If the locally
@@ -73,8 +117,14 @@ the entire shared area is visible, including when it is letterboxed, or Cropped
 view when an edge is clipped. Wait for a usable frame after a stream switch.
 The upper-right badge shows a small schematic of the visible portion and can
 appear alongside the rotation shortcut. It fades after two seconds and takes no
-layout space.
-During a pinch the badge reappears and tracks the visible portion. It fades two
+layout space. Only the **Fit** button in a cropped view receives touches.
+It applies the existing local Fit to Window action without resizing the Mac,
+changing displays or restarting the session. Keep the button unavailable
+while pinching, during a transition or in a viewport too small for the target.
+For a fixed viewport and text size, reserve one badge frame for both labels
+and the Fit action. Keep Fit visible but inactive while pinching a cropped
+view with space for the button. During a pinch the badge reappears and
+tracks the visible portion. It fades two
 seconds after the gesture ends. User-initiated smart zoom and Fit to Window
 also bring it back. Repeated frames, panning alone, and automatic viewport
 fitting do not restart it.
@@ -111,10 +161,11 @@ inactivity, exit and stale-owner confirmations cannot save or start a change.
 Ordinary reconnects, initial saved choices and physical monitor selection have no
 confirmation. Revalidate the captured owner and foreground readiness on acceptance.
 
-Both confirmed mode changes use the same full restart, preserving only transient
-login (including unremembered credentials), a dimmed preview and the target mode.
-Retire input and the old native callbacks, join all prior SSH retirement including
-cancelled connection-opening tasks, then create a fresh native and SSH owner.
+Both confirmed mode changes restart Screen Sharing, preserving transient login
+(including unremembered credentials), a dimmed preview and the target mode.
+Retire input and old native callbacks and join all prior retirement including
+cancelled opening tasks. Create a fresh native owner and a new SSH connection
+except for the verified parent handoff in ios-high-performance.md.
 Do not restore the old mode's crop, zoom, selected ID or pending resize. Keep one
 "Switching display mode…" status through the whole transition. Save a new mode
 only after its validated layout and complete fresh image have been presented.
@@ -143,7 +194,7 @@ mode intent. Only the replacement's validated layout and complete fresh image
 can save the choice. Matching late virtual frames may reconcile either timeout
 outcome (3 or 4) on an uninterrupted owner.
 
-A virtual-to-physical transition permits the existing bounded 16-second quiet
+Outside the staged High Performance handoff, Virtual to Mirror permits a bounded 16-second quiet
 allowance after all known retirement work, without a promised completion countdown.
 The allowance is not a host readiness acknowledgement. If a fresh complete layout
 is still virtual, retire it and permit one additional full quiet/reconnect attempt
@@ -157,6 +208,12 @@ A fresh Virtual Display connection to a verified Apple Screen Sharing protocol
 requests a single pixel at the origin to solicit display metadata. Retain that
 rectangle for routine pulls while waiting for the first layout, including after
 an explicit full refresh retry. Each retry requests the whole canvas once.
+While awaiting the source layout for an initial Apple Virtual Display request,
+the one-pixel probe alone keeps the ordinary eight-second baseline limit.
+If additional new pixels are being decoded, allow up to twenty seconds from
+the start of that baseline, expiring after eight seconds without new coverage.
+Repeated pixels do not count. This does not extend any existing layout
+deadline, permit a partial image, send another login or enable input.
 An already virtual desktop still receives its complete new image. Mirror and
 non-Apple connections use their normal initial update.
 On a fresh authenticated Apple owner, a Virtual Display handoff may issue its
@@ -256,7 +313,7 @@ resume verification on a fresh owner after foregrounding and transport retiremen
 Explicit cancellation still clears recovery. Stale callbacks cannot
 complete another owner's operation or save a preference.
 
-Choose Display sends the indexed message-13 request on the existing authenticated
+The Monitor picker sends the indexed message-13 request on the existing authenticated
 socket. IDs must come from validated metadata retained for this owner. ID zero
 requests All Displays. Retain the full physical catalogue while a single display
 is streamed, so another display and All Displays remain available. Menu visibility

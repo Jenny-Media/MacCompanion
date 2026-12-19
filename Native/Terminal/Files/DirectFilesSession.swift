@@ -123,6 +123,35 @@ private final class DirectFilesBackgroundObservation: @unchecked Sendable {
     }
     private var connectionIsCurrent: Bool { connection?.parent?.isCurrent() != false }
     private(set) var attemptingAddress: String?
+    private var submittedAccount: String?
+    private var attemptedAddresses: [String] = []
+    private var routeReports: [String: DirectRouteReport] = [:]
+    private var technicalDetails = DirectTechnicalDetailsState()
+    var connectionSummary: DirectConnectionSummary {
+        let status: DirectConnectionSummary.Status = switch phase {
+        case .signIn: .idle
+        case .connecting: .connecting
+        case .ready: .connected
+        case .interrupted: .stopped
+        }
+        let reason: DirectRecoveryNotice.Reason? = switch connectionRecovery?.reason {
+        case .identityChanged: .serverChanged
+        case .rejectedLogin: .loginRejected
+        case .missingLogin: nil
+        case nil: routeFailure
+        }
+        return .init(service: .files, status: status, username: submittedAccount,
+                     attempted: attemptedAddresses, reports: routeReports, failure: reason,
+                     trying: attemptingAddress, encrypted: phase == .ready ? true : nil, technicalDetails: technicalDetails)
+    }
+    private var routeFailure: DirectRecoveryNotice.Reason?
+    private func clearRouteDetails(account: String? = nil) {
+        submittedAccount = account
+        technicalDetails = .init()
+        attemptedAddresses = []
+        routeReports = [:]
+        routeFailure = nil
+    }
     var connectionStatus: String { attemptingAddress.map(DirectConnectionEndpoint.tryingLabel) ?? activityTitle }
     var activeEndpoint: DirectConnectionEndpoint? {
         guard case .ready(let connection) = connectionState, connectionIsCurrent else { return nil }
@@ -153,6 +182,12 @@ private final class DirectFilesBackgroundObservation: @unchecked Sendable {
     private var connectionLease: UUID?
     #endif
     var isBorrowed: Bool { connection?.parent != nil }
+    // A standalone attempt can fail before a key or account is available.
+    // Leave an existing Files borrow and its diagnostics alone.
+    func beginStandaloneAttempt() {
+        guard !busy, phase != .ready, !isBorrowed else { return }
+        clearRouteDetails()
+    }
     func reportConnectionRecovery(_ reason: ConnectionRecovery.Reason, message: String, presentedIdentity: TerminalSecretStore.HostIdentity? = nil) {
         statusMessage = nil
         connectionRecovery = .init(reason: reason, message: message, presentedIdentity: presentedIdentity)
@@ -308,12 +343,17 @@ private final class DirectFilesBackgroundObservation: @unchecked Sendable {
         clearConnectionRecovery()
         guard !transferActive else { message = "A transfer is still running for " + account + ". Finish or cancel it first."; return }
         guard !hasPendingResults || resultsAccount.isEmpty || resultsAccount == context.account else {
+            // A blocked reconnect belongs to the new account. Leave any
+            // still-active connection and the owner of the files unchanged.
+            if phase != .ready { clearRouteDetails(account: context.account) }
             message = "Save or discard the files for " + resultsAccount + " before opening another account."; return
         }
         let previousPath = account == context.account ? directory?.path : nil
         observeLifecycle(); retire(); let token = generation
         let parent = ParentConnection(ownerID: context.ownerID, generation: context.generation, isCurrent: context.isCurrent)
         let attempt = Connection(account: context.account, authority: .borrowed(parent), endpoint: context.endpoint)
+        // A borrowed channel has an active endpoint, but no new address attempts.
+        clearRouteDetails(account: context.account)
         connectionState = .opening(attempt)
         #if os(iOS)
         connectionLease = DirectMacConnections.shared.begin(macID: mac.id, kind: "files", keyID: context.keyID, ownerID: context.ownerID,
@@ -352,6 +392,7 @@ private final class DirectFilesBackgroundObservation: @unchecked Sendable {
     func connect(username: String, password: String, key: TerminalSSHKey?, remember: Bool, keyFileID: UUID? = nil, useMacLogin: Bool = false) {
         guard !closed, !macRemoved, canAccess(), !busy, phase != .ready else { return }
         clearConnectionRecovery()
+        clearRouteDetails(account: username)
         guard !username.isEmpty, username.utf8.count <= 255, !username.contains("\0"),
               (key != nil || !password.isEmpty), password.utf8.count <= 4096, !password.contains("\0") else {
             message = "Enter a Mac account and password, or choose its SSH key."; return
@@ -425,9 +466,14 @@ private final class DirectFilesBackgroundObservation: @unchecked Sendable {
                     return
                 }
                 let (fd, failure, index) = await connectDirectSocket(addresses: addresses, port: port,
-                    cancelled: { owner.isCancelled }, registerSocket: { owner.register($0) }, attemptingAddress: { [weak self] address in
+                    cancelled: { owner.isCancelled }, registerSocket: { owner.register($0) },
+                    report: { [weak self] address, outcome, ms in
+                        guard let self, self.generation == token, !owner.isCancelled, self.attemptingAddress == address else { return }
+                        self.routeReports[address] = DirectRouteReport(outcome: outcome, elapsedMS: max(0, ms))
+                    }, attemptingAddress: { [weak self] address in
                         guard let self, self.generation == token, !owner.isCancelled else { return }
                         self.attemptingAddress = address
+                        self.attemptedAddresses.append(address)
                     })
                 guard fd >= 0 else { throw failure == 10 ? TerminalConnectionFailure.lookup : TerminalConnectionFailure.socket }
                 do { try check(token) } catch { Darwin.close(fd); throw error }
@@ -492,7 +538,7 @@ private final class DirectFilesBackgroundObservation: @unchecked Sendable {
                 } catch { self.message = "Connected. The SSH login could not be saved on this device." }
                 loginDraft.authenticationSucceeded(attempt, retention: retention)
                 self.directory = directory; self.home = directory.path
-                let endpoint = DirectConnectionEndpoint(address: addresses[index], port: port)
+                let endpoint = DirectConnectionEndpoint(address: addresses[index], port: port, peerIP: channel.remoteAddress?.ipAddress)
                 deadline?.cancel(); busy = false
                 connectionState = .ready(.init(account: username, authority: connectionAttempt.authority, endpoint: endpoint))
                 status = "Ready"
@@ -505,6 +551,13 @@ private final class DirectFilesBackgroundObservation: @unchecked Sendable {
             } catch {
                 guard generation == token else { return }
                 let openingFiles = ssh != nil
+                if let failure = error as? TerminalConnectionFailure {
+                    switch failure {
+                    case .lookup: routeFailure = .addressNotFound
+                    case .socket: routeFailure = .macUnreachable
+                    default: break
+                    }
+                }
                 retire()
                 if let mismatch = error as? TerminalSecretStore.HostKeyMismatch {
                     reportConnectionRecovery(.identityChanged, message: "The Mac’s SSH identity changed. Verify it before reconnecting. Existing trust is kept.",
@@ -784,6 +837,7 @@ private final class DirectFilesBackgroundObservation: @unchecked Sendable {
     }
     func close() {
         connectionState = .closed
+        clearRouteDetails()
         loginDraft.invalidate()
         #if os(iOS)
         standaloneSignIn = nil

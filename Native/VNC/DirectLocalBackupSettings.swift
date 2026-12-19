@@ -51,6 +51,7 @@ struct DirectLocalBackupSettings: View {
                 .disabled(working || !lock.canAccess)
             Section("Included") {
                 Label("Saved Macs and connection settings", systemImage: "desktopcomputer")
+                Label("My Macs shortcut defaults and customizations", systemImage: "hand.tap")
                 Label("Keyboard layouts and shortcuts", systemImage: "keyboard")
                 Label("Saved text and button positions", systemImage: "text.quote")
                 Label("Recovered changes", systemImage: "arrow.clockwise")
@@ -105,7 +106,10 @@ struct DirectLocalBackupSettings: View {
                         LabeledContent("Created", value: selected.backup.createdAt.formatted(date: .abbreviated, time: .shortened))
                         LabeledContent("Saved Macs", value: String(selected.backup.macs.count))
                         LabeledContent("Keyboard layouts", value: "2")
-                        LabeledContent("Shortcuts", value: String(selected.backup.shortcutCount))
+                        LabeledContent("Keyboard shortcuts", value: String(selected.backup.shortcutCount))
+                        if selected.backup.appShortcuts != nil {
+                            Label("Includes My Macs shortcut defaults", systemImage: "hand.tap")
+                        }
                         LabeledContent("Saved text", value: String(selected.backup.savedTextCount))
                         if selected.backup.recoveredCount > 0 { LabeledContent("Recovered changes", value: String(selected.backup.recoveredCount)) }
                     }

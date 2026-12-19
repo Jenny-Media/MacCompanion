@@ -76,9 +76,26 @@
 }
 @end
 
+// Keep presentation and teardown in separate UIKit appearance cycles.
+@interface ScreenTextHostedViewer : CompanionVNCViewer
+@property(nonatomic) NSUInteger appearances;
+@end
+@implementation ScreenTextHostedViewer
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    self.appearances++;
+}
+@end
+
 @interface ScreenTextTests : XCTestCase
 @end
 @implementation ScreenTextTests
+- (void)waitForViewer:(ScreenTextHostedViewer *)viewer appearances:(NSUInteger)count {
+    NSDate *deadline=[NSDate dateWithTimeIntervalSinceNow:3];
+    while (viewer.appearances<count && deadline.timeIntervalSinceNow>0)
+        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
+    XCTAssertGreaterThanOrEqual(viewer.appearances,count);
+}
 - (NSDictionary *)profile {
     NSURL *url=[[NSBundle bundleForClass:self.class] URLForResource:@"direct-screen-sharing-v1" withExtension:@"json"];
     return [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:url] options:0 error:NULL];
@@ -304,24 +321,68 @@
         [session setValue:@NO forKey:@"running"];
     }
 }
+- (void)testDisconnectBeforeReviewReleaseCannotHideRecovery {
+    [self checkDisconnectDuringCopyText:NO];
+}
 - (void)testRemoteFailureKeepsLocalCopyUntilBackAndThenShowsRecovery {
-    CompanionVNCViewer *viewer=[CompanionVNCViewer new]; [viewer loadViewIfNeeded]; [viewer prepareConnection];
-    CompanionVNCSession *owner=viewer.session;
+    [self checkDisconnectDuringCopyText:YES];
+}
+- (void)checkDisconnectDuringCopyText:(BOOL)open {
+    NSDictionary *rule=[self profile][@"copyTextDisconnectCases"][open ? @"open" : @"pending"];
+    XCTAssertNotNil(rule);
+    ScreenTextHostedViewer *viewer=[ScreenTextHostedViewer new];
+    viewer.preventsAutomaticConnection=YES;
+    UIWindowScene *scene=(id)UIApplication.sharedApplication.connectedScenes.anyObject;
+    UIWindow *previous=scene.keyWindow;
+    UIWindow *window=[[UIWindow alloc] initWithWindowScene:scene];
+    window.rootViewController=viewer; [window makeKeyAndVisible]; [viewer.view layoutIfNeeded];
+    [self waitForViewer:viewer appearances:1];
+    DelayedTextReviewOwner *owner=[DelayedTextReviewOwner new];
+    [viewer prepareConnectionWithSession:owner];
     for (NSString *key in @[@"running",@"established",@"inputReady",@"baselinePresented"]) [owner setValue:@YES forKey:key];
     [viewer frame:[self image:CGSizeMake(800,600) scale:1 text:@"Synthetic local copy"]];
     [viewer showCopyScreenText]; CompanionVNCTextReview *review=[viewer valueForKey:@"textReview"];
-    [review loadViewIfNeeded];
+    XCTAssertNotNil(review); XCTAssertNil(viewer.presentedViewController);
+    void (^release)(void)=owner.acknowledgeRelease;
+    owner.acknowledgeRelease=nil;
+    XCTAssertNotNil(release);
+    if (open && release) {
+        release();
+        NSDate *deadline=[NSDate dateWithTimeIntervalSinceNow:3];
+        while(viewer.transitionCoordinator && deadline.timeIntervalSinceNow>0)
+            [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
+        XCTAssertEqual(viewer.presentedViewController,review);
+        // Freeze a completed local edit independently of asynchronous OCR.
+        [review selectArea]; [review cancelRecognition];
+        ((UITextView *)[review valueForKey:@"editor"]).text=@"Synthetic retained text";
+    } else {
+        XCTAssertFalse(review.isViewLoaded);
+    }
     __block NSUInteger disconnects=0; viewer.disconnectHandler=^{disconnects++;};
     [owner setValue:@NO forKey:@"running"]; [owner setValue:@NO forKey:@"established"];
     owner.stateHandler(@"Connection ended",@{@"failureStage":@102});
-    XCTAssertEqual(disconnects,1); XCTAssertEqual([viewer valueForKey:@"textReview"],review);
-    XCTAssertFalse([[review valueForKey:@"invalidated"] boolValue]); XCTAssertNotNil([review valueForKey:@"snapshot"]);
-    XCTAssertNil([viewer valueForKey:@"recoveryController"]); XCTAssertEqualObjects([viewer valueForKey:@"deferredTextReviewFailure"],@102);
-    [review setValue:@YES forKey:@"areaMode"]; ((UITextView *)[review valueForKey:@"editor"]).text=@"Synthetic retained text";
-    [self assertReview:review copiesText:@"Synthetic retained text"];
-    [review returnToDesktop]; XCTAssertNil([viewer valueForKey:@"textReview"]); XCTAssertNil([review valueForKey:@"snapshot"]);
+    XCTAssertEqual(disconnects,1);
+    XCTAssertEqual([review valueForKey:@"snapshot"]!=nil,[rule[@"retainSnapshot"] boolValue]);
+    XCTAssertEqual([viewer valueForKey:@"recoveryController"]==nil,[rule[@"deferRecovery"] boolValue]);
+    if (open) {
+        XCTAssertEqual([viewer valueForKey:@"textReview"],review);
+        XCTAssertFalse([[review valueForKey:@"invalidated"] boolValue]);
+        XCTAssertEqualObjects([viewer valueForKey:@"deferredTextReviewFailure"],@102);
+        [self assertReview:review copiesText:@"Synthetic retained text"];
+        [review returnToDesktop];
+        XCTAssertEqual([review valueForKey:@"snapshot"]==nil,[rule[@"discardOnBack"] boolValue]);
+        [self waitForViewer:viewer appearances:2];
+        UIPasteboard.generalPasteboard.items=@[];
+    } else {
+        if (release) release();
+        XCTAssertEqual(viewer.presentedViewController==review,[rule[@"allowLatePresentation"] boolValue]);
+        XCTAssertTrue([[review valueForKey:@"invalidated"] boolValue]);
+        XCTAssertFalse(review.isViewLoaded);
+    }
+    XCTAssertNil([viewer valueForKey:@"textReview"]); XCTAssertNil([review valueForKey:@"snapshot"]);
     XCTAssertNil([viewer valueForKey:@"deferredTextReviewFailure"]); XCTAssertNotNil([viewer valueForKey:@"recoveryController"]);
-    XCTAssertFalse([viewer canCopyScreenText]); viewer.disconnectHandler=nil; [viewer stopViewer]; UIPasteboard.generalPasteboard.items=@[];
+    XCTAssertFalse([viewer canCopyScreenText]); viewer.disconnectHandler=nil; [viewer stopViewer];
+    window.hidden=YES; window.rootViewController=nil; [previous makeKeyAndVisible];
 }
 - (void)testLiveViewerCanReopenCopyImmediatelyWithoutNewPixels {
     CompanionVNCViewer *viewer=[CompanionVNCViewer new]; [viewer loadViewIfNeeded]; [viewer prepareConnection];
@@ -805,10 +866,11 @@
     DelayedTextReviewOwner *session=[DelayedTextReviewOwner new]; rfbClient *client=rfbGetClient(8,3,4);
     client->width=800; client->height=600; [session configureClient:client]; XCTAssertTrue([session allocate:client]);
     for (NSString *key in @[@"running",@"established",@"inputReady",@"baselinePresented"]) [session setValue:@YES forKey:key];
-    CompanionVNCViewer *viewer=[CompanionVNCViewer new]; [viewer loadViewIfNeeded]; viewer.session=session;
+    ScreenTextHostedViewer *viewer=[ScreenTextHostedViewer new]; [viewer loadViewIfNeeded]; viewer.session=session;
     UIWindowScene *scene=(id)UIApplication.sharedApplication.connectedScenes.anyObject;
     UIWindow *previous=nil; for (UIWindow *candidate in scene.windows) if(candidate.isKeyWindow) previous=candidate;
     UIWindow *window=[[UIWindow alloc] initWithWindowScene:scene]; window.rootViewController=viewer; [window makeKeyAndVisible];
+    [self waitForViewer:viewer appearances:1];
     [viewer.view layoutIfNeeded]; [viewer setValue:@YES forKey:@"foreground"];
     [viewer frame:[self image:CGSizeMake(800,600) scale:1 text:@"Synthetic"]];
     [viewer showCopyScreenText]; CompanionVNCTextReview *review=[viewer valueForKey:@"textReview"];
@@ -823,6 +885,7 @@
     NSDate *deadline=[NSDate dateWithTimeIntervalSinceNow:3];
     while(viewer.transitionCoordinator && deadline.timeIntervalSinceNow>0) [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
     [viewer stopViewer]; [session setValue:@NO forKey:@"running"];
+    [self waitForViewer:viewer appearances:2];
     window.hidden=YES; window.rootViewController=nil; [previous makeKeyAndVisible];
     client->frameBuffer=NULL; rfbClientCleanup(client);
 }

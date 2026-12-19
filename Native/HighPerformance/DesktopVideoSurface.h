@@ -1,0 +1,37 @@
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+#import "../VNC/CompanionVNCViewer.h"
+#import <CoreVideo/CoreVideo.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+/// Retains an immutable decoder buffer for one complete source update.
+@interface DesktopVideoBand : NSObject
+- (instancetype)initWithBuffer:(CVPixelBufferRef)buffer origin:(CGPoint)origin
+                    generation:(NSUUID *)generation update:(uint64_t)update
+    NS_SWIFT_NAME(init(buffer:origin:generation:update:));
+- (instancetype)init NS_UNAVAILABLE;
+@end
+
+/// One surface per layout generation. Attach before submitting a frame.
+/// A covered surface may replace its layer before its first presentation.
+/// All calls and notifications are main-thread only. Rendering is serialized
+/// off the main thread. No readback takes place during ordinary presentation.
+@interface DesktopVideoSurface : NSObject <CompanionDesktopVideoSurface>
+- (nullable instancetype)initWithPixelSize:(CGSize)size generation:(NSUUID *)generation;
+- (instancetype)init NS_UNAVAILABLE;
+@property(nonatomic, copy, nullable) void (^didPresent)(DesktopVideoSurface *surface, uint64_t update, CFTimeInterval time);
+@property(nonatomic, copy, nullable) void (^didFail)(DesktopVideoSurface *surface);
+@property(nonatomic, readonly) NSUInteger pendingCount;
+@property(nonatomic, readonly) NSUInteger presentedCount;
+- (BOOL)submitCompleteUpdate:(NSArray<DesktopVideoBand *> *)bands;
+/// Only during the synchronous first-frame callback, while still covered.
+- (void)withholdFirstPresentation;
+/// Resubmit the newest complete picture without inventing a decoder update.
+- (BOOL)retryCoveredUpdate;
+/// Redraw only a complete picture strictly newer than the loss fence.
+- (BOOL)retryLiveUpdateAfter:(uint64_t)update NS_SWIFT_NAME(retryLiveUpdate(after:));
+/// Completes after outstanding GPU work has drained. Safe to join repeatedly.
+- (void)retireWithCompletion:(void (^)(void))completion NS_SWIFT_NAME(retire(completion:));
+@end
+NS_ASSUME_NONNULL_END
+#endif

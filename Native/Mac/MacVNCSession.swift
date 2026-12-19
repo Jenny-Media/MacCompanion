@@ -26,9 +26,11 @@ struct MacVNCDisplay: Identifiable {
     var resetInput: (() -> Void)?
     private var transport: CompanionVNCSession?
     private var generation = UUID()
+    private(set) var technicalDetails = DirectTechnicalDetailsState()
     private var closed = false
     private(set) var macRemoved = false
     @ObservationIgnored private var removalObserver: DirectMacRemovalObservation?
+    private(set) var submittedAccount: String?
     private var pendingLogin: DesktopCredentialStoreV1.Login?
     private let removeSavedLogin: (UUID) throws -> Void
     private let makeTransport: () -> CompanionVNCSession
@@ -64,6 +66,8 @@ struct MacVNCDisplay: Identifiable {
     }
     func connect(username: String, password: String, remember: Bool) {
         guard !closed, !connecting, canAccess(), !username.isEmpty, !password.isEmpty else { return }
+        technicalDetails = .init()
+        submittedAccount = username
         do { try MacLoginPolicy.prepareVNC(username: username, password: password, remember: remember, macID: mac.id, remove: removeSavedLogin) }
         catch MacLoginPolicy.Failure.invalidLogin {
             recovery = .make(.loginRejected, message: "Enter a Mac account and password of 1–63 UTF-8 bytes per field, with no NUL characters."); return
@@ -182,14 +186,14 @@ struct MacVNCDisplay: Identifiable {
         }
         keyboard.text(text)
     }
-    func disconnect() { retire(); status = "Disconnected" }
+    func disconnect() { retire(); submittedAccount = nil; status = "Disconnected" }
     func pauseInput() {
         resetInput?()
         // Retire an unfinished login before it can save credentials while the
         // Mac is locked. A connected background window may keep receiving.
         if connecting { disconnect() }
     }
-    func close() { guard !closed else { return }; retire(); closed = true }
+    func close() { guard !closed else { return }; retire(); submittedAccount = nil; closed = true }
     private func retire() {
         resetInput?(); generation = UUID()
         transport?.frameHandler = nil; transport?.cursorHandler = nil

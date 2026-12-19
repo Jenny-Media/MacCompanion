@@ -287,11 +287,15 @@ static char keyboardDuringScaleUpdateKey;
         NSMutableArray<UIView *> *pending = toolbar.subviews.mutableCopy;
         NSMutableArray<UIButton *> *keys = [NSMutableArray new]; UIScrollView *scroll = nil;
         NSString *rowID = inputOnly.boolValue ? @"trackpad-navigation-keys" : @"terminal-modifier-keys";
+        UIView *row = nil;
         for (NSUInteger index = 0; index < pending.count; index++) {
             UIView *view = pending[index];
             if (view.hidden) continue;
             [pending addObjectsFromArray:view.subviews];
-            if ([view isKindOfClass:UIScrollView.class] && [view.accessibilityIdentifier isEqual:rowID]) scroll = (id)view;
+            // Trackpad identifies the slot containing the visible scroll view.
+            // The desktop modifier row identifies its scroll view directly.
+            if ([view.accessibilityIdentifier isEqual:rowID]) row = view;
+            if (row && [view isKindOfClass:UIScrollView.class] && [view isDescendantOfView:row]) scroll = (id)view;
             if ([view isKindOfClass:UIButton.class]) [keys addObject:(id)view];
         }
         XCTAssertNotNil(scroll); XCTAssertGreaterThan(scroll.contentSize.width,scroll.bounds.size.width);

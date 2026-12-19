@@ -1,6 +1,7 @@
 #import <XCTest/XCTest.h>
 #import "CompanionVNCTrackpadFeedback.h"
 #import "CompanionVNCViewer.h"
+#import "PresentedDesktop.h"
 
 @interface CompanionVNCTrackpadFeedback (Testing)
 - (void)updateTouchPoints:(NSDictionary *)points;
@@ -46,6 +47,10 @@
 @property NSUInteger clicks;
 @end
 @implementation FeedbackConnection
+- (instancetype)init {
+    if ((self = [super init])) PreparePresentedDesktop(self);
+    return self;
+}
 - (BOOL)connected { return YES; }
 - (BOOL)tryClickX:(NSInteger)x y:(NSInteger)y mask:(NSInteger)mask { if (self.acceptsClick) self.clicks++; return self.acceptsClick; }
 - (void)pointerX:(NSInteger)x y:(NSInteger)y mask:(NSInteger)mask {}

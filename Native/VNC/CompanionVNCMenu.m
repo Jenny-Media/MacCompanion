@@ -133,6 +133,7 @@ static void *CompanionMenuContentSizeContext = &CompanionMenuContentSizeContext;
 - (CGFloat)tableView:(UITableView *)tableView heightForFooterInSection:(NSInteger)section { return 8; }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
     NSDictionary *item = self.sections[path.section][@"items"][path.row];
+    if (item[@"choices"]) return [self pickerCellForItem:item];
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
     UIListContentConfiguration *content = cell.defaultContentConfiguration;
     content.text = item[@"title"]; content.secondaryText = item[@"subtitle"];
@@ -148,15 +149,87 @@ static void *CompanionMenuContentSizeContext = &CompanionMenuContentSizeContext;
     cell.accessibilityTraits = UIAccessibilityTraitButton | (disabled ? UIAccessibilityTraitNotEnabled : 0) | ([item[@"selected"] boolValue] ? UIAccessibilityTraitSelected : 0);
     return cell;
 }
+- (UITableViewCell *)pickerCellForItem:(NSDictionary *)item {
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    UIButton *picker = [UIButton buttonWithType:UIButtonTypeSystem];
+    NSMutableArray<UIAction *> *actions = [NSMutableArray new];
+    NSString *value = @"Choose";
+    __weak CompanionVNCMenu *weakSelf = self;
+    for (NSDictionary *choice in item[@"choices"]) {
+        UIImage *image = choice[@"image"] ?: [UIImage systemImageNamed:choice[@"symbol"]];
+        UIAction *action = [UIAction actionWithTitle:choice[@"title"] image:image
+            identifier:nil handler:^(UIAction *sender) {
+                [weakSelf finishSelection:choice];
+            }];
+        action.subtitle = choice[@"subtitle"];
+        if ([choice[@"selected"] boolValue]) {
+            action.state = UIMenuElementStateOn;
+            value = choice[@"title"];
+        }
+        [actions addObject:action];
+    }
+    picker.menu = [UIMenu menuWithChildren:actions];
+    picker.showsMenuAsPrimaryAction = YES;
+    picker.enabled = ![item[@"disabled"] boolValue] && actions.count > 0;
+    picker.accessibilityLabel = item[@"title"];
+    picker.accessibilityValue = value;
+    picker.accessibilityIdentifier = [@"session-menu-" stringByAppendingString:item[@"kind"]];
+    cell.isAccessibilityElement = NO;
+    cell.accessibilityElements = @[picker];
+
+    // The entire row is one control. Let UIKit stack the value below the label
+    // on narrow popovers and at accessibility text sizes.
+    UIListContentConfiguration *content = UIListContentConfiguration.valueCellConfiguration;
+    content.text = item[@"title"];
+    content.secondaryText = value;
+    content.textProperties.numberOfLines = 0;
+    content.secondaryTextProperties.numberOfLines = 0;
+    content.textProperties.color = picker.enabled ? UIColor.labelColor : UIColor.tertiaryLabelColor;
+    content.secondaryTextProperties.color = picker.enabled ? UIColor.systemBlueColor : UIColor.tertiaryLabelColor;
+    content.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(10, 0, 10, 0);
+    content.axesPreservingSuperviewLayoutMargins = 0;
+    UIListContentView *label = [[UIListContentView alloc] initWithConfiguration:content];
+    label.userInteractionEnabled = NO;
+    UIImageView *indicator = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.up.chevron.down"]];
+    indicator.preferredSymbolConfiguration = [UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleFootnote];
+    indicator.tintColor = content.secondaryTextProperties.color;
+    // When UIKit stacks the value, the text view must absorb the extra width.
+    indicator.contentMode = UIViewContentModeScaleAspectFit;
+    [indicator setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [indicator setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [cell.contentView addSubview:picker];
+    [picker addSubview:label];
+    [picker addSubview:indicator];
+    picker.translatesAutoresizingMaskIntoConstraints = label.translatesAutoresizingMaskIntoConstraints = indicator.translatesAutoresizingMaskIntoConstraints = NO;
+    UILayoutGuide *margins = cell.contentView.layoutMarginsGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [picker.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor],
+        [picker.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor],
+        [picker.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor],
+        [picker.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor],
+        [picker.heightAnchor constraintGreaterThanOrEqualToConstant:44],
+        [label.leadingAnchor constraintEqualToAnchor:margins.leadingAnchor constant:40],
+        [label.topAnchor constraintEqualToAnchor:picker.topAnchor],
+        [label.bottomAnchor constraintEqualToAnchor:picker.bottomAnchor],
+        [label.trailingAnchor constraintEqualToAnchor:indicator.leadingAnchor constant:-6],
+        [indicator.trailingAnchor constraintEqualToAnchor:margins.trailingAnchor],
+        [indicator.centerYAnchor constraintEqualToAnchor:picker.centerYAnchor]
+    ]];
+    return cell;
+}
+- (void)finishSelection:(NSDictionary *)item {
+    void (^handler)(NSDictionary *) = self.selectionHandler;
+    [self dismissViewControllerAnimated:YES completion:^{ if (handler) handler(item); }];
+}
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
     NSDictionary *item = self.sections[path.section][@"items"][path.row];
-    if ([item[@"disabled"] boolValue]) { [tableView deselectRowAtIndexPath:path animated:NO]; return; }
-    void (^handler)(NSDictionary *) = self.selectionHandler;
+    if (item[@"choices"] || [item[@"disabled"] boolValue]) { [tableView deselectRowAtIndexPath:path animated:NO]; return; }
     if ([item[@"push"] boolValue]) {
         [tableView deselectRowAtIndexPath:path animated:YES];
-        if (handler) handler(item);
+        if (self.selectionHandler) self.selectionHandler(item);
         return;
     }
-    [self dismissViewControllerAnimated:YES completion:^{ if (handler) handler(item); }];
+    [self finishSelection:item];
 }
 @end

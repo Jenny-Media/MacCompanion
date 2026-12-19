@@ -7,7 +7,13 @@ typedef NSImage CompanionVNCImage;
 typedef UIImage CompanionVNCImage;
 #endif
 
+#if TARGET_OS_IOS
+/// Viewer contract for one desktop attempt. Only the Standard adapter takes
+/// ownership of the SSH-forwarded socket. Other adapters own their startup.
+@protocol CompanionDesktopSession <NSObject>
+#else
 @interface CompanionVNCSession : NSObject
+#endif
 @property(nonatomic, copy) void (^frameHandler)(CompanionVNCImage *image);
 /// A newly received host observation, never an acknowledgement of local input.
 @property(nonatomic, copy) void (^cursorHandler)(CompanionVNCImage *image, CGPoint hotspot, CGPoint position, BOOL positionKnown);
@@ -71,9 +77,6 @@ typedef UIImage CompanionVNCImage;
 /// Brief inactivity releases held input without resetting an established baseline.
 - (void)suspendInputForInterruption;
 - (void)resumeInputAfterInterruption;
-- (void)connectSocket:(int)socket username:(NSString *)username password:(NSString *)password;
-- (void)connectHost:(NSString *)host username:(NSString *)username password:(NSString *)password;
-- (void)connectAddresses:(NSArray<NSString *> *)addresses port:(NSInteger)port username:(NSString *)username password:(NSString *)password;
 - (void)stop;
 - (void)pointerX:(NSInteger)x y:(NSInteger)y mask:(NSInteger)mask;
 - (void)key:(uint32_t)key down:(BOOL)down;
@@ -101,4 +104,21 @@ typedef UIImage CompanionVNCImage;
 #endif
 - (void)viewChanged;
 
+#if TARGET_OS_IOS
+@end
+
+@interface CompanionVNCSession : NSObject <CompanionDesktopSession>
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+@property(nonatomic, readonly) BOOL awaitingMirrorGreeting;
+/// Optional admission check for a protected-to-Standard handoff. Invoked
+/// on main, with no session lock held, before releasing the login to ARD.
+@property(atomic, copy, nullable) BOOL (^authorizeFallbackLogin)(void);
+/// One-shot Mirror handoff only. Called on main for a greeting EOF. The
+/// owner must verify the forwarded stream and reply once with a new fd or -1.
+@property(atomic, copy, nullable) void (^mirrorGreetingClosed)(void (^ _Nonnull resume)(int));
+#endif
+#endif
+- (void)connectSocket:(int)socket username:(NSString *)username password:(NSString *)password;
+- (void)connectHost:(NSString *)host username:(NSString *)username password:(NSString *)password;
+- (void)connectAddresses:(NSArray<NSString *> *)addresses port:(NSInteger)port username:(NSString *)username password:(NSString *)password;
 @end

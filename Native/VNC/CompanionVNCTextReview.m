@@ -775,7 +775,7 @@
 - (void)retireForBackground:(NSNotification *)notification { [self returnToDesktop]; }
 - (void)invalidate {
     if (self.invalidated) return; self.invalidated = YES; self.automaticGeneration++;
-    [self.nativeSelection invalidate]; [self cancelRecognition]; [self.view endEditing:YES];
+    [self.nativeSelection invalidate]; [self cancelRecognition]; [self.viewIfLoaded endEditing:YES];
     [self closeReview]; self.editor.delegate = nil;
     self.snapshot = nil; [self.crop clear]; self.preview.image = nil; self.editor.text = @"";
     self.hasNativeReview = NO;

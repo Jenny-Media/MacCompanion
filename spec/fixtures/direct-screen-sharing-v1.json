@@ -452,6 +452,10 @@
     "maximumAddresses": 8,
     "defaultPort": 5900,
     "multipleAddressPhaseMilliseconds": 2000,
+    "finalAddressPhaseMilliseconds": 8000,
+    "preferredLocalLookupMilliseconds": 5000,
+    "preferredLocalTCPMilliseconds": 4000,
+    "reservedPerFallbackMilliseconds": 2000,
     "totalMilliseconds": 16000,
     "fallbackAfterTCPFailure": true,
     "fallbackAfterAuthenticationFailure": false
@@ -1515,6 +1519,17 @@
       "keyValid": false
     }
   ],
+  "desktopCopySummary": {
+    "macName": "Studio Mac",
+    "username": "alex",
+    "addresses": ["studio.local", "192.0.2.12"],
+    "peerIP": "192.0.2.31",
+    "commonLines": ["Mac: Studio Mac", "Username: alex", "Fallback 1: 192.0.2.12"],
+    "connectedLines": ["In use: studio.local", "IP: 192.0.2.31", "SSH identity verified"],
+    "failedLines": ["Stage 7", "Reason: Mac login wasn’t accepted"],
+    "startupTimeoutReasons": ["Waiting for the display layout timed out.", "The display size didn’t match the image size in time.", "No desktop pixels arrived in time.", "The desktop image didn’t finish loading in time.", "The complete desktop image wasn’t displayed in time."],
+    "excludedFields": ["Password", "Private key", "Token", "Fingerprint"]
+  },
   "errorRecovery": {
     "classifyVendorText": false,
     "replayInput": false,
@@ -2826,6 +2841,17 @@
     "sourceReadRequiresOwnQueueBelowHighWatermark": true,
     "sourceReadRequiresDestinationWritable": true,
     "reversePendingWritesBlockSourceRead": false,
+    "ownership": {
+      "verifiedParents": 1,
+      "maximumConcurrentDesktopChannels": 1,
+      "sequentialDesktopChannels": 2,
+      "sftpBorrowSurvivesChildClose": true,
+      "watchdogAllowsReplacement": false,
+      "staleChildMayCloseParent": false,
+      "preserveSelectedLabel": true,
+      "numericPeerBeforeSocketTransfer": true,
+      "keyOnlyRequest": [33, 0, 0, 0, 10, 1, 0, 82, 83, 65, 49, 0, 0, 0, 0]
+    },
     "retirement": {
       "sendForwardedEOFBeforeParentClose": true,
       "awaitRemoteChannelClosure": true,
@@ -3737,6 +3763,18 @@
       "initialMode": "area"
     }
   ],
+  "copyTextDisconnectCases": {
+    "pending": {
+      "retainSnapshot": false,
+      "deferRecovery": false,
+      "allowLatePresentation": false
+    },
+    "open": {
+      "retainSnapshot": true,
+      "deferRecovery": true,
+      "discardOnBack": true
+    }
+  },
   "copyTextReturnCases": [
     {
       "name": "live owner returns without full refresh",
@@ -3888,6 +3926,35 @@
         "orphan"
       ]
     }
+  ],
+  "savedRouteCases": [
+    {"lookup": ["missing", "answer"], "hosts": 1, "lookups": 2, "tried": 1, "index": 0},
+    {"lookup": ["temporary", "answer"], "hosts": 1, "lookups": 2, "tried": 1, "index": 0},
+    {"lookup": ["missing", "missing"], "hosts": 1, "lookups": 2, "tried": 1, "index": -1, "failure": 10},
+    {"lookup": ["public"], "hosts": 1, "lookups": 1, "tried": 1, "index": -1, "failure": 10},
+    {"lookup": ["cancel"], "hosts": 1, "lookups": 1, "tried": 1, "index": -1, "failure": 10},
+    {"lookup": ["missing", "answer"], "hosts": 2, "lookups": 2, "tried": 1, "index": 0},
+    {"lookup": ["temporary", "answer"], "hosts": 2, "lookups": 2, "tried": 1, "index": 0},
+    {"lookup": ["missing", "missing", "answer"], "hosts": 2, "lookups": 3, "tried": 2, "index": 1},
+    {"lookup": ["lateMiss", "answer"], "hosts": 2, "lookups": 2, "tried": 1, "index": 0},
+    {"lookup": ["slowAnswer"], "preferred":"SYNTHETIC.LOCAL.", "hosts": 2, "lookups": 1, "tried": 1, "index": 0, "elapsedMS": [3000], "outcomes": ["connected"]},
+    {"lookup": ["tooLate", "answer"], "hosts": 2, "lookups": 2, "tried": 2, "index": 1, "elapsedMS": [5000, 0], "outcomes": ["lookupTimeout", "connected"]},
+    {"lookup": ["dualStack"], "hosts": 2, "lookups": 1, "tried": 1, "index": 0, "elapsedMS": [3500], "outcomes": ["connected"]},
+    {"lookup": ["slow", "answer"], "hosts": 2, "lookups": 2, "tried": 2, "index": 1, "elapsedMS": [5500, 0], "outcomes": ["tcpTimeout", "connected"]},
+    {"lookup": ["missing", "missing", "slowAnswer"], "hosts": 2, "lookups": 3, "tried": 2, "index": 1, "elapsedMS": [300, 3000], "outcomes": ["notFound", "connected"]},
+    {"lookup": ["refused", "delayedTCP"], "hosts": 2, "lookups": 2, "tried": 2, "index": 1, "elapsedMS": [0, 2700], "outcomes": ["refused", "connected"]},
+    {"lookup": ["refused", "delayedTCP", "answer"], "hosts": 3, "lookups": 3, "tried": 3, "index": 2, "elapsedMS": [0, 2000, 0], "outcomes": ["refused", "tcpTimeout", "connected"]},
+    {"lookup": ["refused", "slow"], "hosts": 2, "lookups": 2, "tried": 2, "index": -1, "failure": 11, "elapsedMS": [0, 9500], "outcomes": ["refused", "tcpTimeout"]},
+    {"lookup": ["slow", "slow", "slow"], "hosts": 3, "lookups": 3, "tried": 3, "index": -1, "failure": 11, "elapsedMS": [5500, 3500, 7000], "outcomes": ["tcpTimeout", "tcpTimeout", "tcpTimeout"]},
+    {"lookup": ["slow", "slow", "tooLate"], "hosts": 3, "lookups": 3, "tried": 3, "index": -1, "failure": 11, "outcomes": ["tcpTimeout", "tcpTimeout", "lookupTimeout"]},
+    {"lookup": ["refused", "missing"], "hosts": 2, "lookups": 2, "tried": 2, "index": -1, "failure": 11, "outcomes": ["refused", "notFound"]},
+    {"lookup": ["missing", "missing", "unreachable"], "hosts": 2, "lookups": 3, "tried": 2, "index": -1, "failure": 11, "outcomes": ["notFound", "unreachable"]},
+    {"lookup": ["denied", "public"], "hosts": 2, "lookups": 2, "tried": 2, "index": -1, "failure": 11, "outcomes": ["denied", "excluded"]},
+    {"lookup": ["missing", "answer"], "preferred": "synthetic.invalid", "hosts": 2, "lookups": 2, "tried": 2, "index": 1},
+    {"lookup": ["public", "answer"], "hosts": 2, "lookups": 2, "tried": 2, "index": 1},
+    {"lookup": ["temporary", "cancel"], "hosts": 2, "lookups": 2, "tried": 1, "index": -1, "failure": 10},
+    {"lookup": ["answer"], "hosts": 2, "lookups": 1, "tried": 1, "index": 0},
+    {"lookup": ["slow", "slow", "slow", "slow", "slow", "slow", "slow", "answer"], "hosts": 8, "lookups": 8, "tried": 8, "index": 7}
   ],
   "resolvedAddressFallbackCases": [
     {

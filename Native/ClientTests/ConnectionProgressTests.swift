@@ -5,6 +5,21 @@ import XCTest
 @testable import Mac_Companion
 
 @MainActor final class ConnectionProgressTests: XCTestCase {
+    func testFastLookupFailuresKeepEverySavedAttemptUntilRetry() async {
+        let addresses = (1...8).map { "192.0.2.\($0)" } // Filtered locally before TCP.
+        let progress = DirectConnectionProgressState()
+        let (fd, failure, _) = await connectDirectSocket(addresses: addresses, port: 22, cancelled: { false },
+            registerSocket: { _ in false }, report: { progress.recordRoute($0, outcome: $1, elapsedMS: $2) },
+            attemptingAddress: { progress.recordRouteAddress($0) })
+        XCTAssertEqual(fd, -1)
+        XCTAssertEqual(failure, 10)
+        XCTAssertEqual(progress.attemptedAddresses, addresses)
+        XCTAssertEqual(progress.routeReports.count, 8)
+        XCTAssertTrue(progress.routeReports.values.allSatisfy { $0.outcome == .excluded && $0.elapsedMS >= 0 })
+        progress.begin(waitingForDisplays: false)
+        XCTAssertTrue(progress.attemptedAddresses.isEmpty)
+        XCTAssertTrue(progress.routeReports.isEmpty)
+    }
     func testSocketProgressReportsEachAttemptBeforeReturningTheFallback() async throws {
         let probe = FilesDirectoryTestProbe()
         let listener = try await filesDirectoryTestServer(probe: probe)
@@ -13,14 +28,30 @@ import XCTest
         let addresses = ["127.0.0.2", "127.0.0.1"]
         let reported = DispatchSemaphore(value: 0)
         var attempts: [String] = []
+        var reports: [DirectRouteReport] = []
         let (fd, _, index) = await connectDirectSocket(addresses: addresses, port: port, cancelled: { false },
-            registerSocket: { fd in fd < 0 || reported.wait(timeout: .now() + 2) == .success }, attemptingAddress: { address in
+            registerSocket: { fd in fd < 0 || reported.wait(timeout: .now() + 2) == .success },
+            report: { address, outcome, ms in
+                XCTAssertEqual(attempts.last, address)
+                XCTAssertGreaterThanOrEqual(ms, 0)
+                reports.append(DirectRouteReport(outcome: outcome, elapsedMS: ms))
+            }, attemptingAddress: { address in
                 attempts.append(address)
                 reported.signal()
             })
         if fd >= 0 { Darwin.close(fd) }
         XCTAssertGreaterThanOrEqual(fd, 0)
         XCTAssertEqual(attempts, addresses)
+        XCTAssertEqual(reports.count, 2)
+        let first = try XCTUnwrap(reports.first)
+        // The unused loopback address can silently drop the SYN or refuse it.
+        // DirectAddressFallbackQA checks each error mapping deterministically.
+        if first.outcome == .timedOut {
+            XCTAssertGreaterThanOrEqual(first.elapsedMS, 2_000)
+        } else {
+            XCTAssertEqual(first.outcome, .refused, first.detail)
+        }
+        XCTAssertEqual(reports.last?.outcome, .connected)
         XCTAssertEqual(index, 1)
     }
 

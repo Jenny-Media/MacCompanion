@@ -64,7 +64,11 @@ struct VNCQuickAction: Codable, Identifiable, Equatable, Sendable {
     var modifiers: [UInt32] = []
     var text = ""
     var isCustom: Bool { kind == .shortcut || kind == .text }
-    var displayTitle: String { kind == .fit ? "Fit to Window" : title }
+    var displayTitle: String {
+        // Preserve the original stored title for legacy default matching.
+        if kind == .mode && title == "Mouse Mode" { return "Pointer Mode" }
+        return kind == .fit ? "Fit to Window" : title
+    }
     static func canAddCustom(to actions: [Self]) -> Bool {
         actions.count < maximumCount && actions.filter(\.isCustom).count < maximumCustomCount
     }
@@ -291,6 +295,28 @@ struct VNCQuickAction: Codable, Identifiable, Equatable, Sendable {
             VNCSessionPreferences.setVerifiedVirtualDesktopSize(verified, pixels: verifiedPixels?.size ?? .zero, mac: id)
         }
     }
+    // No cloud change notification. Inheriting Macs resolve this value at use time.
+    static let appShortcutsKey = "my-macs-shortcut-defaults-v1"
+    static func appShortcuts(from data: Data?) -> DirectMacShortcuts {
+        guard let data, let value = try? JSONDecoder().decode(DirectMacShortcuts.self, from: data),
+              value.isValid else { return .init() }
+        return value
+    }
+    static var appShortcuts: DirectMacShortcuts {
+        get { appShortcuts(from: UserDefaults.standard.data(forKey: appShortcutsKey)) }
+        set {
+            guard newValue.isValid, let data = try? JSONEncoder().encode(newValue) else { return }
+            UserDefaults.standard.set(data, forKey: appShortcutsKey)
+        }
+    }
+    static func customShortcuts(_ mac: DirectMacRecordV1) -> DirectMacShortcuts? {
+        displayShortcuts(mac.id).customization(for: mac)
+    }
+    static func useAppShortcuts(for macs: [DirectMacRecordV1]) {
+        for mac in macs where customShortcuts(mac) != nil {
+            setDisplayShortcuts(.init(usesAppDefaults: true), mac: mac.id)
+        }
+    }
     static func displayShortcutsKey(_ id: UUID) -> String { prefix(id) + "display-shortcuts" }
     static func displayShortcuts(from data: Data?) -> DirectMacDisplayShortcuts {
         guard let data, let shortcuts = try? JSONDecoder().decode(DirectMacDisplayShortcuts.self, from: data)
@@ -423,9 +449,11 @@ struct VNCPointerSettings: View {
             if macID != nil {
                 Section {
                     if mode == .desktop {
-                        Picker("Interaction", selection: $trackpad) {
-                            Text("Pointer").tag(false); Text("Trackpad").tag(true)
-                        }.accessibilityIdentifier("remote-interaction-mode")
+                        Picker("Pointer Mode", selection: $trackpad) {
+                            Label("Pointer", systemImage: "cursorarrow").tag(false)
+                            Label("Trackpad", systemImage: "cursorarrow.motionlines").tag(true)
+                        }.accessibilityValue(trackpad ? "Trackpad" : "Pointer")
+                            .accessibilityIdentifier("remote-interaction-mode")
                     }
                     LabeledContent("Pointer Speed", value: speed.formatted(.number.precision(.fractionLength(1))))
                     Slider(value: $speed, in: 0.5...3, step: 0.1).accessibilityLabel("Pointer Speed")

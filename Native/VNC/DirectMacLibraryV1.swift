@@ -339,8 +339,11 @@ enum DesktopCredentialStoreV1 {
         // Login/trust may have waited while cloud sync or trial expiry changed
         // the admission checked when Quick Connect first opened.
         guard readable, pro.canAddMac(count: macs.count) else { return false }
-        return save(id: mac.id, name: mac.name, addresses: mac.addresses, port: mac.port, sshPort: mac.sshPort,
-            usesAutomaticName: mac.usesAutomaticName, preferredConnection: connection)
+        guard save(id: mac.id, name: mac.name, addresses: mac.addresses, port: mac.port, sshPort: mac.sshPort,
+                   usesAutomaticName: mac.usesAutomaticName, preferredConnection: connection) else { return false }
+        // Retain Quick Connect's chosen destination without making it a My Macs override.
+        VNCSessionPreferences.setDisplayShortcuts(.init(usesAppDefaults: true), mac: mac.id)
+        return true
     }
     #endif
     func updateDetectedMetadata(_ identities: [DirectMacDetectedIdentity]) {
@@ -491,6 +494,7 @@ struct DirectMacSessionSelection: Identifiable {
     var temporary = false
     #if os(iOS)
     var displayMode: DirectDesktopLaunchMode?
+    var quickDesktopPreset: Int?
     #endif
 }
 
@@ -505,7 +509,7 @@ struct DirectMacLibraryRootV1: View {
     private let accessTimeout: Duration
     private enum LibraryAction {
         case edit(DirectMacRecordV1?)
-        case open(DirectMacRecordV1, DirectMacConnection, Bool, displayMode: DirectDesktopLaunchMode? = nil)
+        case open(DirectMacRecordV1, DirectMacConnection, Bool, displayMode: DirectDesktopLaunchMode? = nil, quickDesktopPreset: Int? = nil)
         case connect(DirectQuickConnectRequest)
     }
     private struct PendingAccess { let id = UUID(); let action: LibraryAction }
@@ -695,7 +699,7 @@ struct DirectMacLibraryRootV1: View {
             .onChange(of: library.macs.map(\.id)) { _, ids in
                 updateTemporaryCleanup()
                 guard let pending = pendingAccess else { return }
-                if case .open(let mac, _, _, _) = pending.action, !ids.contains(mac.id) { cancelAccess() }
+                if case .open(let mac, _, _, _, _) = pending.action, !ids.contains(mac.id) { cancelAccess() }
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
@@ -736,6 +740,7 @@ struct DirectMacLibraryRootV1: View {
                     case .desktop, .trackpad:
                         DirectDesktopSessionView(mac: selection.mac, inputOnly: selection.connection.inputOnly,
                             autoConnect: selection.autoConnect, displayMode: selection.displayMode,
+                            quickDesktopPreset: selection.quickDesktopPreset,
                             connectionMacNames: library.macs.map(\.name), libraryURL: library.storageURL,
                             connectionPanel: connectionPanel, loginRetentionAllowed: !selection.temporary || selection.saveAfterConnect,
                             connectionEstablished: { saveConnectedMac(selection) }, showMacs: { endSession(selection) })
@@ -771,7 +776,10 @@ struct DirectMacLibraryRootV1: View {
         guard session?.id == selection.id else { return false }
         if library.macs.contains(where: { $0.id == selection.mac.id }) { return true }
         guard selection.saveAfterConnect, library.readable else { return false }
-        return library.saveQuickConnection(selection.mac, connection: selection.connection, pro: pro)
+        guard library.saveQuickConnection(selection.mac, connection: selection.connection, pro: pro) else { return false }
+        // A Mirror launch has no virtual resize callback. Save it only after the new Mac is saved.
+        if selection.quickDesktopPreset == 0 { VNCSessionPreferences.setDesktopSize(0, mac: selection.mac.id) }
+        return true
     }
     private func endSession(_ selection: DirectMacSessionSelection) {
         guard session?.id == selection.id else { return }
@@ -849,25 +857,28 @@ struct DirectMacLibraryRootV1: View {
         case .connect(let proposal):
             guard library.readable, session == nil else { return true }
             if let current = library.macs.first(where: { $0.id == proposal.mac.id }) {
-                return performIfResolved(.open(current, proposal.connection, true))
+                // Like a My Macs shortcut, an explicit mode here preserves the Mac’s default mode.
+                let mode = proposal.desktopPreset.map { $0 == 0 ? DirectDesktopLaunchMode.mirror : .virtual }
+                return performIfResolved(.open(current, proposal.connection, true, displayMode: mode,
+                                               quickDesktopPreset: proposal.desktopPreset))
             }
             if pro.canAddMac(count: library.macs.count) {
                 library.discovery.stop(); quickConnect = false
                 CompanionVNCPlayInterfaceFeedback("open")
                 DirectTemporaryMacCleanup.shared.begin(proposal.mac.id)
                 session = DirectMacSessionSelection(mac: proposal.mac, connection: proposal.connection,
-                    saveAfterConnect: proposal.saveMac, temporary: true)
+                    saveAfterConnect: proposal.saveMac, temporary: true, quickDesktopPreset: proposal.desktopPreset)
                 return true
             }
             guard pro.ready else { return false }
             connectionPanel.presentSecondary(UIHostingController(rootView: DirectProView().directAppearance()))
-        case .open(let mac, let connection, let autoConnect, let displayMode):
+        case .open(let mac, let connection, let autoConnect, let displayMode, let quickDesktopPreset):
             guard let current = library.macs.first(where: { $0.id == mac.id }) else { return true }
             if pro.canUseMac(mac.id, among: library.macs.map(\.id)) {
                 CompanionVNCPlayInterfaceFeedback("open")
                 quickConnect = false; library.discovery.stop()
                 session = DirectMacSessionSelection(mac: current, connection: connection, autoConnect: autoConnect,
-                    displayMode: displayMode); return true
+                    displayMode: displayMode, quickDesktopPreset: quickDesktopPreset); return true
             }
             guard pro.ready else { return false }
             if quickConnect { connectionPanel.presentSecondary(UIHostingController(rootView: DirectProView().directAppearance())) }
@@ -886,9 +897,8 @@ struct DirectMacEditorV1: View {
     private struct Draft: Identifiable { let id = UUID(); var address: String }
     @State private var name: String
     @State private var usesAutomaticName: Bool
-    @State private var tapAction: DirectMacLaunchAction
-    @State private var swipeLeft: DirectMacLaunchAction
-    @State private var swipeRight: DirectMacLaunchAction
+    @State private var customShortcuts: DirectMacShortcuts?
+    @State private var originalShortcuts: DirectMacShortcuts?
     @State private var desktopSize: Int
     @State private var virtualDesktopSize: Int
     @State private var credentialAction: CredentialAction?
@@ -925,14 +935,12 @@ struct DirectMacEditorV1: View {
         self.mac = mac; self.library = library
         _name = State(initialValue: mac?.name ?? "My Mac")
         _usesAutomaticName = State(initialValue: mac?.usesAutomaticName ?? true)
-        let shortcuts = mac.map { VNCSessionPreferences.displayShortcuts($0.id) } ?? .init()
-        _tapAction = State(initialValue: .init(.init(connection: mac?.preferredConnection ?? .desktop), displayMode: shortcuts.tap))
-        _swipeLeft = State(initialValue: .init(mac?.swipeLeft ?? .terminal, displayMode: shortcuts.left))
-        _swipeRight = State(initialValue: .init(mac?.swipeRight ?? .trackpad, displayMode: shortcuts.right))
-        let storedSize = mac.map { VNCSessionPreferences.desktopSize($0.id) } ?? 2
-        let requestedSize = mac.flatMap { VNCSessionPreferences.requestedDeviceDesktopSize($0.id) }
-        _desktopSize = State(initialValue: storedSize == 0 ? 0 : requestedSize ?? storedSize)
-        _virtualDesktopSize = State(initialValue: requestedSize ?? mac.map { VNCSessionPreferences.virtualDesktopSize($0.id) } ?? 2)
+        let shortcuts = mac.flatMap { VNCSessionPreferences.customShortcuts($0) }
+        _customShortcuts = State(initialValue: shortcuts)
+        _originalShortcuts = State(initialValue: shortcuts)
+        let display = DirectDesktopDisplayDraft(macID: mac?.id)
+        _desktopSize = State(initialValue: display.selection)
+        _virtualDesktopSize = State(initialValue: display.virtualSize)
         _addresses = State(initialValue: (mac?.addresses ?? [""]).map { Draft(address: $0) })
         _sshPort = State(initialValue: mac.map { $0.sshPort == 22 ? "" : String($0.sshPort) } ?? "")
         _port = State(initialValue: mac.map { $0.port == 5900 ? "" : String($0.port) } ?? "")
@@ -1013,7 +1021,7 @@ struct DirectMacEditorV1: View {
                         Text("Use a name from 1 to 80 characters, without control characters.").font(.footnote).foregroundStyle(.secondary)
                     }
                 }
-                DirectMacShortcutsSection { sshSheet = .shortcuts }
+                DirectMacShortcutsSection(inherits: customShortcuts == nil) { sshSheet = .shortcuts }
                 DirectDesktopDisplaySection(selection: $desktopSize, virtualSize: $virtualDesktopSize)
                 if discoveryKey != nil {
                     Section {
@@ -1060,7 +1068,7 @@ struct DirectMacEditorV1: View {
                 switch selection {
                 case .shortcuts:
                     DirectMacShortcutsSheet(macName: name, family: mac?.family ?? .unknown,
-                                            tap: $tapAction, swipeLeft: $swipeLeft, swipeRight: $swipeRight)
+                                            displayMode: desktopSize == 0 ? .mirror : .virtual, custom: $customShortcuts)
                         .dynamicTypeSize(dynamicTypeSize)
                 case .keys(let mac): TerminalKeySettings(mac: mac)
                 case .install(let mac): TerminalKeyInstallView(mac: mac, changed: { refreshSelectedKey() })
@@ -1095,14 +1103,17 @@ struct DirectMacEditorV1: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
                         if mac == nil && !DirectProAccess.shared.canAddMac(count: library.macs.count) { sshSheet = .pro; return }
+                        let changed = customShortcuts != originalShortcuts
+                        let edits = changed ? customShortcuts : nil
                         if let resolvedPort, library.save(id: mac?.id, name: name, addresses: addresses.map(\.address),
                             port: resolvedPort, sshPort: resolvedSSHPort, usesAutomaticName: usesAutomaticName,
-                            preferredConnection: tapAction.fallback.connection, swipeLeft: swipeLeft.fallback,
-                            swipeRight: swipeRight.fallback, requiresExisting: mac != nil) {
+                            preferredConnection: edits?.tap.fallback.connection, swipeLeft: edits?.left.first.fallback,
+                            swipeRight: edits?.right.first.fallback, requiresExisting: mac != nil) {
                             if let id = mac?.id ?? library.macs.last?.id {
                                 VNCSessionPreferences.saveEditedDesktopSize(desktopSize, virtualSize: virtualDesktopSize, mac: id)
-                                VNCSessionPreferences.setDisplayShortcuts(
-                                    .init(tap: tapAction.displayMode, left: swipeLeft.displayMode, right: swipeRight.displayMode), mac: id)
+                                if changed {
+                                    VNCSessionPreferences.setDisplayShortcuts(edits?.localOverrides ?? .init(usesAppDefaults: true), mac: id)
+                                }
                             }
                             CompanionVNCPlayInterfaceFeedback("success"); startAutomaticDiscovery(); dismiss()
                         }
@@ -1137,7 +1148,7 @@ struct DirectSessionSettingsV1: View {
     @AppStorage(VNCSessionActivityController.preferenceKey) private var showSession = true
     @AppStorage(CompanionVNCControlsHapticsPreference) private var controlsHaptics = true
     @State private var lock = DirectAppLockV1.shared
-    private enum SettingsSheet: String, Identifiable { case pro, desktop, terminal, trackpad, help; var id: String { rawValue } }
+    private enum SettingsSheet: String, Identifiable { case pro, desktop, terminal, trackpad, help, shortcuts; var id: String { rawValue } }
     @State private var settingsSheet: SettingsSheet?
     @Environment(DirectAppearanceV1.self) private var appearance
     var body: some View {
@@ -1147,6 +1158,9 @@ struct DirectSessionSettingsV1: View {
                     NavigationLink { general.navigationTitle("Appearance") } label: { Label("Appearance", systemImage: "circle.lefthalf.filled") }
                         .accessibilityIdentifier("settings-appearance")
                     NavigationLink { controls.navigationTitle("Controls") } label: { Label("Controls", systemImage: "slider.horizontal.3") }
+                    Button { settingsSheet = .shortcuts } label: {
+                        DirectSettingsRow(title: "My Macs Shortcuts", symbol: "hand.tap")
+                    }.accessibilityIdentifier("settings-mac-shortcuts")
                     NavigationLink { TerminalKeySettings(embedded: true) } label: { Label("SSH Keys", systemImage: "key") }.accessibilityIdentifier("settings-ssh-keys")
                     NavigationLink { sync.navigationTitle("Sync & Security") } label: { Label("Sync & Security", systemImage: "lock.shield") }
                         .accessibilityIdentifier("settings-sync")
@@ -1170,6 +1184,7 @@ struct DirectSessionSettingsV1: View {
             .sheet(item: $settingsSheet) { selection in
                 Group {
                     switch selection {
+                    case .shortcuts: DirectAppShortcutsSheet(library: library ?? DirectMacLibraryV1())
                     case .pro: DirectProView()
                     case .desktop: VNCInputSettings(mode: .desktop)
                     case .terminal:
@@ -1194,8 +1209,8 @@ struct DirectSessionSettingsV1: View {
                     ForEach(DirectAppAppearance.allCases) { Text($0.title).tag($0) }
                 }.accessibilityIdentifier("app-appearance")
                 Picker("Terminal Colors", selection: Binding(get: { appearance.terminal }, set: { appearance.terminal = $0 })) {
-                    ForEach(DirectTerminalAppearance.allCases) { Text($0.title).tag($0) }
-                }.accessibilityIdentifier("terminal-appearance")
+                    ForEach(DirectTerminalAppearance.allCases) { Label($0.title, systemImage: $0.symbol).tag($0) }
+                }.accessibilityValue(Text(appearance.terminal.title)).accessibilityIdentifier("terminal-appearance")
             }
         }.navigationBarTitleDisplayMode(.inline)
     }
@@ -1229,6 +1244,7 @@ struct DirectSessionSettingsV1: View {
 struct DirectMacListRowLabel: View {
     let mac: DirectMacRecordV1
     let connectionSummary: String
+    let tapAction: DirectMacLaunchAction
     @ScaledMetric(relativeTo: .title2) private var hardwareIconSize = 22
     @ScaledMetric(relativeTo: .title2) private var badgeSize = 44
 
@@ -1243,7 +1259,7 @@ struct DirectMacListRowLabel: View {
         Label {
             Text(connectionSummary).fixedSize(horizontal: false, vertical: true)
         } icon: {
-            Image(systemName: mac.preferredConnection == .desktop ? "display" : mac.preferredConnection.symbol)
+            Image(systemName: tapAction == .desktop ? "display" : tapAction.symbol)
                 .accessibilityHidden(true)
         }.labelStyle(.titleAndIcon).font(.caption).foregroundStyle(.secondary)
     }

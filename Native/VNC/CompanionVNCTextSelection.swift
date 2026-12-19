@@ -27,8 +27,6 @@ final class CompanionVNCTextSelection: NSObject, ImageAnalysisInteractionDelegat
         interaction.delegate = self
         interaction.preferredInteractionTypes = .textSelection
         interaction.allowLongPressForDataDetectorsInTextMode = false
-        // The screen is already in an explicit text-selection tool.
-        interaction.selectableItemsHighlighted = true
         interaction.isSupplementaryInterfaceHidden = true
         imageView.isUserInteractionEnabled = true
         imageView.addInteraction(interaction)
@@ -57,14 +55,18 @@ final class CompanionVNCTextSelection: NSObject, ImageAnalysisInteractionDelegat
             // Activate selection after installing analysis; setting the type only
             // before analysis can leave UIKit with no active interaction types.
             self.interaction.preferredInteractionTypes = .textSelection
-            self.interaction.selectableItemsHighlighted = true
-            completion(bounded?.hasResults(for: .text) == true)
+            // VisionKit computes highlight geometry from the installed
+            // analysis. Before results exist that transform can be invalid.
+            let found = bounded?.hasResults(for: .text) == true
+            if found { self.interaction.selectableItemsHighlighted = true }
+            completion(found)
         }
     }
 
     @objc func cancel() {
         generation &+= 1
         task?.cancel()
+        if interaction.selectableItemsHighlighted { interaction.selectableItemsHighlighted = false }
         interaction.resetTextSelection()
         interaction.analysis = nil
     }
