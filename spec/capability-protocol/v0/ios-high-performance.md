@@ -341,10 +341,9 @@ positive evidence for each category. A generic timeout, dark pixels, unknown
 failure, partial handshake or ambiguous session decision is insufficient.
 Bound the no-media interval from protected configuration and UDP readiness.
 Give authenticated decode and display progress their own bounded interval.
-For a fresh local trial, time the current SSH reference exchange. After UDP
-readiness allow one second plus twice that elapsed time, capped at 1.5 seconds,
-for initial capture. Use the full 1.5 seconds if timing is unavailable. Never
-reuse a measurement across attempts. If the staged device trial has received
+For a fresh device trial, allow three seconds from UDP readiness for
+initial capture in both Virtual Display and Mirror. The duration of the SSH
+reference exchange does not affect this deadline. If the staged device trial has received
 authenticated audio from the current initial exchange but no video by this
 cutoff, allow five additional seconds once, measured from that cutoff.
 Later audio must never renew the timer. Total silence receives no extension.

@@ -3261,6 +3261,8 @@
       }
     },
     "phoneReplacement": {
+      "initialMediaMilliseconds": 3000,
+      "delayedVideoMilliseconds": 2200,
       "startup": [
         "silent",
         "standardOnly",

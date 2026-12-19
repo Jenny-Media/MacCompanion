@@ -199,6 +199,7 @@ struct PictureVectors: Decodable {
         struct ViewerCursor: Decodable { let cases: [String: [String]] }
         let viewerCursor: ViewerCursor
         struct PhoneReplacement: Decodable {
+            let initialMediaMilliseconds, delayedVideoMilliseconds: Int
             let startup, returning, changing: [String]
         }
         let phoneReplacement: PhoneReplacement

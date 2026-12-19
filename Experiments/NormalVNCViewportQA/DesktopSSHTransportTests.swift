@@ -2813,7 +2813,7 @@ extension DesktopSSHTransportTests {
                                    wake: WakeReply = .silent, liveOffer: LiveOffer? = nil, invalidateFallback: Bool = false,
                                    interruption: StartupInterruption? = nil, mirrorHandoff: MirrorHandoff? = nil,
                                    foldAfterConfirmation: Bool = false, restart: VirtualRestart? = nil,
-                                   stallResize: ResizeStall? = nil) async throws {
+                                   stallResize: ResizeStall? = nil, initialVideoDelay: Duration = .zero) async throws {
         let priorAttempts = retryAfterClose ? 2 : 0
         let interruptedSockets = (0..<priorAttempts).map { _ in PictureDatagrams() }
         let profile = vectors.iosTransportQA.coordinator
@@ -3242,7 +3242,7 @@ extension DesktopSSHTransportTests {
                                              vectors: vectors, startup: video.startup,
                                              peer: peer, tcp: tcp, window: fixture, udp: udp,
                                              replacementRecords: initialPortrait?.records, connectionIndex: priorAttempts,
-                                             replayBeforePicture: phoneTrial)
+                                             replayBeforePicture: phoneTrial, initialVideoDelay: initialVideoDelay)
                         if interruption == .beforeSource {
                             XCTAssertNil(video.startup.confirmedDisplay)
                             XCTAssertTrue(video.startup.coveredCapture)
@@ -3518,6 +3518,12 @@ extension DesktopSSHTransportTests {
                        trial.ready, name)
         let rule = vectors.iosTransportQA.launchMeasurement
         let sample = try XCTUnwrap(state.samples.last)
+        if phoneTrial && name == "silent" {
+            let ready = try XCTUnwrap(sample.offsetsMS[.udpReady])
+            let fallback = try XCTUnwrap(sample.offsetsMS[.fallback])
+            // UDP readiness is marked just after the deadline is armed.
+            XCTAssertGreaterThanOrEqual(fallback - ready, vectors.iosTransportQA.phoneReplacement.initialMediaMilliseconds - 10)
+        }
         let expected = endings?.count ?? (sample.outcome == .highPerformance ? 1 : 0)
         if expected > 0 {
             try await wait("Finished presentation measurement for " + name) { state.intervals.count >= expected }
@@ -3666,15 +3672,9 @@ extension DesktopSSHTransportTests {
         XCTAssertEqual([base[last], base[last + 1], base[last + 2]], [30, 90, 180])
     }
 
-    func testInitialSilenceBudgetUsesOnlyTheCurrentLocalReference() {
+    func testPhoneTrialInitialMediaDeadlineFitsControlRead() {
         let policy = DesktopProtectedLaunch.Policy.phoneTrial { nil }
-        for (sample, expected) in [(0, 1000), (20, 1040), (240, 1480), (250, 1500), (1700, 1500), (-1, 1500)] {
-            XCTAssertEqual(policy.initialMediaBudget(network: .validatedLAN, reference: .milliseconds(sample)),
-                           .milliseconds(expected))
-        }
-        XCTAssertEqual(policy.initialMediaBudget(network: .validatedLAN, reference: nil), .milliseconds(1500))
-        XCTAssertEqual(policy.initialMediaBudget(network: .validatedVPN, reference: .milliseconds(1)), .milliseconds(1500))
-        XCTAssertEqual(policy.initialMediaBudget(network: .untested, reference: .milliseconds(1)), .milliseconds(1500))
+        XCTAssertEqual(policy.media, .seconds(3))
         XCTAssertEqual(policy.audioLeadGrace, .seconds(5))
         XCTAssertLessThan(policy.media + policy.audioLeadGrace, policy.operation)
         XCTAssertEqual(policy.presentation, .seconds(10))
@@ -3683,12 +3683,17 @@ extension DesktopSSHTransportTests {
         let independent = DesktopProtectedLaunch.Policy(eligibility: { nil }, replacement: .independent { true },
             setup: policy.setup, operation: policy.operation, media: policy.media,
             presentation: policy.presentation, cleanup: policy.cleanup)
-        XCTAssertEqual(independent.initialMediaBudget(network: .validatedLAN, reference: .zero), policy.media)
         XCTAssertEqual(independent.audioLeadGrace, .zero)
-        let shorter = DesktopProtectedLaunch.Policy(eligibility: { nil }, replacement: .staged,
-            setup: policy.setup, operation: policy.operation, media: .milliseconds(700),
-            presentation: policy.presentation, cleanup: policy.cleanup)
-        XCTAssertEqual(shorter.initialMediaBudget(network: .validatedLAN, reference: .zero), shorter.media)
+    }
+
+    func testPhoneTrialKeepsHighPerformanceWhenFirstVideoArrivesLate() async throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
+        let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
+        let timing = vectors.iosTransportQA.phoneReplacement
+        XCTAssertGreaterThan(timing.delayedVideoMilliseconds, 1500)
+        XCTAssertLessThan(timing.delayedVideoMilliseconds, timing.initialMediaMilliseconds)
+        try await coordinatorLaunch("fresh", vectors: vectors, phoneTrial: true,
+                                    initialVideoDelay: .milliseconds(timing.delayedVideoMilliseconds))
     }
 
     func testPhoneTrialReplacements() async throws {
@@ -5349,7 +5354,7 @@ extension DesktopSSHTransportTests {
                             peer: PictureControlPeer, tcp: DesktopControlPeer, window: PictureWindow,
                             udp: PictureDatagrams, geometry: PictureVectors.Profile.GeometryHandoff.Trial? = nil,
                             replacementRecords: String? = nil, connectionIndex: Int? = nil,
-                            replayBeforePicture: Bool = false) async throws {
+                            replayBeforePicture: Bool = false, initialVideoDelay: Duration = .zero) async throws {
         let rule = vectors.iosTransportQA.displayTransition
         let second = replacementRecords != nil || name == "returnFresh" || name == "returnCovered"
         let channel = try await tcp.connection(index: connectionIndex ?? (second ? 1 : 0))
@@ -5373,6 +5378,13 @@ extension DesktopSSHTransportTests {
         let wideFrames = rule.wideVirtualFrames[name]
         let before = try wideFrames == nil ? rule.before : Array(XCTUnwrap(rule.mirror[name]).prefix(2))
         for record in before { try await write(record) }
+        if initialVideoDelay > .zero {
+            try await wait("UDP ready before delaying first video") { startup.phase == .waiting }
+            try await Task.sleep(for: initialVideoDelay)
+            XCTAssertEqual(startup.phase, .waiting)
+            XCTAssertFalse(startup.coveredCapture)
+            covered()
+        }
         // Explicit replay cases must also inject the packet with the real
         // viewer session installed, including the pending decoder handoff.
         let replay = replayBeforePicture || name == "inputOldPackets" || name == "stalePackets" ||

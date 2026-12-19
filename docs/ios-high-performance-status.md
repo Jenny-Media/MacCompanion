@@ -900,15 +900,20 @@ appear after decoding still stops the attempt.
 
 The initial silence window starts when UDP is ready and ends on authenticated
 capture. The old twelve-second window could outlast the ten-second control
-read. Build 238 used 1.5 seconds. Build 243 allows one second plus
-twice the duration of this launch's SSH reference exchange, up to 1.5
-seconds. If timing is unavailable the full window applies.
+read. Build 238 used 1.5 seconds. Build 243 shortened that window to
+as little as one second based on the SSH reference exchange. A Mac can
+answer the key query quickly while video capture is still starting.
+The device trial now allows three seconds for both Virtual Display and
+Mirror. Authenticated video advances startup immediately. If no media
+arrives, the verified Standard handoff can take 1.5 to 2 seconds longer
+to begin.
 
 On an iPhone 17 Pro Max connected through a test relay to a macOS guest,
 losing the opening video burst left several seconds without another video
 packet. The staged trial now allows five extra seconds once if authenticated
-audio has already arrived at the initial cutoff. Total silence keeps the
-short window. The separate ten-second presentation budget is unchanged.
+audio has already arrived at the initial cutoff. This gives audio-only
+startup a maximum of eight seconds. Total silence gets no extension.
+The separate ten-second presentation budget is unchanged.
 Dropping 12 packets from the first Virtual Display picture also reproduced
 stage 129. While waiting for the first complete decode, the receiver can
 request a fresh keyframe up to three times, 900 ms apart.
