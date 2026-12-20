@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 from verify_high_performance_device import ROOT, configure_trial
-from prepare_vnc_internal_testflight import verify_distribution_inputs
+from prepare_vnc_internal_testflight import prepare_signed_targets, verify_bundle_symbols, verify_distribution_inputs
 from build_vnc_ios_development import source_inputs
 import openssl_symbols
 from unittest.mock import patch
@@ -89,11 +89,47 @@ class StoreCandidateTests(unittest.TestCase):
             dwarf = base / openssl_symbols.NAME / openssl_symbols.DWARF
             dwarf.parent.mkdir(parents=True)
             dwarf.touch()
+            project = base / 'project.json'
+            app_info = base / 'DirectScreenSharing-Info.plist'
+            project.write_bytes(b'{}')
+            app_info.write_bytes(b'verified')
+            report.update(appInfoSHA256=digest(app_info), projectSHA256=digest(project))
             verify_distribution_inputs(report, base)
             for path in ('Apps/MacCompanionIOS/Added.swift', 'Native/VNC/Added.png'):
                 with patch('build_vnc_ios_development.source_inputs', return_value={**inputs, path: 'extra'}):
                     with self.assertRaisesRegex(SystemExit, 'inputs changed'):
                         verify_distribution_inputs(report, base)
+            app_info.write_bytes(b'changed')
+            with self.assertRaisesRegex(SystemExit, 'metadata'):
+                verify_distribution_inputs(report, base)
+
+    def test_signing_binds_snapshot_and_nested_products(self):
+        app = {'settings': {'base': {'INFOPLIST_FILE': '/compiler/app.plist'}},
+               'dependencies': [{'embed': True, 'codeSign': False}, {'embed': False}]}
+        widget = {'info': {'path': '/compiler/widget.plist'}}
+        spec = {'targets': {'MacCompanionIOS': app, 'MacCompanionSessionActivity': widget}}
+        prepare_signed_targets(spec, Path('/evidence'), Path('/output'))
+        self.assertEqual(app['settings']['base']['INFOPLIST_FILE'], '/evidence/DirectScreenSharing-Info.plist')
+        self.assertEqual(widget['info']['path'], '/output/Widget-Info.plist')
+        self.assertIs(app['dependencies'][0]['codeSign'], True)
+        self.assertNotIn('codeSign', app['dependencies'][1])
+
+    def test_widget_requires_its_own_matching_dsym(self):
+        with tempfile.TemporaryDirectory() as temp, patch('openssl_symbols.identities') as ids:
+            archive = Path(temp)
+            bundle = archive / 'Widget.appex'
+            info = {'CFBundleExecutable': 'Widget'}
+            ids.return_value = [('app', 'arm64')]
+            with self.assertRaisesRegex(SystemExit, 'Widget.appex'):
+                verify_bundle_symbols(archive, bundle, info)
+            file = archive / 'dSYMs/Widget.appex.dSYM/Contents/Resources/DWARF/Widget'
+            file.parent.mkdir(parents=True)
+            file.touch()
+            ids.side_effect = [[('app', 'arm64')], [('widget', 'arm64')]]
+            with self.assertRaisesRegex(SystemExit, 'Widget.appex'):
+                verify_bundle_symbols(archive, bundle, info)
+            ids.side_effect = None
+            verify_bundle_symbols(archive, bundle, info)
 
     def test_store_export_is_distinct_and_preserves_symbols(self):
         for build, internal in ((internal_export_options, True), (store_export_options, False)):

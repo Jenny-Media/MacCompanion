@@ -64,6 +64,12 @@ def source_inputs(root=ROOT):
     return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
 
 
+def high_performance_sources():
+    """Record candidate source membership separately from the Standard graph."""
+    return {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in sorted((ROOT / 'Native/HighPerformance').rglob('*')) if p.is_file()}
+
+
 def build(args, parser, session):
     sha = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
     terminal_lock = json.loads((ROOT / 'Native/Terminal/source-lock.json').read_text())
@@ -73,6 +79,7 @@ def build(args, parser, session):
     from verify_direct_client_dependencies import validate, verify_standard_application, verify_standard_project
     validate()
     inputs = source_inputs()
+    hp_sources = high_performance_sources() if args.sdk == 'iphoneos' and not args.prepare_only else None
     args.output = args.output.resolve()
     if args.output.is_relative_to(ROOT):
         raise SystemExit('Generated build output must be outside the checkout.')
@@ -172,6 +179,7 @@ def build(args, parser, session):
     direct_info['NSFaceIDUsageDescription'] = 'Unlock Mac Companion to access your saved Macs and remote sessions.'
     info_path = args.output / 'DirectScreenSharing-Info.plist'
     write_if_changed(info_path, plistlib.dumps(direct_info))
+    info_digest = sha(info_path)
     base['INFOPLIST_FILE'] = str(info_path)
     if args.sdk == 'iphonesimulator':
         import plistlib
@@ -237,11 +245,12 @@ def build(args, parser, session):
     if plistlib.loads((app / 'Info.plist').read_bytes()).get('ITSAppUsesNonExemptEncryption') is not False:
         raise SystemExit('Built app is missing the approved export compliance metadata.')
     verify_cursor(cursor_source, cursor_tree)
-    if inputs != source_inputs():
+    if inputs != source_inputs() or sha(info_path) != info_digest:
         raise SystemExit('Application sources changed during the build. Rebuild the final sources.')
     report = {'profile': 'maccompanion.normal-ios-direct-screen-sharing-development.v1',
         'openSSLSymbols': symbols,
         'projectSHA256': sha(args.output / 'project.json'),
+        'appInfoSHA256': info_digest, 'highPerformanceSources': hp_sources,
         'appNaming': naming, 'normalSourceRoot': True, 'releaseAdmitted': False, 'sdk': args.sdk, 'app': str(app),
         'packageSources': package_sources, 'swiftTermPressEndpoint': json.loads((ROOT / 'spec/dependency-policy/v0/direct-client-development.json').read_text())['uikitSwiftTermPressEndpoint'],
         'cursorAdapter': cursor_provenance, 'upstream': LOCK, 'terminalDependencies': terminal_lock, 'terminalPackagePins': expected_pins, 'libVNCClientSHA256': sha(build / 'libvncclient.a'), 'inputs': inputs,

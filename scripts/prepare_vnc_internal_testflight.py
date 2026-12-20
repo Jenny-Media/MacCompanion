@@ -51,6 +51,28 @@ def verify_distribution_inputs(report, base):
         raise SystemExit('Device build inputs changed. Rebuild before distribution.')
     if not (base / openssl_symbols.NAME / openssl_symbols.DWARF).is_file():
         raise SystemExit('Missing the OpenSSL dSYM from device evidence. Rebuild before distribution.')
+    if (report.get('appInfoSHA256') != digest(base / 'DirectScreenSharing-Info.plist')
+            or report.get('projectSHA256') != digest(base / 'project.json')):
+        raise SystemExit('Unexpected project or generated app metadata in device evidence.')
+
+
+def prepare_signed_targets(spec, base, output):
+    app = spec['targets']['MacCompanionIOS']
+    # The evidence snapshot outlives the compiler workspace. Never regenerate
+    # the widget plist into the managed device project's files.
+    app['settings']['base']['INFOPLIST_FILE'] = str(base / 'DirectScreenSharing-Info.plist')
+    spec['targets']['MacCompanionSessionActivity']['info']['path'] = str(output / 'Widget-Info.plist')
+    for dependency in app['dependencies']:
+        if dependency.get('embed'):
+            dependency['codeSign'] = True
+
+
+def verify_bundle_symbols(archive, bundle, info):
+    name = info['CFBundleExecutable']
+    dwarf = archive / 'dSYMs' / (bundle.name + '.dSYM') / 'Contents/Resources/DWARF' / name
+    ids = openssl_symbols.identities(bundle / name)
+    if not ids or not dwarf.is_file() or ids != openssl_symbols.identities(dwarf):
+        raise SystemExit('Expected matching debug symbols for ' + bundle.name)
 
 
 def verify_store_inputs(report, project, transport_digest=None, license_path=None):
@@ -131,6 +153,9 @@ def execute(args, parser, compiler):
         from high_performance_qa_package import NOTICE, add_transport, verify_inputs, verify_transport
         from verify_terminal_pro_simulator import add_video_qa_sources
         hp_inputs, _ = verify_inputs(report, compiler / 'DerivedData')
+        if store and report.get('highPerformanceSources') != {
+                k: v for k, v in hp_inputs.items() if k.startswith('Native/HighPerformance/')}:
+            raise SystemExit('High Performance sources changed. Rebuild the device evidence.')
         inputs.update(hp_inputs)
     elif store:
         verify_standard_inputs(report, compiler / 'DerivedData')
@@ -172,6 +197,8 @@ def execute(args, parser, compiler):
             'PROVISIONING_PROFILE_SPECIFIER': uuid,
             'CODE_SIGN_ENTITLEMENTS': str(output / (name + '.entitlements'))})
     app = spec['targets']['MacCompanionIOS']
+    if profiles:
+        prepare_signed_targets(spec, base, output)
     if app['settings']['base']['PRODUCT_BUNDLE_IDENTIFIER'] != 'media.jenny.maccompanion.ios':
         raise SystemExit('Unexpected containing app identity.')
     # The existing composition selector is required to use the normal direct
@@ -230,10 +257,14 @@ def execute(args, parser, compiler):
         verify_standard_inputs(report, compiler / 'DerivedData')
         verify_standard_application(application, archive_dsym=archive / 'dSYMs/Mac Companion.app.dSYM')
     if profiles:
+        run('codesign', '--verify', '--strict', application / 'Frameworks/OpenSSL.framework')
         run('codesign', '--verify', '--deep', '--strict', application)
         for name, bundle in (('MacCompanionIOS', application), ('MacCompanionSessionActivity',
                               application / 'PlugIns/MacCompanionSessionActivity.appex')):
             info = plistlib.loads((bundle / 'Info.plist').read_bytes())
+            verify_bundle_symbols(archive, bundle, info)
+            if name == 'MacCompanionIOS' and info.get('ITSAppUsesNonExemptEncryption') is not False:
+                raise SystemExit('Unexpected export compliance declaration in signed app.')
             if (info['CFBundleIdentifier'] != spec['targets'][name]['settings']['base']['PRODUCT_BUNDLE_IDENTIFIER']
                     or info['CFBundleShortVersionString'] != args.version
                     or info['CFBundleVersion'] != str(args.build_number)):
