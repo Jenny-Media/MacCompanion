@@ -11,6 +11,7 @@ import argparse
 from build_cache import compiler_workspace
 import hashlib
 import json
+import openssl_symbols
 from pathlib import Path
 import plistlib
 import shutil
@@ -160,6 +161,8 @@ def execute(args, parser, compiler):
         if digest(ROOT / relative) != sha:
             raise SystemExit('Sources changed during archive.')
     application = archive / 'Products/Applications/Mac Companion.app'
+    if report.get('openSSLSymbols'):
+        openssl_symbols.install(archive, base / openssl_symbols.NAME, report['openSSLSymbols'])
     if transport:
         if verify_inputs(report, compiler / 'DerivedData')[0] != hp_inputs:
             raise SystemExit('Protected transport inputs changed during archive.')
@@ -192,6 +195,7 @@ def execute(args, parser, compiler):
         'internalTestingOnly': not args.external_beta, 'releaseAdmitted': False, 'signed': bool(profiles), 'uploaded': False,
         'sourceCommit': subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip(),
         'distributionProfileUUIDs': profiles,
+        'openSSLSymbols': report.get('openSSLSymbols'),
         'archive': str(archive), 'version': args.version, 'build': args.build_number,
         'sourceBuildReportSHA256': digest(base / 'build-report.json'), 'inputs': inputs,
         'highPerformanceTransportSHA256': transport_digest,

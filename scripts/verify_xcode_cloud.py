@@ -12,11 +12,38 @@ from unittest.mock import patch
 import urllib.error
 
 from build_cloud_ios_dependencies import download_source, openssl
+import openssl_symbols
 from verify_direct_client_dependencies import validate_cloud, verify_standard_application
 from prepare_cloud_ios_packages import approve_swiftterm, configure
 
 ROOT = Path(__file__).resolve().parents[1]
 CLOUD = ROOT / 'Native/iOSCloud'
+
+
+class OpenSSLSymbolTests(unittest.TestCase):
+    def test_install_requires_matching_source_symbols(self):
+        with tempfile.TemporaryDirectory() as tmp, patch('openssl_symbols.subprocess.check_output') as run:
+            root = Path(tmp)
+            source = root / openssl_symbols.NAME
+            dwarf = source / openssl_symbols.DWARF
+            dwarf.parent.mkdir(parents=True)
+            dwarf.write_bytes(b'fixture')
+            files = {str(openssl_symbols.DWARF): openssl_symbols.digest(dwarf)}
+            uuid = 'UUID: AAA (arm64) path'
+            info = b'DW_TAG_subprogram DW_AT_decl_file'
+            archive = root / 'archive'
+            for outputs in ([uuid, 'UUID: BBB (arm64) path'], [uuid, uuid, b''], ['', '']):
+                run.side_effect = outputs
+                with self.assertRaises(ValueError):
+                    openssl_symbols.install(archive, source, files)
+                self.assertFalse(archive.exists())
+            run.side_effect = [uuid, uuid, info] * 4
+            openssl_symbols.install(archive, source, files)
+            installed = archive / 'dSYMs' / source.name / openssl_symbols.DWARF
+            self.assertEqual(installed.read_bytes(), dwarf.read_bytes())
+            installed.write_bytes(b'unexpected')
+            with self.assertRaisesRegex(ValueError, 'changed'):
+                openssl_symbols.install(archive, source, files)
 
 
 class CloudProjectTests(unittest.TestCase):

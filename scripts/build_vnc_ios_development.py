@@ -10,6 +10,7 @@ from build_cache import BuildSession, toolchain_identity, write_if_changed
 import hashlib
 import json
 import os
+import openssl_symbols
 from pathlib import Path
 import shutil
 import subprocess
@@ -56,6 +57,7 @@ def build(args, parser, session):
                  for p in sorted(root.rglob('*')) if p.is_file()]
         files += [Path(__file__), *[ROOT / 'scripts' / name for name in ['build_cache.py', 'direct_app_naming.py', 'prepare_macos_vnc_cursor.py', 'prepare_vnc_read_service.py', 'prepare_uikit_swiftterm.py', 'prepare_swiftterm_build_tool.py', 'dependency_checkout_provenance.py', 'verify_direct_client_dependencies.py']]]
         files.append(ROOT / 'spec/dependency-policy/v0/direct-client-development.json')
+        files.append(ROOT / 'scripts/openssl_symbols.py')
         return {str(p.relative_to(ROOT)): sha(p) for p in files}
     terminal_lock = json.loads((ROOT / 'Native/Terminal/source-lock.json').read_text())
     vendor = ROOT / terminal_lock['Citadel']['localPath']
@@ -80,6 +82,14 @@ def build(args, parser, session):
     for path, digest in provenance['files'].items():
         if hashlib.sha256((framework / path).read_bytes()).hexdigest() != digest:
             raise SystemExit('OpenSSL framework hash mismatch.')
+    # Retain a per-run snapshot. The compiler may reuse its dependencies
+    # directory and the source builder may advance its current generation.
+    symbols = provenance.get('debugSymbols')
+    if symbols is not None:
+        source = framework.parent / openssl_symbols.NAME
+        snapshot = session.run / openssl_symbols.NAME
+        shutil.copytree(source, snapshot)
+        openssl_symbols.verify(framework / 'OpenSSL', snapshot, symbols)
     args.output.mkdir(parents=True, exist_ok=True)
     from prepare_macos_vnc_cursor import prepare as prepare_cursor, verify as verify_cursor
     cursor_source, cursor_tree, cursor_provenance = prepare_cursor(args.source, args.output, LOCK)
@@ -223,6 +233,7 @@ def build(args, parser, session):
     if inputs != source_inputs():
         raise SystemExit('Application sources changed during the build. Rebuild the final sources.')
     report = {'profile': 'maccompanion.normal-ios-direct-screen-sharing-development.v1',
+        'openSSLSymbols': symbols,
         'appNaming': naming, 'normalSourceRoot': True, 'releaseAdmitted': False, 'sdk': args.sdk, 'app': str(app),
         'packageSources': package_sources, 'swiftTermPressEndpoint': json.loads((ROOT / 'spec/dependency-policy/v0/direct-client-development.json').read_text())['uikitSwiftTermPressEndpoint'],
         'cursorAdapter': cursor_provenance, 'upstream': LOCK, 'terminalDependencies': terminal_lock, 'terminalPackagePins': expected_pins, 'libVNCClientSHA256': sha(build / 'libvncclient.a'), 'inputs': inputs,
