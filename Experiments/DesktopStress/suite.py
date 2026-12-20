@@ -9,6 +9,7 @@ from pathlib import Path
 import random
 import re
 import signal
+import subprocess
 import time
 
 from driver import Case, Driver, stopped_case, streams_closed
@@ -17,6 +18,36 @@ from lab import Lab, require
 DELAYS = (1, 5, 15, 16, 17)
 FAULTS = ('late63','late64','late65','late100','burst')
 QUOTAS = dict(modes=250, resize=200, recovery=150, video=150, startup=150, mixed=100)
+STARTS = dict(virtual=20, mirror=20, wake=10, delayed=20, blocked=10, ssh=10, reopen=10)
+
+
+def starts():
+    for i in range(10):
+        yield 'virtual', Case('cold')
+        yield 'mirror', Case('coldMirror')
+        yield 'delayed', Case('cold',fault='delay2200')
+        yield 'delayed', Case('coldMirror',fault='delay2200')
+        yield 'blocked', Case('silentVirtual' if i%2 else 'silentMirror',fault='silent')
+        yield 'wake', Case('coldMirror' if i%2 else 'cold')
+        yield 'ssh', Case('ssh')
+        yield 'mirror', Case('coldMirror')
+        yield 'virtual', Case('cold')
+        yield 'reopen', Case('cold')
+
+
+def wake_guest(lab):
+    # Measure the guest display, not host power state or just pmset's exit.
+    command = """set -eu
+test "$(stat -f%Su /dev/console)" = resizeqa
+asleep() { /usr/bin/osascript -l JavaScript -e 'ObjC.import("CoreGraphics"); $.CGDisplayIsAsleep($.CGMainDisplayID())'; }
+trap '/usr/bin/caffeinate -u -t 1' EXIT
+pmset displaysleepnow >/dev/null
+sleep 1
+test "$(asleep)" = 1
+/usr/bin/caffeinate -u -t 1
+test "$(asleep)" = 0
+trap - EXIT"""
+    subprocess.run(lab.guest_command(command),check=True,timeout=12,stdout=subprocess.DEVNULL)
 
 
 def phases():
@@ -181,6 +212,9 @@ class Suite:
         self.current=None
         self.reliable=False
         self.previous_clean_failure=False
+        self.strict=False
+        self.startup_only=False
+        self.endurance_seconds=28800
 
     def elapsed(self):
         return time.monotonic()-self.started
@@ -189,16 +223,31 @@ class Suite:
         write(self.out/'status.json',dict(state=state,phase=self.phase,tag=self.current,
               elapsed=round(self.elapsed(),1),seed=self.seed,completed=len(self.rows),
               failed=sum(bool(r.get('failed')) for r in self.rows),reason=reason,
-              pilotVerified=self.reliable,overnightScenarios=dict(self.totals)))
+              pilotVerified=self.reliable,overnightScenarios=dict(self.totals),
+              startupOnly=self.startup_only,enduranceSeconds=self.endurance_seconds))
 
-    def group(self, phase, cases):
+    def startup(self):
+        self.startup_only=True
+        self.strict=True
+        plan=list(starts())
+        require(collections.Counter(k for k,_ in plan)==STARTS,'startup-plan')
+        for pos,(phase,case) in enumerate(plan):
+            self.phase=phase
+            if phase=='wake':
+                self.status('waking')
+                wake_guest(self.run.lab)
+            paired=pos+1<len(plan) and plan[pos+1][0]=='reopen'
+            self.group(phase,(case,),restore=not paired)
+        require(len(self.rows)==100 and not any(r.get('failed') for r in self.rows),'startup-failed')
+
+    def group(self, phase, cases, restore=True):
         self.phase=phase
         for i,case in enumerate(cases):
             self.current=f'{len(self.rows)+1:04d}-{phase}'
             self.status('running')
             start=self.elapsed()
             record=self.run.run(self.current,case)
-            if i==len(cases)-1 or record.get('failed'):
+            if (restore and i==len(cases)-1) or record.get('failed'):
                 self.run.restored()
             if record.get('failed')=='response' and self.reliable:
                 events=[r.split()[1:] for r in (self.out/(self.current+'.events')).read_text().splitlines()]
@@ -211,6 +260,8 @@ class Suite:
             self.rows.append(record)
             self.status('running')
             write(self.out/'summary.json',summary(self.rows))
+            if self.strict and record.get('failed'):
+                raise RuntimeError('product-failure')
             if case.fault=='clean' and not record.get('aliasConflict'):
                 if record.get('failed'):
                     # Never retry the failed action or perform its dependent
@@ -451,7 +502,7 @@ class Suite:
                 if count:
                     cases=(dataclasses.replace(cases[0],count=count),)
         require(self.totals==QUOTAS, 'incomplete-matrix')
-        self.group('endurance',(Case('soak',seconds=28800),))
+        self.group('endurance',(Case('soak',seconds=self.endurance_seconds),))
         self.run.restored()
 
 
@@ -461,24 +512,36 @@ def main():
     parser.add_argument('name')
     parser.add_argument('--seed',type=int,default=255)
     parser.add_argument('--then-overnight',action='store_true')
+    parser.add_argument('--startup-only',action='store_true')
+    parser.add_argument('--stop-on-failure',action='store_true')
+    parser.add_argument('--endurance-hours',type=int,choices=(1,8),default=8)
     parser.add_argument('--resume-mixed',help='Validated prior pilot interrupted by silent SSH replacement')
     parser.add_argument('--resume-matrix',help='Replay a completed but unconfirmed input batch')
     args=parser.parse_args()
+    require(not args.startup_only or not (args.then_overnight or args.resume_mixed or args.resume_matrix),
+            'incompatible-startup')
     require(re.fullmatch('[a-zA-Z0-9_-]{1,35}',args.name),'invalid-run')
     lab=Lab(args.lab)
     driver=Driver(lab,lab.root/args.name)
     suite=Suite(driver,args.seed)
+    suite.startup_only=args.startup_only
+    suite.strict=args.stop_on_failure
+    suite.endurance_seconds=args.endurance_hours*3600
     src=Path(__file__).parent
     write(driver.output/'manifest.json',dict(seed=args.seed,overnight=args.then_overnight,build=driver.build,
+        startupOnly=args.startup_only,strict=suite.strict or args.startup_only,enduranceSeconds=suite.endurance_seconds,
         sources={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in src.iterdir() if p.is_file()},
-        planned=[(phase,count,list(map(dataclasses.asdict,cases))) for phase,count,cases in overnight(args.seed)]))
+        planned=([(phase,1,[dataclasses.asdict(case)]) for phase,case in starts()] if args.startup_only else
+                 [(phase,count,list(map(dataclasses.asdict,cases))) for phase,count,cases in overnight(args.seed)])))
     def stop(*_):
         raise RuntimeError('operator-stop')
     signal.signal(signal.SIGTERM,stop)
     try:
         suite.status('starting')
         driver.start()
-        if args.resume_matrix:
+        if args.startup_only:
+            suite.startup()
+        elif args.resume_matrix:
             require(args.then_overnight and not args.resume_mixed,'incompatible-resume')
             suite.resume_matrix(args.resume_matrix)
         else:

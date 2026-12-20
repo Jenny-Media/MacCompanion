@@ -48,6 +48,11 @@ import UIKit
     private var redraw: Task<Void, Never>?
     private var mirrorReveal: Task<Void, Never>?
     private var coveredMirrorReceipt: (update: UInt64, time: TimeInterval)?
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA
+    private var presentationWatch: Task<Void, Never>?
+    private var redrawFence: UInt64?
+    var waitingForRedraw: Bool { redrawFence != nil }
+#endif
     var reservedRenderer: Renderer?
     var makeRenderer: @MainActor (HighPerformanceLayout) -> Renderer? = { Renderer($0) }
     private(set) var surface: DesktopVideoSurface?
@@ -129,6 +134,11 @@ import UIKit
               startup.receivedVideo, let surface, let session, viewer?.session === session,
               session.videoSurface === surface else { return false }
         let submitted = surface.submitCompleteUpdate(bands)
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA
+        if submitted, presentationWatch == nil, let after = surface.backloggedAfter {
+            watchBacklog(binding, after: after.uint64Value)
+        }
+#endif
         if startup.phase == .waiting {
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
             if submitted { startup.metrics?.mark(.submitted) }
@@ -137,6 +147,62 @@ import UIKit
         }
         return submitted
     }
+
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA
+    // A pair of skipped Metal receipts can fill both slots even while the
+    // decoder is healthy. Observe only an actual deferred *newer* picture.
+    // Do not arm the transport's keyframe recovery on a local render stall.
+    private func watchBacklog(_ binding: Binding, after update: UInt64) {
+        presentationWatch = Task { @MainActor [weak self] in
+            var threshold = update
+            var intervals = 0
+            defer {
+                if self?.binding == binding { self?.presentationWatch = nil }
+            }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: DesktopVideoLossRecovery.interval) } catch { return }
+                guard let self, !Task.isCancelled, self.binding == binding,
+                      let startup = self.startup, startup.acceptsVideo(binding.source),
+                      let session = self.session as? DesktopProtectedSession,
+                      let surface = self.surface, !surface.isRetired, session.videoSurface === surface,
+                      let viewer = self.viewer, viewer.session === session else { return }
+                if self.redrawFence == nil {
+                    guard let current = surface.backloggedAfter?.uint64Value else { return }
+                    if threshold != current {
+                        threshold = current
+                        intervals = 0
+                        continue
+                    }
+                }
+                guard viewer.canRender(surface, for: session) else { continue }
+                if startup.phase == .waiting {
+                    // A Mirror receipt may still be under the two-second cover.
+                    // Never use its delayed callback to clear a newer fence.
+                    guard self.coveredMirrorReceipt != nil || self.redrawFence != nil else { return }
+                    self.coveredMirrorReceipt = nil
+                    self.mirrorReveal?.cancel()
+                    self.mirrorReveal = nil
+                } else {
+                    guard startup.phase == .active, session.canObserveLossPresentation else { continue }
+                }
+                if self.redrawFence == nil {
+                    self.redrawFence = threshold
+                    if startup.phase == .active {
+                        session.suspendInputForVideoLoss()
+                        viewer.cancelGesturesForVideoLoss(in: session)
+                    }
+                }
+                intervals += 1
+                if [1, 3, 6].contains(intervals) {
+                    _ = surface.retryLiveUpdate(after: threshold)
+                } else if intervals == 12 {
+                    if startup.phase == .active { session.endStalledPresentation() }
+                    return
+                }
+            }
+        }
+    }
+#endif
 
     // A static Mac may send no new picture after a missed presentation.
     // The existing startup deadline still owns failure and teardown.
@@ -222,6 +288,15 @@ import UIKit
 #endif
             return
         }
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA
+        if let fence = redrawFence {
+            guard update > fence else { return }
+            if startup.phase == .active {
+                guard (session as? DesktopProtectedSession)?.canObserveLossPresentation == true else { return }
+            }
+            redrawFence = nil
+        }
+#endif
         // Keep the connecting UI until the Mac accepts pointer movement.
         // A static desktop may never produce a second frame. Recheck the
         // same attached drawable and owner at the end of the window.
@@ -299,6 +374,11 @@ import UIKit
         observeRetirement = nil
 #endif
         reservedRenderer = nil
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA
+        presentationWatch?.cancel()
+        presentationWatch = nil
+        redrawFence = nil
+#endif
         mirrorReveal?.cancel()
         mirrorReveal = nil
         coveredMirrorReceipt = nil

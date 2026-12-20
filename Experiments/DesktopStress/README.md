@@ -55,10 +55,65 @@ Allow Local Network on the test phone if prompted. For a dedicated device where 
 
 ```sh
 python3 -B -m unittest discover -s Experiments/DesktopStress -p 'test_*.py'
-caffeinate -i python3 -B -u "$A/suite.py" "$S" campaign --seed 255 --then-overnight
+caffeinate -i python3 -B -u "$A/suite.py" "$S" openings --startup-only &&
+  caffeinate -i python3 -B -u "$A/suite.py" "$S" campaign --seed 255 --then-overnight --stop-on-failure --endurance-hours 1
 ```
 
 In a second shell use `python3 -B "$A/report.py" "$S/campaign" "$S/results.md" --watch` to publish a local aggregate report every 20 seconds. The watcher exits when the campaign finishes or stops.
+
+The independent startup check runs 10 rounds of 10 launches. It verifies 20
+Virtual and 20 Mirror starts, 10 confirmed guest display sleeps and wakes,
+20 delayed starts, 10 automatic Standard handoffs with incoming UDP blocked,
+10 SSH replacements and 10 immediate reopens after a Virtual launch. The
+relay holds incoming media until 2.2 seconds after observing UDP readiness.
+It keeps a bounded queue in memory and records only counts and times. No
+port is reserved on the phone for the blocked tests. The reopen uses the
+same record and bypasses the usual intervening guest restoration check.
+Check restoration after the pair. Use `openings` for its report directory.
+
+Startup stops on the first failed case. For the pilot and matrix,
+`--stop-on-failure` also stops after saving the first classified product
+failure. Without this option the normal measurement rules below apply.
+The single-hour endurance option exercises 20 minutes of motion, 20 minutes
+without pointer input and 20 minutes of resumed activity in the same session.
+Omitting the duration option keeps the original eight-hour endurance check.
+
+For isolated renderer checks run `python3 -B "$A/driver.py" "$S" draw-check missMirror missLive`.
+The QA build withholds two drawable callbacks after Mirror begins presenting
+behind its cover and, separately, after the first Virtual pointer pair.
+Require a newer, positively presented picture on the same connection and a
+subsequent guest-confirmed input pair. A keyframe request, new login or
+pointer action during the redraw cannot earn recovery credit. Ordinary
+launches do not suppress receipts.
+
+### Comparing Standard initialization after High Performance
+
+Use separate run directories for these checks. Finish the scheduled matrix
+before installing a different binary. The checks below earn no matrix credit.
+
+```sh
+# On the original build, before updating the dedicated test app
+python3 -B "$A/header.py" "$S" before-silent silent --baseline
+# On the candidate
+python3 -B "$A/header.py" "$S" after-silent silent
+python3 -B "$A/header.py" "$S" after-partial partial
+python3 -B "$A/header.py" "$S" after-normal normal
+```
+
+Each check starts Virtual Display, switches to Mirror and reserves a local
+video port to force the return to Virtual Display through Standard. Only
+this experiment routes the guest's reverse forward through an additional
+ephemeral loopback listener. It waits for the initial desktop reply on
+the original session, then holds it in the socket for up to 4.5 seconds.
+The silent case releases it when a single extra greeting arrives. The
+baseline must reach the full 4.5 seconds without a greeting. The partial
+case forwards one byte immediately and delays the rest for 2.6 seconds.
+Partial and normal replies must trigger no extra greeting. The auxiliary
+stream may receive a banner and must close without writing client data.
+Require one SSH connection, the original three desktop starts, six
+guest-confirmed movements and display restoration. This checks the
+client's response to a controlled delay. Record spontaneous stalls
+separately.
 
 Omit `--then-overnight` for just the pilot. Use a new campaign name for every attempt. There is no skip-pilot switch. The seed fixes the matrix order. Wall-clock phases finish their current group before moving on. Expect some overrun. The final matrix plus a separate continuous eight-hour run can take substantially longer than eight hours.
 

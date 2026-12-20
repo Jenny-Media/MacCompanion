@@ -97,6 +97,10 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
 - (CALayer *)layer { return _display; }
 - (BOOL)isPresented { return !_retired && _shown != nil; }
 - (NSUInteger)pendingCount { return _pending.count; }
+- (NSNumber *)backloggedAfter {
+    return !_retired && _shown && _pending.count == 2 && _deferredImage
+        ? @(_lastPresented) : nil;
+}
 
 // Require an exact, non-overlapping tiling of this generation. Core Image
 // has a bottom-left origin. Decoder offsets start at the top of the Mac.

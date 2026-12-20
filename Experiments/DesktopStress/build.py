@@ -24,6 +24,11 @@ def configure(spec, app, evidence):
             dep['codeSign'] = True
     sources = app['sources']
     settings = app['settings']['base']
+    # Xcode tokenizes each search path again, including paths on external
+    # volumes. Keep the managed header and library directories intact.
+    for key in ('HEADER_SEARCH_PATHS', 'LIBRARY_SEARCH_PATHS'):
+        settings[key] = [f'"{p}"' if ' ' in p and not p.startswith('"') else p
+                         for p in settings[key]]
     entry = next(s for s in sources if s['path'].endswith('/Apps/MacCompanionIOS'))
     entry['excludes'].append('MacCompanionIOSApplication.swift')
     qa = ROOT / 'Experiments/NormalVNCViewportQA'
@@ -31,7 +36,8 @@ def configure(spec, app, evidence):
     interfaces = header[header.index('@interface HostedVideoViewer'):header.index('@end', header.index('@interface CompanionVNCViewer (ProtectedGestureTesting)'))+4]
     (evidence / 'Stress.h').write_text(
         '#import "' + settings['SWIFT_OBJC_BRIDGING_HEADER'] + '"\n' + interfaces +
-        '\nint ReadMarker(id<CompanionDesktopVideoSurface> _Nullable surface, UIImage * _Nullable frame, double width);\n')
+        '\nint ReadMarker(id<CompanionDesktopVideoSurface> _Nullable surface, UIImage * _Nullable frame, double width);\n'
+        'void QAWithholdPair(void);\n')
     obj = (qa / 'DesktopVideoSurfaceTests.m').read_text()
     (evidence / 'Stress.m').write_text(
         '#import "Stress.h"\n' + obj[obj.index('@interface CompanionVNCViewer (ProtectedMenuTesting)'):
@@ -91,6 +97,8 @@ extension VNCRemoteDesktopView.Coordinator {
             source = trace('if offsets[.layoutConfirmed] == nil {', r'print("QA \(Int(Date().timeIntervalSince1970*1000)) layoutError",rejection?.rawValue ?? "none")')
             source = trace('guard offsets[stage] == nil else { return }', r'print("QA \(Int(Date().timeIntervalSince1970*1000)) stamp",stage.rawValue)')
         if filename == 'HighPerformanceVideo.swift':
+            source = trace('self.redrawFence = threshold', r'print("QA \(Int(Date().timeIntervalSince1970*1000)) renderFence",threshold)')
+            source = trace('guard update > fence else { return }', r'print("QA \(Int(Date().timeIntervalSince1970*1000)) renderReceipt",update)')
             source = source.replace('            while attempts < 10 {','            var qaPoll = 0\n            while attempts < 10 {')
             anchor='                guard viewer.canRender(surface, for: session), surface.retryCoveredUpdate() else { continue }'
             if source.count(anchor) != 1:
@@ -103,12 +111,19 @@ extension VNCRemoteDesktopView.Coordinator {
         if filename == 'HighPerformanceStartup.swift':
             source = trace('let visible = reveal()', r'if !visible {print("QA \(Int(Date().timeIntervalSince1970*1000)) hidden")}')
         if filename == 'DesktopVideoSurface.m':
+            source = 'static int qaWithheld; void QAWithholdPair(void) { qaWithheld = 2; }\n' + source
             source = source.replace('#import "DesktopVideoSurface.h"','#import "'+str(hp/'DesktopVideoSurface.h')+'"').replace('#import "../VNC/CompanionVNCFramebufferBounds.h"','#import "'+str(vnc/'CompanionVNCFramebufferBounds.h')+'"')
             source = trace('CAMetalLayer *_display;', r'unsigned _scheduledQA, _receiptsQA, _zeroQA, _nilQA, _staleQA;')
             source = trace('dispatch_group_enter(_work);','_scheduledQA++;')
             source = trace('if (_retired || epoch != _drawEpoch || !_pending[@(update)]) return;', '_nilQA++;')
             source = trace('DesktopVideoSurface *surface = weak;', r'if(surface && epoch != surface->_drawEpoch) surface->_staleQA++;')
             source = trace('- (void)presented:(uint64_t)update time:(CFTimeInterval)time {', r'_receiptsQA++; if(time<=0) _zeroQA++;')
+            source = trace('_receiptsQA++; if(time<=0) _zeroQA++;', r'''if (qaWithheld && _shown && _pending[@(update)]) {
+                --qaWithheld;
+                printf("QA %lld withheld %llu\n",(long long)(NSDate.date.timeIntervalSince1970 * 1000),update);
+                fflush(stdout);
+                return;
+            }''')
             source = trace('_retired = YES;', r'''printf("QA %lld metal %u %u %u %u %u %llu %llu %lu %d %d\n",(long long)(NSDate.date.timeIntervalSince1970*1000),_scheduledQA,_receiptsQA,_zeroQA,_nilQA,_staleQA,(unsigned long long)_presentedCount,(unsigned long long)_drawEpoch,(unsigned long)_pending.count,(int)(_display.superlayer!=nil),(int)(dispatch_group_wait(_work,DISPATCH_TIME_NOW)==0)); fflush(stdout);''')
         if filename == 'DesktopHEVCDecoder.swift':
             hook = '        let progress = decoder.manager.decodeProgress\n        if progress.decoderOutputCount'

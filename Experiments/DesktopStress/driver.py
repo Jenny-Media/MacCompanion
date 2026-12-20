@@ -34,7 +34,8 @@ def event_lines(stream, path, events):
 
 
 class Driver:
-    def __init__(self, lab, output):
+    def __init__(self, lab, output, *, header=None):
+        self.header = header
         self.lab = lab
         self.build = build_identity(lab)
         self.output = output
@@ -97,7 +98,8 @@ class Driver:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=(self.output/'guest.log').open('x'))
         threading.Thread(target=self.observe,daemon=True).start()
         self.radio = self.output/'relay.log'
-        self.relay = subprocess.Popen([sys.executable,'-B',str(Path(__file__).with_name('relay.py')),str(lab.root)],
+        self.relay = subprocess.Popen([sys.executable,'-B',str(Path(__file__).with_name('relay.py')),str(lab.root),
+                                       *([self.header] if self.header else [])],
                                        stdout=self.radio.open('x'),stderr=subprocess.STDOUT)
         self.wait(lambda: self.samples and 'ready' in self.radio.read_text(), 30,'lab-did-not-start')
         self.restored()
@@ -152,6 +154,7 @@ class Driver:
         log = self.output / (tag+'.events')
         print(tag, case.mode, case.count, case.fault, case.seconds, flush=True)
         (lab.root/'final-window').unlink(missing_ok=True)
+        (lab.root/'udp-start').unlink(missing_ok=True)
         (lab.root/'mode').write_text(case.fault)
         offset = self.radio.stat().st_size
         self.console = subprocess.Popen(['xcrun','devicectl','device','process','launch','--device',lab.dest,
@@ -178,24 +181,31 @@ class Driver:
             subprocess.run(['bash',str(Path(__file__).with_name('permit.sh')),str(lab.root)],check=True,timeout=130)
         cursor = 0
         soak_start = None
+        delay_started = False
         def complete():
-            nonlocal cursor, soak_start
+            nonlocal cursor, soak_start, delay_started
             if self.console.poll() is not None:
                 reader.join(timeout=1)
                 require(events[-1][1] in ('done','failure'), 'phone-exited')
             require(int(time.time()*1000)-int(events[-1][0]) < 65000,'phone-stalled')
-            if case.mode=='soak':
+            if case.fault=='delay2200' and not delay_started and any(
+                    e[1:]==['stamp','udpReady'] for e in events):
+                marker=lab.root/'udp-start'
+                marker.with_suffix('.tmp').write_text(str(time.monotonic()))
+                marker.with_suffix('.tmp').replace(marker)
+                delay_started=True
+            if case.mode in ('soak','missLive'):
                 while cursor < len(events):
                     event = events[cursor]
                     cursor += 1
                     if event[1]=='soakBegin':
                         soak_start = int(event[0])
-                    if case.seconds==1800 and event[1]=='segment':
+                    if case.seconds in (1800,3600) and event[1]=='segment':
                         self.motion = event[2]=='2'
                         self.next_beat = 0
                         if self.motion and case.fault=='finalLoss':
                             (lab.root/'final-window').touch(exist_ok=False)
-                if soak_start is not None and case.seconds!=1800:
+                if soak_start is not None and case.seconds not in (1800,3600):
                     self.motion = (int(events[-1][0])-soak_start)//1200000 % 3 != 1
             return events[-1][1] in ('done','failure')
         self.wait(complete, 85+case.count*55+case.seconds,'test-deadline')
@@ -218,12 +228,12 @@ class Driver:
                 raise RuntimeError('phone-'+events[-1][2])
         else:
             result=verify(case,events,[s for s in list(self.samples) if s[0]>=since],radio)
-        if case.delay:
+        if case.delay or tag.endswith('-reopen'):
             result['requestMS'] = int(next(e[0] for e in events if e[1]=='start'))-previous
             result['sshOpenMS'] = int(next(r.split()[2] for r in radio.splitlines() if r.startswith('open 22 ')))-previous
             if result.get('aliasConflict'):
                 require(result['sshOpenMS'] < 16500, 'late-alias-rejection')
-            if not case.other:
+            if case.delay and not case.other:
                 require(result['sshOpenMS'] >= 14500,'premature-same-record-reopen')
         return result
 
@@ -398,16 +408,21 @@ def stopped_case(case, events, samples, radio):
         # observed the off-target marker AND continuing frame delivery
         # throughout the wait. Do not infer this from missing samples.
         t,_,leg,w,h,x,y=points[-1]
+        # Observe the full wait. A stationary guest reports roughly twice
+        # per second, so clipping both ends can discard over a second of
+        # evidence. Require coverage of both boundaries as well as the span.
         stationary_origin=[(ts,a,b,c,d) for ts,a,b,c,d in samples
-                           if int(t)+200<=ts<=int(stale[0][0])-200]
+                           if int(t)<=ts<=int(stale[0][0])]
         delays=[e for e in events if e[1]=='delayed' and int(e[0])>int(t)]
         if (case.mode in ('modes','ssh','resize','mixed') and leg!='0' and stale[0][2:4]==[leg,'0']
                 and len(delays)>=3 and all(int(e[4])>=0 and int(e[4])%4==1 for e in delays)
                 and int(delays[-1][5])>int(delays[0][5])+5
                 and len(stationary_origin)>=15
                 and stationary_origin[-1][0]-stationary_origin[0][0]>=10000
+                and stationary_origin[0][0]-int(t)<1200
+                and int(stale[0][0])-stationary_origin[-1][0]<1200
                 and all((a,b,c,d)==(int(w),int(h),0,0) for _,a,b,c,d in stationary_origin)
-                and all(v[0]-u[0]<1200 for u,v in zip(stationary_origin,stationary_origin[1:]))):
+                and all(0<v[0]-u[0]<1200 for u,v in zip(stationary_origin,stationary_origin[1:]))):
             for t,_,_,w,h,x,y in points[:-1]:
                 require(any(-750 < ts-int(t) < 2500 and (a,b,c,d)==tuple(map(int,(w,h,x,y)))
                             for ts,a,b,c,d in samples),'guest-input-mismatch')
@@ -464,14 +479,20 @@ def verify_soak(case, events, radio, samples=()):
             abs(int(row[0])-int(start[0])-captured)<=1000 and
             int(start[3]) <= prior_frames < frames == int(finish[4]) and
             0 <= prior_clock < 4 and 0 <= clock < 4 and clock != prior_clock, 'soak-stale')
-    if case.fault=='finalLoss':
+    if case.fault=='finalLoss' or case.seconds==3600:
         segments = [e for e in events[begin+1:end] if e[1]=='segment']
-        require(case.seconds==1800 and len(segments)==2 and
-                all(int(e[2])==i and 0<=int(e[3])-i*600000<15000
+        require(case.seconds in (1800,3600) and len(segments)==2 and
+                all(int(e[2])==i and 0<=int(e[3])-i*(target//3)<15000
                     and abs(int(e[0])-int(start[0])-int(e[3]))<=1000
                     for i,e in enumerate(segments,1)), 'missing-segment')
         quiet, active = (int(e[0]) for e in segments)
         require(not any(quiet<=int(e[0])<active and e[1]=='point' for e in events), 'segment-input')
+        if case.seconds==3600:
+            legs=[int(e[0]) for e in events[begin+1:end] if e[1]=='point']
+            require(case.fault=='clean' and any(t<quiet for t in legs)
+                    and any(t>=active for t in legs), 'missing-active-input')
+            return
+        require(case.seconds==1800,'wrong-loss-window')
         lines = radio.splitlines()
         windows = [int(line.split()[1]) for line in lines if line.startswith('final-window ')]
         drops = [int(line.split()[1]) for line in lines if line.startswith('final-drop ')]
@@ -488,6 +509,25 @@ def verify_soak(case, events, radio, samples=()):
             and any(ts>drops[0] and -750 < ts-int(p[0]) < max(1200,int(r[4])+750)
                     and (a,b,c,d)==tuple(map(int,p[3:])) for ts,a,b,c,d in samples)
             for p,r in zip(points,replies)), 'missing-post-loss-response')
+
+
+def verify_redraw(events):
+    lost=[i for i,e in enumerate(events) if e[1]=='withheld']
+    fences=[i for i,e in enumerate(events) if e[1]=='renderFence']
+    receipts=[i for i,e in enumerate(events) if e[1]=='renderReceipt']
+    # Metal may skip a different callback naturally. The second deliberately
+    # withheld callback can then belong to the first redraw, inside the fence.
+    require(len(lost)==2 and fences and receipts and lost[0]<fences[0]<receipts[0]
+            and lost[1]<receipts[0],
+            'missing-render-recovery')
+    newer=int(events[receipts[0]][2])
+    require(newer>max(int(events[i][2]) for i in lost) and
+            int(events[fences[0]][2])<newer and
+            any(e[1]=='point' for e in events[receipts[0]+1:]) and
+            not any(e[1] in ('point','motionWrite','refresh','start','connected')
+                    for e in events[fences[0]:receipts[0]]) and
+            sum(e[1]=='start' for e in events)==sum(e[1]=='connected' for e in events)==1,
+            'invalid-render-recovery')
 
 
 def verify(case, events, samples, radio):
@@ -512,7 +552,7 @@ def verify(case, events, samples, radio):
                     for ts in observed[tuple(map(int,(w,h,x,y)))]), 'guest-input-mismatch')
     require(get('resources') and all(int(e[2])<2 for e in get('resources')), 'thermal')
     require(len(get('pass')) + len(get('standardPass')) + len(get('resized')) == (
-        0 if case.mode in ('cold','address','cancel','soak') else case.count), 'missing-leg')
+        0 if case.mode in ('cold','coldMirror','address','cancel','soak','missMirror','missLive') else case.count), 'missing-leg')
     if case.mode=='mixed':
         require(len(get('transfer'))==case.count,'missing-transfer')
     if case.mode=='ssh':
@@ -521,14 +561,30 @@ def verify(case, events, samples, radio):
         require(len(get('standardPass'))==1, 'missing-fallback')
     if case.mode=='cancel':
         require(get('cancelled'), 'cancel-not-verified')
-    if case.mode=='soak':
+    if case.mode in ('missMirror','missLive'):
+        verify_redraw(events)
+    if case.mode in ('soak','missLive'):
         verify_soak(case,events,radio,samples)
         require(len(get('surface'))==len(get('decoder'))==len(get('metal'))==1
                 and int(get('surface')[0][3])>0 and int(get('decoder')[0][3])>0
                 and 'open 22 ' in radio and streams_closed(radio) and control_sessions(radio)==1,
                 'missing-soak-teardown')
-    require(len(get('decoder'))>=1, 'missing-decoder-stop')
-    return dict(**asdict(case),points=len(points),opened=int(get('initial')[0][2]),
+    if case.mode in ('silentVirtual','silentMirror'):
+        require(case.fault=='silent' and len(get('standardPass'))==len(get('standardReady'))==1
+                and len(get('connected'))==len(get('start'))==1
+                and [e[2:4] for e in get('metrics')]==[['standard','silent']]
+                and not get('busy') and 'open 22 ' in radio and control_sessions(radio)==1
+                and streams_closed(radio), 'missing-automatic-fallback')
+    else:
+        require(len(get('decoder'))>=1, 'missing-decoder-stop')
+    if case.fault=='delay2200':
+        windows=[line.split() for line in radio.splitlines() if line.startswith('opening ')]
+        require(len(windows)==1 and windows[0][2]=='0' and 2200<=int(windows[0][1])<3000,
+                'missing-startup-delay')
+    stamps={e[2]:int(e[0]) for e in get('stamp') if int(e[0])<=int(get('initial')[0][0])}
+    timing={k:stamps[k]-stamps['udpReady'] for k in ('coveredCapture','videoAccepted','fallback')
+            if k in stamps and 'udpReady' in stamps}
+    return dict(**asdict(case),points=len(points),opened=int(get('initial')[0][2]),udpMS=timing,
                 affected=injection(case,radio),
                 switches=len(get('pass')),sizes=len(get('resized')),fallbacks=len(get('standardPass')),
                 transfers=len(get('transfer')),peakMiB=max(int(e[3]) for e in get('resources')),
@@ -547,7 +603,12 @@ def run_workloads(run, output, names):
         run.motion = (bool(names) and names[0]=='soak30') or not output.startswith('quiet')
         run.start()
         for i,name in enumerate(names):
-            case = Case('soak',fault='finalLoss',seconds=1800) if name=='soak30' else Case(name)
+            if name=='soak30':
+                case=Case('soak',fault='finalLoss',seconds=1800)
+            elif name=='missLive':
+                case=Case('missLive',seconds=44)
+            else:
+                case=Case(name)
             result=run.run(output+str(i), case, permit=output=='access' and i==0)
             print(json.dumps(result),flush=True)
             run.restored()

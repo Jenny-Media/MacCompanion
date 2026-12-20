@@ -61,8 +61,19 @@ final class DesktopSSHRelay: ChannelDuplexHandler, @unchecked Sendable {
     // fragments. A local close or relay error cannot authorize a new stream.
     private static let appleGreeting = Array("RFB 003.889\n".utf8)
     private var greetingMatches = true
+    private var pendingInitInbound: Int?
     private var failed = false
     private var peerClosed = false
+    // Called on the SSH loop only after LibVNCClient reports successful
+    // authentication. ClientInit is one byte. Even a partial reply rules out
+    // the specific silent handoff. Neither direction retains any contents.
+    fileprivate func takeSilentInit(sent: DesktopSSHRelay) -> Bool {
+        defer { sent.pendingInitInbound = nil }
+        return !failed && !sent.failed && !peerClosed && greetingMatches &&
+            transferred >= Self.appleGreeting.count && queued == 0 && sent.queued == 0 &&
+            sent.pendingInitInbound == transferred && context?.channel.isActive == true &&
+            sent.context?.channel.isActive == true
+    }
     fileprivate func endedAtGreeting(sent: DesktopSSHRelay) -> Bool {
         guard peerClosed, !failed, !sent.failed, greetingMatches else { return false }
         return (transferred == 0 && sent.transferred == 0) ||
@@ -103,6 +114,9 @@ final class DesktopSSHRelay: ChannelDuplexHandler, @unchecked Sendable {
             failRelay(); return
         }
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT && MACCOMPANION_PROTECTED_TRANSPORT_QA
+        if forwardConsumerEOF {
+            pendingInitInbound = count == 1 ? peer.transferred : nil
+        }
         if !forwardConsumerEOF && greetingMatches && transferred < Self.appleGreeting.count {
             greetingMatches = buffer.readableBytesView.elementsEqual(Self.appleGreeting.dropFirst(transferred).prefix(count))
         }
@@ -396,6 +410,39 @@ final class DirectDesktopSSHTunnel: @unchecked Sendable {
         }
     }
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT && MACCOMPANION_PROTECTED_TRANSPORT_QA
+    // The Mac can sleep in its viewer dispatch loop after accepting login.
+    // Opening a separate, read-only child wakes it. The original session is
+    // the sole owner of authentication, ServerInit, input and the deadline.
+    private final class GreetingOnly: ChannelInboundHandler, @unchecked Sendable {
+        typealias InboundIn = ByteBuffer
+        func handlerAdded(context: ChannelHandlerContext) {
+            let channel = context.channel
+            let timer = channel.eventLoop.scheduleTask(in: .milliseconds(500)) {
+                channel.close(promise: nil)
+            }
+            channel.closeFuture.whenComplete { _ in timer.cancel() }
+        }
+        func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+            context.close(promise: nil)
+        }
+    }
+
+    func checkSilentFallbackHeader() async {
+        guard session.isActive, remote.isActive, bridge.isActive, !Task.isCancelled else { return }
+        let deadline = NIODeadline.now() + .milliseconds(500)
+        _ = try? await client.createDirectTCPIPChannel(using: .init(
+            targetHost: "127.0.0.1", targetPort: session.screenSharingPort,
+            originatorAddress: try SocketAddress(ipAddress: "127.0.0.1", port: 0))) { [weak self] child in
+            // Citadel invokes the initializer before sending the open request.
+            guard let self, self.remote.eventLoop.inEventLoop, self.session.isActive,
+                  NIODeadline.now() < deadline, self.relays.1.takeSilentInit(sent: self.relays.0) else {
+                return child.eventLoop.makeFailedFuture(CancellationError())
+            }
+            self.remote.closeFuture.whenComplete { [weak child] _ in child?.close(promise: nil) }
+            return child.pipeline.addHandler(GreetingOnly())
+        }
+    }
+
     func retiredAtGreeting() async -> Bool {
         guard await closeStream() else { return false }
         return (try? await bridge.eventLoop.submit { [relays] in
