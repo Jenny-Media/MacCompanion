@@ -85,12 +85,12 @@ remain separate gates; a passing standalone tunnel probe is not release admissio
 ### Automatic High Performance on iPhone and iPad, gated decision
 
 Keep one Screen Sharing action and the current login and display choices.
-For a fresh eligible Virtual Display, the [High Performance contract](../spec/capability-protocol/v0/ios-high-performance.md)
+For a fresh eligible Virtual Display or Mirror start, the [High Performance contract](../spec/capability-protocol/v0/ios-high-performance.md)
 permits one direct protected desktop verified through the same Mac's SSH
 connection. A confirmed compatibility or media availability failure at
 startup may permit one Standard start after full retirement. Trust, login
-and integrity failures stop the attempt. Keep Mirror and Trackpad & Keyboard
-on Standard. Keep Files on the same SSH connection. Adapt video quality
+and integrity failures stop the attempt. Keep Trackpad & Keyboard on Standard.
+Secondary and All Displays also use Standard. Keep Files on the same SSH connection. Adapt video quality
 within an established session and keep the existing recovery experience.
 Only Connection Details identifies the active engine. No engine preferences,
 history, new helper or audio playback. The shipping build remains Standard

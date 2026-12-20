@@ -140,7 +140,7 @@ python3 -B scripts/verify_high_performance_device.py --build "$DEVICE_RUN" \
 
 Both variants regenerate or verify the private library and check the
 existing package pins, license and linked symbols. The unsigned device
-check performs no installation. The [iOS-specific patch](Candidate/ios.patch)
+check performs no installation. The [iOS-specific patch](../../Native/Dependencies/HighPerformance/ios.patch)
 applies only to the transport projection and is independently indexed
 alongside the package digest. It cannot enable this engine in Standard.
 Do not use these tests as evidence of LAN delivery or host recovery.

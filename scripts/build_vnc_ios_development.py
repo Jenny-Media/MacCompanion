@@ -50,16 +50,22 @@ def main():
         build(args, parser, session)
 
 
+def source_inputs(root=ROOT):
+    """Snapshot complete folder membership, including inputs XcodeGen discovers."""
+    roots = ('Native/VNC', 'Native/SessionActivity', 'Native/Terminal', 'Native/Dependencies',
+             'Apps/MacCompanionIOS', 'Apps/MacCompanionSessionActivity', 'Packages/MacCompanionKit/Sources')
+    files = [p for folder in roots for p in sorted((root / folder).rglob('*')) if p.is_file()]
+    files += [root / 'scripts' / name for name in (
+        'build_vnc_ios_development.py', 'build_cache.py', 'direct_app_naming.py', 'openssl_symbols.py',
+        'prepare_macos_vnc_cursor.py', 'prepare_vnc_read_service.py', 'prepare_uikit_swiftterm.py',
+        'prepare_swiftterm_build_tool.py', 'dependency_checkout_provenance.py', 'verify_direct_client_dependencies.py')]
+    files += [root / 'project.yml', root / 'spec/dependency-policy/v0/direct-client-development.json',
+              root / 'spec/privacy-manifest/v0/targets/ios-app/PrivacyInfo.xcprivacy']
+    return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
+
+
 def build(args, parser, session):
     sha = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
-    def source_inputs():
-        files = [p for root in [HERE, ROOT / 'Native/SessionActivity', ROOT / 'Native/Terminal', ROOT / 'Native/Dependencies', ROOT / 'Apps/MacCompanionIOS', ROOT / 'Apps/MacCompanionSessionActivity', ROOT / 'Packages/MacCompanionKit/Sources']
-                 for p in sorted(root.rglob('*')) if p.is_file()]
-        files += [Path(__file__), *[ROOT / 'scripts' / name for name in ['build_cache.py', 'direct_app_naming.py', 'prepare_macos_vnc_cursor.py', 'prepare_vnc_read_service.py', 'prepare_uikit_swiftterm.py', 'prepare_swiftterm_build_tool.py', 'dependency_checkout_provenance.py', 'verify_direct_client_dependencies.py']]]
-        files.append(ROOT / 'spec/dependency-policy/v0/direct-client-development.json')
-        files.append(ROOT / 'scripts/openssl_symbols.py')
-        files.append(ROOT / 'spec/privacy-manifest/v0/targets/ios-app/PrivacyInfo.xcprivacy')
-        return {str(p.relative_to(ROOT)): sha(p) for p in files}
     terminal_lock = json.loads((ROOT / 'Native/Terminal/source-lock.json').read_text())
     vendor = ROOT / terminal_lock['Citadel']['localPath']
     if {str(p.relative_to(vendor)): sha(p) for p in sorted(vendor.rglob('*')) if p.is_file()} != terminal_lock['Citadel']['files']:

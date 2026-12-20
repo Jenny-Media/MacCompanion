@@ -43,6 +43,16 @@ def store_export_options(team, certificate, profiles):
             'testFlightInternalTestingOnly': False}
 
 
+def verify_distribution_inputs(report, base):
+    from build_vnc_ios_development import source_inputs
+    if not report.get('openSSLSymbols'):
+        raise SystemExit('Rebuild OpenSSL and the device app with source symbols before distribution.')
+    if source_inputs() != report['inputs']:
+        raise SystemExit('Device build inputs changed. Rebuild before distribution.')
+    if not (base / openssl_symbols.NAME / openssl_symbols.DWARF).is_file():
+        raise SystemExit('Missing the OpenSSL dSYM from device evidence. Rebuild before distribution.')
+
+
 def verify_store_inputs(report, project, transport_digest=None, license_path=None):
     policy = json.loads((ROOT / STORE_POLICY).read_bytes())
     if (policy['profile'] != 'maccompanion.ios-app-store-candidate.v1'
@@ -91,6 +101,9 @@ def execute(args, parser, compiler):
     report = json.loads((base / 'build-report.json').read_text())
     if report['sdk'] != 'iphoneos' or not report['normalSourceRoot'] or report['releaseAdmitted']:
         raise SystemExit('Expected the normal device development build report.')
+    distribution = bool(args.distribution_team or args.external_beta)
+    if distribution:
+        verify_distribution_inputs(report, base)
     for relative, sha in report['inputs'].items():
         if digest(ROOT / relative) != sha:
             raise SystemExit('Application source changed: ' + relative)
@@ -198,6 +211,8 @@ def execute(args, parser, compiler):
             '-destination', 'generic/platform=iOS', '-derivedDataPath', compiler / 'DerivedData',
             '-onlyUsePackageVersionsFromResolvedFile', '-skipPackagePluginValidation',
             '-archivePath', archive, 'archive', stdout=log, stderr=subprocess.STDOUT)
+    if distribution:
+        verify_distribution_inputs(report, base)
     for relative, sha in inputs.items():
         if digest(ROOT / relative) != sha:
             raise SystemExit('Sources changed during archive.')

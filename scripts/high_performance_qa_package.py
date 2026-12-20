@@ -67,6 +67,9 @@ def transport_sources(candidate):
         sys.path.pop(0)
     reference = profile()
     verify_package(candidate, reference['candidateSHA256'])
+    adapter = 'Sources/RFBTransport/Crypto/ProtectedTransport.swift'
+    if regular_bytes(candidate / adapter) != regular_bytes(ROOT / 'Native/Dependencies/HighPerformance/ProtectedTransport.swift'):
+        raise SystemExit('Unexpected shared transport adapter.')
     lock = json.loads(regular_bytes(ROOT / 'Native/Terminal/Package.resolved'))
     engine = json.loads(regular_bytes(candidate / 'Package.resolved'))
     identity = reference['iosTransportQA']['packages']
@@ -97,7 +100,7 @@ def transport_sources(candidate):
 
 def restrict_transport(files):
     from prepare_candidate import profile, regular_bytes, verify
-    patch = regular_bytes(PROBE / 'Candidate/ios.patch')
+    patch = regular_bytes(ROOT / 'Native/Dependencies/HighPerformance/ios.patch')
     verify(patch, profile()['iosTransportQA']['patchSHA256'], 'iOS transport changes')
     with tempfile.TemporaryDirectory() as temp:
         paths = ('Sources/RFBTransport/Session/TransportSession.swift',

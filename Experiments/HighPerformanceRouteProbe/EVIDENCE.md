@@ -471,7 +471,7 @@ timing on the LAN or physical restoration.
 The [opt-in iOS suite](../NormalVNCViewportQA/DesktopSSHTransportTests.swift)
 used a synthetic SSH server, freshly generated RSA public keys and a
 separate loopback TCP peer. The iPhone simulator passed the following
-twelve cases with the [restricted library](Candidate/ios.patch). The
+twelve cases with the [restricted library](../../Native/Dependencies/HighPerformance/ios.patch). The
 engine and viewer in the installed phone probe are unchanged.
 
 | Endpoint or response | Direct public query bytes | Synthetic login bytes | Observation |

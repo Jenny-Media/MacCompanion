@@ -7,6 +7,10 @@ import tempfile
 import unittest
 
 from verify_high_performance_device import ROOT, configure_trial
+from prepare_vnc_internal_testflight import verify_distribution_inputs
+from build_vnc_ios_development import source_inputs
+import openssl_symbols
+from unittest.mock import patch
 from prepare_vnc_internal_testflight import digest, internal_export_options, store_export_options, verify_store_inputs
 
 
@@ -70,6 +74,26 @@ class StoreCandidateTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 2)
                     self.assertIn('not allowed' if extra else 'distribution signing', result.stderr)
                     self.assertFalse(output.exists())
+
+    def test_distribution_refuses_legacy_symbols_and_source_membership_drift(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            inputs = source_inputs()
+            self.assertIn('project.yml', inputs)
+            report = {'inputs': inputs}
+            with self.assertRaisesRegex(SystemExit, 'Rebuild OpenSSL'):
+                verify_distribution_inputs(report, base)
+            report['openSSLSymbols'] = {'file': 'checksum'}
+            with self.assertRaisesRegex(SystemExit, 'Missing the OpenSSL'):
+                verify_distribution_inputs(report, base)
+            dwarf = base / openssl_symbols.NAME / openssl_symbols.DWARF
+            dwarf.parent.mkdir(parents=True)
+            dwarf.touch()
+            verify_distribution_inputs(report, base)
+            for path in ('Apps/MacCompanionIOS/Added.swift', 'Native/VNC/Added.png'):
+                with patch('build_vnc_ios_development.source_inputs', return_value={**inputs, path: 'extra'}):
+                    with self.assertRaisesRegex(SystemExit, 'inputs changed'):
+                        verify_distribution_inputs(report, base)
 
     def test_store_export_is_distinct_and_preserves_symbols(self):
         for build, internal in ((internal_export_options, True), (store_export_options, False)):
