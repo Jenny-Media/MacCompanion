@@ -1,0 +1,28 @@
+Use your Mac from your iPhone or iPad. See your desktop, run a command, move a file or use your phone as a trackpad. Mac Companion connects directly to the services built into macOS. There’s no helper to install on your Mac and no Mac Companion account to create.
+
+CHOOSE YOUR DESKTOP
+Mirror Mac Screen shows what’s on your Mac. Virtual Display gives you a desktop sized for your device and may temporarily darken the Mac’s screen. Pinch to zoom, fit the whole desktop or choose a monitor when your Mac reports multiple displays.
+
+HIGH PERFORMANCE ON LOCAL WI-FI
+Mac Companion tries High Performance automatically on compatible Macs for smoother scrolling and motion. It verifies your Mac through SSH and uses separate encrypted connections for video and input. Standard carries the desktop and input through SSH and is available when High Performance isn’t supported. Check Connection Details to see which mode is active.
+
+MAKE MY MACS YOURS
+Choose what a tap or swipe opens on this device. Set defaults for all your Macs or customize just one. Try the gestures in Settings without connecting. Save multiple addresses for the same Mac, including a private VPN address for use away from home.
+
+TYPE AND NAVIGATE
+Use Trackpad & Keyboard to control a Mac you can already see, like one connected to a TV. Tap to click, hold to drag and scroll with two fingers. Write in Compose Text and send the draft to the focused field on your Mac.
+
+TERMINAL AND FILES
+Open an independent SSH shell with a password or an Ed25519 key. Keep numbers, modifiers and navigation keys handy. Browse folders and transfer individual files over SFTP.
+
+ROOM TO WORK
+Use portrait or landscape on iPhone and iPad. On iPhone Duo, Book places your desktop or Terminal beside the controls. Tabletop separates content and input across the fold.
+
+BACKUP AND OPTIONAL SYNC
+Back up Mac settings, keyboard layouts, shortcuts and saved text to a file. Keep it private because it can include addresses and saved text. Optional iCloud Sync uses iCloud Keychain and is off by default. My Macs shortcut defaults stay on each device. Passwords, private keys and trusted Mac identities are excluded from sync and backups.
+
+FREE ESSENTIALS, OPTIONAL PRO
+One saved Mac, one SSH key, the core connection modes, Files and local backup are free. Lifetime Pro adds multiple Macs and named keys, custom quick actions and Terminal controls, saved text snippets and SSH key installation. The optional 14-day trial does not renew or charge automatically.
+
+REQUIREMENTS
+Requires iOS or iPadOS 26 or later and an awake, reachable Mac. Enable Remote Login for your Mac account and also enable Screen Sharing for desktop or trackpad access. Verify the Mac’s SSH fingerprint before trusting it. Use a trusted local network or your own private VPN such as Tailscale. VPN connections use Standard. Mac Companion provides no public relay or VPN. Audio streaming and individual window capture are not included.

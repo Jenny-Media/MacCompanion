@@ -53,8 +53,10 @@ beta invitation.
 Fonts use the system stack; artwork, styles and scripts are served from the site.
 The only browser storage is appearance preference. Product privacy disclosures
 cover local credentials, iOS 1.1 local backups and optional iCloud Keychain sync,
-SSH encryption for desktop/input and Terminal transport, Live Activities, Apple
-purchases and support.
+SSH for Standard Screen Sharing and Terminal, the SSH verification and separate
+encrypted video and input paths in iOS and iPadOS 1.2 High Performance, Live
+Activities, Apple purchases and support. Keep the version qualifier on new
+features while the public app is on 1.1.5.
 
 The public site is hosted on Vercel at <https://mac.jenny.media/>, in the
 `mac-companion` project under `xcv58s-projects`. `vercel.json` serves the generated

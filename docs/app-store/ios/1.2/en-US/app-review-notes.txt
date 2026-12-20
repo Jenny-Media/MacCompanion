@@ -1,0 +1,20 @@
+Mac Companion connects to a Mac the reviewer controls. The app has no vendor account, hosted desktop, helper or software catalog. Software stays on the Mac. Use a test account on your own Mac. No demo credentials are required.
+
+SETUP
+1. Keep the test Mac awake, unlocked and signed in to the test account, with the lid open. Connect the iPhone or iPad to the same trusted local network over Wi-Fi.
+2. On the Mac, open System Settings > General > Sharing. Enable Remote Login and Screen Sharing for that account. Screen Sharing and Remote Management cannot be enabled together.
+3. In My Macs, tap Add Mac, enter the Mac’s local hostname or IP address and allow Local Network access. Use the Mac account’s short username and password. Save Login is optional.
+4. Before trusting the Mac, compare the displayed SSH fingerprint with the matching host key on the Mac. For Ed25519, run ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256 in Terminal on the Mac. Stop on a mismatch.
+
+WHAT TO CHECK IN 1.2
+• Open the Mac’s menu and choose Mirror Mac Screen. Move the pointer and look in Session > Connection Details for High Performance or Standard.
+• Choose Virtual Display and try Display > Desktop Size. The Mac’s physical screen may go dark temporarily. Disconnect to restore it. On a Mac with multiple displays, Display > Monitor can reconnect using Standard to show another monitor or All Displays.
+• In App Settings > My Macs Shortcuts, try tap and swipe actions with Try It Here. Edit Mac > Tap & Swipe Shortcuts lets you customize one Mac.
+
+CONNECTIONS
+High Performance is automatic on compatible local Wi-Fi connections with the default SSH (22) and Screen Sharing (5900) ports. It checks the direct Screen Sharing key against a fresh reference obtained over verified SSH before sending the Screen Sharing login. Controls use an encrypted direct connection and video uses encrypted UDP to the same Mac. Standard uses Screen Sharing over SSH, including on private VPN routes. Unsupported configurations can start in Standard. A key mismatch stops the connection. Trackpad & Keyboard uses Standard. Terminal uses SSH and Files uses SFTP.
+
+One saved Mac and the core modes are free. To test purchases or restore them, open App Settings > Pro. The optional 14-day trial does not renew or charge automatically. Lifetime Pro is a one-time purchase.
+
+https://mac.jenny.media/support/
+https://mac.jenny.media/privacy/
