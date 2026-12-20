@@ -1,0 +1,4 @@
+• High Performance starts automatically on compatible Macs over local Wi-Fi for smoother screen sharing.
+• Change desktop size or switch monitors from the Display menu.
+• Set tap and swipe shortcuts for all your Macs, then customize individual Macs.
+• See the active connection mode and copy a troubleshooting summary in Connection Details.
