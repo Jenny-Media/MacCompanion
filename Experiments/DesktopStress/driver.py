@@ -530,6 +530,43 @@ def verify_redraw(events):
             'invalid-render-recovery')
 
 
+def verify_first_receipt(events, radio):
+    """A late positive is evidence of the injection, never proof of a reveal."""
+    submissions = [int(e[0]) for e in events if e[1:] == ['stamp', 'submitted']]
+    ready = [i for i, e in enumerate(events) if e[1:] == ['connected', '1']]
+    require(len(submissions) == len(ready) == 1 and control_sessions(radio) == 1
+            and streams_closed(radio) and sum(e[1] == 'start' for e in events) == 1,
+            'incorrect-first-session')
+    before = events[:ready[0]]
+    positive = [e for e in before if e[1] == 'firstReceipt' and e[4] == '1']
+    require(len(positive) >= 2 and int(positive[0][0]) - submissions[0] >= 1200
+            and all(int(e[2]) < int(e[3]) for e in positive[:-1])
+            and positive[-1][2] == positive[-1][3]
+            and int(positive[-1][2]) >= 3, 'missing-current-receipt')
+    require(not any(e[1] in ('motionWrite', 'point', 'standard', 'refresh') for e in before),
+            'unsafe-first-recovery')
+
+
+def verify_switch_moves(case, events):
+    """Each switched display must respond to the first write, without a replay."""
+    owner = 'fresh' if case.mode == 'ssh' else 'reuse'
+    expected = []
+    for leg in range(case.count + 1):
+        if leg:
+            expected.append(('ready', str(leg), owner))
+        expected.append(('fresh', str(leg)))
+        for quadrant in ('0', '3'):
+            expected.extend([('motionWrite', '1'), ('point', str(leg)),
+                             ('response', str(leg), quadrant)])
+    observed = []
+    for event in events:
+        if event[1] == 'ready':
+            observed.append(('ready', event[2], event[4]))
+        elif event[1] in ('fresh', 'motionWrite', 'point', 'response'):
+            observed.append(tuple(event[1:4 if event[1] == 'response' else 3]))
+    require(observed == expected, 'unverified-switch-move')
+
+
 def verify(case, events, samples, radio):
     def get(kind):
         return [e for e in events if e[1]==kind]
@@ -552,11 +589,13 @@ def verify(case, events, samples, radio):
                     for ts in observed[tuple(map(int,(w,h,x,y)))]), 'guest-input-mismatch')
     require(get('resources') and all(int(e[2])<2 for e in get('resources')), 'thermal')
     require(len(get('pass')) + len(get('standardPass')) + len(get('resized')) == (
-        0 if case.mode in ('cold','coldMirror','address','cancel','soak','missMirror','missLive') else case.count), 'missing-leg')
+        0 if case.mode in ('cold','coldMirror','address','cancel','soak','missMirror','missLive','lateFirst') else case.count), 'missing-leg')
+    if case.mode == 'lateFirst':
+        verify_first_receipt(events, radio)
     if case.mode=='mixed':
         require(len(get('transfer'))==case.count,'missing-transfer')
-    if case.mode=='ssh':
-        require(sum(e[4]=='fresh' for e in get('ready'))==case.count,'missing-recovery')
+    if case.mode in ('modes', 'ssh'):
+        verify_switch_moves(case, events)
     if case.mode.startswith('standard'):
         require(len(get('standardPass'))==1, 'missing-fallback')
     if case.mode=='cancel':

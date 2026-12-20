@@ -37,7 +37,7 @@ def configure(spec, app, evidence):
     (evidence / 'Stress.h').write_text(
         '#import "' + settings['SWIFT_OBJC_BRIDGING_HEADER'] + '"\n' + interfaces +
         '\nint ReadMarker(id<CompanionDesktopVideoSurface> _Nullable surface, UIImage * _Nullable frame, double width);\n'
-        'void QAWithholdPair(void);\n')
+        'void QAWithholdPair(void);\nvoid QADelayFirstReceipts(void);\n')
     obj = (qa / 'DesktopVideoSurfaceTests.m').read_text()
     (evidence / 'Stress.m').write_text(
         '#import "Stress.h"\n' + obj[obj.index('@interface CompanionVNCViewer (ProtectedMenuTesting)'):
@@ -112,10 +112,38 @@ extension VNCRemoteDesktopView.Coordinator {
             source = trace('let visible = reveal()', r'if !visible {print("QA \(Int(Date().timeIntervalSince1970*1000)) hidden")}')
         if filename == 'DesktopVideoSurface.m':
             source = 'static int qaWithheld; void QAWithholdPair(void) { qaWithheld = 2; }\n' + source
+            # Only the isolated lateFirst case delays delivery. Keep the real
+            # drawable, timestamp, epoch comparison and presentation logic.
+            source = 'static _Atomic int qaLate; void QADelayFirstReceipts(void) { qaLate = 1; }\n' + source
+            source = trace('_presentedCount++;', 'if (qaLate) qaLate = 0;')
             source = source.replace('#import "DesktopVideoSurface.h"','#import "'+str(hp/'DesktopVideoSurface.h')+'"').replace('#import "../VNC/CompanionVNCFramebufferBounds.h"','#import "'+str(vnc/'CompanionVNCFramebufferBounds.h')+'"')
             source = trace('CAMetalLayer *_display;', r'unsigned _scheduledQA, _receiptsQA, _zeroQA, _nilQA, _staleQA;')
             source = trace('dispatch_group_enter(_work);','_scheduledQA++;')
             source = trace('if (_retired || epoch != _drawEpoch || !_pending[@(update)]) return;', '_nilQA++;')
+            anchor = '''        dispatch_async(dispatch_get_main_queue(), ^{
+            DesktopVideoSurface *surface = weak;'''
+            if source.count(anchor) != 1:
+                raise ValueError('Review the first presentation callback hook.')
+            source = source.replace(anchor, r'''        void (^deliver)(void) = ^{
+            DesktopVideoSurface *surface = weak;
+            if (surface && !surface->_retired && !surface->_presentedCount) {
+                printf("QA %lld firstReceipt %llu %llu %d\n",(long long)(NSDate.date.timeIntervalSince1970*1000),
+                    (unsigned long long)epoch,(unsigned long long)surface->_drawEpoch,time>0);
+                fflush(stdout);
+            }''')
+            end = '''        });
+    }];
+    [buffer addCompletedHandler:'''
+            if source.count(end) != 1:
+                raise ValueError('Review the first presentation dispatch hook.')
+            source = source.replace(end, '''        };
+        if (qaLate && time > 0) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1250 * NSEC_PER_MSEC), dispatch_get_main_queue(), deliver);
+        } else {
+            dispatch_async(dispatch_get_main_queue(), deliver);
+        }
+    }];
+    [buffer addCompletedHandler:''')
             source = trace('DesktopVideoSurface *surface = weak;', r'if(surface && epoch != surface->_drawEpoch) surface->_staleQA++;')
             source = trace('- (void)presented:(uint64_t)update time:(CFTimeInterval)time {', r'_receiptsQA++; if(time<=0) _zeroQA++;')
             source = trace('_receiptsQA++; if(time<=0) _zeroQA++;', r'''if (qaWithheld && _shown && _pending[@(update)]) {

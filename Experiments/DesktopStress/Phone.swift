@@ -8,7 +8,7 @@
   import os
   enum Work: String {
     case modes, ssh, standardMirror, standardVirtual, resize, mixed, soak, cold, mirror, cancel,
-      address, coldMirror, silentMirror, silentVirtual, missMirror, missLive
+      address, coldMirror, silentMirror, silentVirtual, missMirror, missLive, lateFirst
   }
   enum SwitchFault {
 
@@ -252,6 +252,13 @@
       try await sftp.close()
     }
     func start(_ update: (String) -> Void) async throws {
+      // A suspended launch may have been terminated between USB delivery
+      // and consumption. Only accept a configuration sent after our own
+      // waiting event, and consume it before waiting for foreground access.
+      let file = base.appendingPathComponent("run.txt")
+      if FileManager.default.fileExists(atPath: file.path) {
+        try FileManager.default.removeItem(at: file)
+      }
       let out = base.appendingPathComponent("results.txt")
       try Data().write(to: out, options: .completeFileProtection)
       handle = try FileHandle(forWritingTo: out)
@@ -262,18 +269,18 @@
       guard let executable = Bundle.main.executableURL else { throw POSIXError(.ENOENT) }
       let digest = SHA256.hash(data: try Data(contentsOf: executable, options: .mappedIfSafe))
       log("waiting", digest.map { String(format: "%02x", $0) }.joined())
-      let file = base.appendingPathComponent("run.txt")
       step = "config"
       for _ in 0..<450 {
-        if let text = try? String(contentsOf: file, encoding: .utf8), text.hasSuffix("\nend"),
-          UIApplication.shared.applicationState == .active
-        {
+        if let text = try? String(contentsOf: file, encoding: .utf8), text.hasSuffix("\nend") {
           break
         }
         try await Task.sleep(for: .milliseconds(200))
       }
       let input = try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\n")
       try FileManager.default.removeItem(at: file)
+      if UIApplication.shared.applicationState != .active {
+        _ = try await foreground()
+      }
       guard input.count == 12, input.last == "end", input[1].starts(with: "ssh-ed25519 "),
         let count = Int(input[3]), (1...30).contains(count),
         let requested = Work(rawValue: input[4]), let screen = Int(input[5]), let ssh = Int(input[6]),
@@ -283,8 +290,14 @@
         let record = UUID(uuidString: input[9]), let seconds = Int(input[10]),
         (0...28800).contains(seconds)
       else { throw POSIXError(.EINVAL) }
-      let work: Work = requested == .missMirror ? .coldMirror : requested == .missLive ? .soak : requested
+      let work: Work = switch requested {
+      case .missMirror: .coldMirror
+      case .missLive: .soak
+      case .lateFirst: .cold
+      default: requested
+      }
       if requested == .missMirror { QAWithholdPair() }
+      if requested == .lateFirst { QADelayFirstReceipts() }
       sample()
       update("Testing the isolated Mac")
       try await Task.sleep(for: .milliseconds(350))

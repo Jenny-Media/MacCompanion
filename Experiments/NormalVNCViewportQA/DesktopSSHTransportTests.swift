@@ -2813,7 +2813,8 @@ extension DesktopSSHTransportTests {
                                    wake: WakeReply = .silent, liveOffer: LiveOffer? = nil, invalidateFallback: Bool = false,
                                    interruption: StartupInterruption? = nil, mirrorHandoff: MirrorHandoff? = nil,
                                    foldAfterConfirmation: Bool = false, restart: VirtualRestart? = nil,
-                                   stallResize: ResizeStall? = nil, initialVideoDelay: Duration = .zero) async throws {
+                                   stallResize: ResizeStall? = nil, initialVideoDelay: Duration = .zero,
+                                   delayedFirstReceipt: Bool = false) async throws {
         let priorAttempts = retryAfterClose ? 2 : 0
         let interruptedSockets = (0..<priorAttempts).map { _ in PictureDatagrams() }
         let profile = vectors.iosTransportQA.coordinator
@@ -3325,6 +3326,18 @@ extension DesktopSSHTransportTests {
                             try await wait("Covered display closed") { peer.ended }
                             XCTAssertTrue(peer.receivedWake)
                         } else {
+                            if delayedFirstReceipt {
+                                // A static desktop has only this one decoded picture. After
+                                // layer replacement a delayed receipt still belongs to draw 3.
+                                let original = surface.layer
+                                try await wait("Covered layer replacement") { surface.layer !== original }
+                                try await Task.sleep(for: .milliseconds(1_250))
+                                XCTAssertEqual((surface.value(forKey: "drawEpoch") as? NSNumber)?.uint64Value, 3)
+                                XCTAssertFalse(video.startup.committed)
+                                XCTAssertFalse(video.ordinaryControlInputAvailable)
+                                XCTAssertEqual(peer.inputs, 0)
+                                XCTAssertEqual(state.ready, 0)
+                            }
                             surface.presented(1, time: 1)
                             XCTAssertTrue(video.startup.committed)
                             XCTAssertTrue(video.ordinaryControlInputAvailable)
@@ -3553,7 +3566,11 @@ extension DesktopSSHTransportTests {
         }
         switch sample.outcome {
         case .highPerformance:
-            try verifyStages(sample, rule.protected)
+            var stages = rule.protected
+            if delayedFirstReceipt {
+                stages.insert("redrawn", at: try XCTUnwrap(stages.firstIndex(of: "presented")))
+            }
+            try verifyStages(sample, stages)
             XCTAssertEqual(sample.route, .loopback)
             XCTAssertNil(sample.fallback)
             XCTAssertNotNil(sample.selectionToReadyMS)
@@ -3684,6 +3701,12 @@ extension DesktopSSHTransportTests {
             setup: policy.setup, operation: policy.operation, media: policy.media,
             presentation: policy.presentation, cleanup: policy.cleanup)
         XCTAssertEqual(independent.audioLeadGrace, .zero)
+    }
+
+    func testCoveredReplacementAllowsDelayedFirstReceipt() async throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
+        let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
+        try await coordinatorLaunch("fresh", vectors: vectors, phoneTrial: true, delayedFirstReceipt: true)
     }
 
     func testPhoneTrialKeepsHighPerformanceWhenFirstVideoArrivesLate() async throws {
