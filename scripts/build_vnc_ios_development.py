@@ -58,6 +58,7 @@ def build(args, parser, session):
         files += [Path(__file__), *[ROOT / 'scripts' / name for name in ['build_cache.py', 'direct_app_naming.py', 'prepare_macos_vnc_cursor.py', 'prepare_vnc_read_service.py', 'prepare_uikit_swiftterm.py', 'prepare_swiftterm_build_tool.py', 'dependency_checkout_provenance.py', 'verify_direct_client_dependencies.py']]]
         files.append(ROOT / 'spec/dependency-policy/v0/direct-client-development.json')
         files.append(ROOT / 'scripts/openssl_symbols.py')
+        files.append(ROOT / 'spec/privacy-manifest/v0/targets/ios-app/PrivacyInfo.xcprivacy')
         return {str(p.relative_to(ROOT)): sha(p) for p in files}
     terminal_lock = json.loads((ROOT / 'Native/Terminal/source-lock.json').read_text())
     vendor = ROOT / terminal_lock['Citadel']['localPath']
@@ -234,6 +235,7 @@ def build(args, parser, session):
         raise SystemExit('Application sources changed during the build. Rebuild the final sources.')
     report = {'profile': 'maccompanion.normal-ios-direct-screen-sharing-development.v1',
         'openSSLSymbols': symbols,
+        'projectSHA256': sha(args.output / 'project.json'),
         'appNaming': naming, 'normalSourceRoot': True, 'releaseAdmitted': False, 'sdk': args.sdk, 'app': str(app),
         'packageSources': package_sources, 'swiftTermPressEndpoint': json.loads((ROOT / 'spec/dependency-policy/v0/direct-client-development.json').read_text())['uikitSwiftTermPressEndpoint'],
         'cursorAdapter': cursor_provenance, 'upstream': LOCK, 'terminalDependencies': terminal_lock, 'terminalPackagePins': expected_pins, 'libVNCClientSHA256': sha(build / 'libvncclient.a'), 'inputs': inputs,

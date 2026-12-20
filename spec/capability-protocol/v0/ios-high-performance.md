@@ -1,4 +1,4 @@
-# iOS and iPadOS High Performance development profile v1
+# iOS and iPadOS High Performance profile v1
 
 This conditional revision to [direct Screen Sharing](direct-screen-sharing.md)
 applies to eligible fresh Virtual Display and Mirror starts. Standard is the default
@@ -16,6 +16,20 @@ executables and run the hosted viewer and SSH tests in that configuration.
 A hosted test build that includes the experimental renderer alone is useful
 for presentation tests but cannot establish rollback. No data migration or
 remembered engine choice is required.
+
+## Signed App Store candidates
+
+An explicit App Store archive may select the pinned High Performance package
+in [the iOS release policy](../../dependency-policy/v0/ios-app-store.json).
+Build a new optimized device binary with its own production selector.
+The development trial and Internal Only archive cannot be promoted.
+Use the same iPhone and iPad admission, SSH verification, protected media,
+fallback and teardown rules below. No wire formats or decisions change.
+Exclude simulator and trial hooks, diagnostic logging and test targets.
+Require matching distribution profiles, package pins, license and debug
+symbols. The Standard rollback archive must omit the package and renderer.
+Default development and cloud builds stay Standard. Creating a candidate or
+distributing it internally does not approve it for customer distribution.
 
 ## One action and one owner
 

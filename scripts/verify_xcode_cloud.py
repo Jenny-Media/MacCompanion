@@ -124,6 +124,7 @@ class CloudProjectTests(unittest.TestCase):
                 path = root / relative
                 saved = path.read_bytes()
                 for marker in ['MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT', 'MACCOMPANION_HEVC_DECODER_QA',
+                               'MACCOMPANION_APP_STORE_HP', 'MACCOMPANION_INTERNAL_HP_BETA',
                                'MACCOMPANION_PROTECTED_TRANSPORT_QA', 'Native/HighPerformance', 'HPTransportQA',
                                'HPVideoQA', 'RFBRendering', 'RFBTransport', 'HighPerformanceRouteProbe']:
                     with self.subTest(file=relative, marker=marker):

@@ -1,4 +1,4 @@
-#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA || MACCOMPANION_TRIAL_RULE_TESTS
+#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA || MACCOMPANION_APP_STORE_HP || MACCOMPANION_TRIAL_RULE_TESTS
 import Foundation
 
 /// Scoped to this attempt. An observation is not necessarily a replacement.
@@ -57,11 +57,13 @@ struct DesktopTrialAdmission {
 }
 #endif
 
-#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA
+#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA || MACCOMPANION_APP_STORE_HP
 #if !os(iOS) || targetEnvironment(simulator) || targetEnvironment(macCatalyst) || !MACCOMPANION_PROTECTED_TRANSPORT_QA || !MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT || !MACCOMPANION_VNC_DEVELOPMENT || !MACCOMPANION_HEVC_DECODER_QA
 #error("Automatic selection requires the protected iOS device transport and decoder.")
 #endif
-#if MACCOMPANION_INTERNAL_HP_BETA && (DEBUG || MACCOMPANION_DEVICE_TRIAL)
+#if MACCOMPANION_APP_STORE_HP && (DEBUG || MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA || MACCOMPANION_TRIAL_RULE_TESTS || HP_ROUTE_ENGINE_QA)
+#error("The App Store client cannot include beta, trial, probe or Debug behavior.")
+#elseif MACCOMPANION_INTERNAL_HP_BETA && (DEBUG || MACCOMPANION_DEVICE_TRIAL)
 #error("Internal TestFlight must exclude Debug and device trial diagnostics.")
 #elseif MACCOMPANION_DEVICE_TRIAL && !DEBUG
 #error("Device trial diagnostics require Debug.")

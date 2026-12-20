@@ -1,10 +1,35 @@
 # Automatic High Performance readiness
 
-Updated 17 December 2026. The shipping client still uses Standard. The
+Updated 20 December 2026. The shipping client still uses Standard. The
 [conditional route contract](../spec/capability-protocol/v0/ios-high-performance.md)
 starts with no admitted configurations. Key and engine choices must be made
 again on each new launch. No changes to the macOS handoff, legacy grants or
 production login store are part of the experiment.
+
+## App Store release candidate
+
+Use the [managed device build](build-cache-workflow.md) with freshly generated
+OpenSSL symbols. The [archive builder](../scripts/prepare_vnc_internal_testflight.py)
+requires the exact device evidence run, a fresh output path, version and build
+number, distribution team and certificate, and the app and widget profiles.
+Choose one explicit mode for the optimized, signed Release configuration.
+
+- `--app-store-transport <verified engine directory>` uses the same automatic
+  local Wi-Fi selection, protected session and Standard fallback as the internal
+  trial. Only the [pinned library, notice and package lock](../spec/dependency-policy/v0/ios-app-store.json)
+  are admitted. The separate `MACCOMPANION_APP_STORE_HP` flag excludes the
+  trial, beta and Debug selectors. The shared decoder and protected transport
+  compilation flags select the same modules tested internally.
+- `--app-store-standard` builds the rollback client. It checks the generated
+  project and signed archive symbols for absence of the renderer and engine.
+  Use a fresh build number if distributing a rollback.
+
+Both require matching OpenSSL source symbols in the archive. Verify
+`archive-report.json`, the archive and `AppStoreUpload.plist` before a
+separately authorized upload. An App Store candidate can be tested internally
+without submitting it for review. Customer release still requires signoff.
+The default project and Xcode Cloud remain Standard. The original
+`--high-performance-transport` option still produces Internal Only builds.
 
 | Phase | Evidence and outstanding checks |
 |---|---|
