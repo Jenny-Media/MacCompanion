@@ -47,6 +47,13 @@ static _Thread_local int protocolFailure;
 static _Thread_local int protocolStage;
 static _Thread_local int readFailure;
 static _Thread_local BOOL decoderFailed, appleGestureBanner;
+#if TARGET_OS_IOS && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+@interface CompanionVNCSession (FallbackHeader)
+- (void)observeAuthenticatedFallback;
+@end
+// Borrowed only for the synchronous library call on this session's worker.
+static _Thread_local CompanionVNCSession * __unsafe_unretained fallbackOwner;
+#endif
 static const int64_t VirtualStartupImageTimeoutSeconds = 20;
 // Classify upstream constants. Only the known banner reads numeric arguments;
 // never format or retain server strings, credentials or other arguments.
@@ -63,7 +70,13 @@ static void QuietLog(const char *format, ...) {
         appleGestureBanner = major == 3 && minor == 889; protocolStage = 1;
     }
     else if (!strcmp(format, "Selected Security Scheme %d\n")) protocolStage = 2;
-    else if (!strcmp(format, "VNC authentication succeeded\n")) protocolStage = 4;
+    else if (!strcmp(format, "VNC authentication succeeded\n")) {
+#if TARGET_OS_IOS && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+        if (appleGestureBanner && protocolStage == 3 && !protocolFailure && !readFailure)
+            [fallbackOwner observeAuthenticatedFallback];
+#endif
+        protocolStage = 4;
+    }
     if (!strcmp(format, "HandleARDAuth: generating keypair failed\n")) protocolFailure = 3;
     else if (!strcmp(format, "HandleARDAuth: creating shared key failed\n")) protocolFailure = 4;
     else if (!strcmp(format, "HandleARDAuth: hashing shared key failed\n")) protocolFailure = 5;
@@ -986,6 +999,27 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
     [_lock unlock];
     return pending;
 }
+- (void)observeAuthenticatedFallback {
+    void (^pending)(void) = self.fallbackHeaderPending;
+    if (!pending) return;
+    [_lock lock];
+    NSInteger generation = _generation;
+    BOOL eligible = _running && !_stopping && !_paused && !_established && _socket >= 0
+        && _handshakeStage == 3 && _credentialRequests == 1;
+    if (eligible) _handshakeStage = 4;
+    [_lock unlock];
+    if (!eligible) return;
+    __weak CompanionVNCSession *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        CompanionVNCSession *owner = weakSelf;
+        if (!owner) return;
+        [owner->_lock lock];
+        BOOL current = owner->_generation == generation && owner->_handshakeStage == 4 &&
+            owner->_running && !owner->_stopping && !owner->_paused && !owner->_established && owner->_socket >= 0;
+        [owner->_lock unlock];
+        if (current) pending();
+    });
+}
 #endif
 - (void)beginSocket:(int)socket addresses:(NSArray<NSString *> *)addresses port:(NSInteger)port user:(NSString *)user password:(NSString *)password {
     [_lock lock];
@@ -1059,7 +1093,13 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
 
             SetClientAuthSchemes(client, schemes, 1);
             // Both paths consume/clean up the client on failure; backing pixels are ours.
+#if TARGET_OS_IOS && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+            fallbackOwner = !addresses && !self.inputOnly && self.fallbackHeaderPending ? self : nil;
+#endif
             BOOL connected = [self initializeClient:client inputOnly:self.inputOnly];
+#if TARGET_OS_IOS && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+            fallbackOwner = nil;
+#endif
             self->_username = nil; self->_password = nil;
 #if TARGET_OS_IOS && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
             void (^reopen)(void (^)(int)) = self.mirrorGreetingClosed;

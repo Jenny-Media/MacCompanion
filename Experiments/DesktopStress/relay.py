@@ -21,6 +21,31 @@ class Impairment:
         self.final_window = None
         self.dropped = self.released = 0
         self.counts = collections.Counter()
+        self.opening = collections.deque()
+        self.first_release_ms = None
+
+    def intercept(self, port, data, now):
+        """Restrict startup faults to incoming guest media for this session."""
+        if self.mode == 'silent':
+            self.dropped += 1
+            return True
+        if self.mode != 'delay2200' or (self.first_release_ms is not None and not self.opening):
+            return False
+        # Only the opening window is held. Preserve ordering across ports
+        # without keeping any payload on disk. Fail rather than lose packets.
+        require(len(self.opening) < 8192 and len(data) <= 2048, 'startup-buffer-full')
+        self.opening.append((port, data))
+        return True
+
+    def release_opening(self, now, send):
+        if not self.opening or self.started is None or now < self.started + 2.2:
+            return
+        if self.first_release_ms is None:
+            self.first_release_ms = round((now-self.started)*1000)
+        # Pace the backlog so the receiver can process the burst.
+        for _ in range(min(16, len(self.opening))):
+            send(*self.opening.popleft())
+            self.released += 1
 
     def begin_final_loss(self):
         if self.mode == 'finalLoss' and self.final_window is None:
@@ -28,7 +53,7 @@ class Impairment:
             print('final-window', int(time.time()*1000), flush=True)
 
     def video(self, data):
-        if self.mode == 'clean':
+        if self.mode in ('clean','delay2200','silent'):
             return (data,)
         stream = data[8:12]
         if stream not in self.seen:
@@ -108,6 +133,9 @@ class Relay:
             with self.lock:
                 self.active[port] -= 1
                 if port == 5900 and self.active[port] == 0:
+                    if rule.first_release_ms is not None:
+                        print("opening",rule.first_release_ms,len(rule.opening),flush=True)
+                    rule.opening.clear()
                     print("packets", dict(rule.counts), flush=True)
                     print("fault", rule.mode, rule.released, rule.dropped, flush=True)
                 print("closed",port,int(time.time()*1000),self.active[port],flush=True)
@@ -129,7 +157,15 @@ class Relay:
             print("open", port, int(time.time()*1000), flush=True)
         threading.Thread(target=self.pipe, args=(source, port, rule), daemon=True).start()
 
-    def run(self):
+    def run(self, header=None):
+        with contextlib.ExitStack() as stack:
+            target = f'{self.lab.ip}:5900'
+            if header:
+                from header import HeaderDelay
+                target = stack.enter_context(HeaderDelay(self.lab, header))
+            self.forward(target)
+
+    def forward(self, target):
         lab = self.lab
         lab.route(self.phone)
         require(subprocess.check_output(lab.guest_command('stat -f%Su /dev/console'), timeout=10,
@@ -141,12 +177,13 @@ class Relay:
                    'NumberOfPasswordPrompts=1', 'PreferredAuthentications=password', 'ConnectTimeout=5',
                    'ExitOnForwardFailure=yes', 'ServerAliveInterval=15', 'ServerAliveCountMax=2']
         args = ['/usr/bin/ssh','-F','/dev/null','-N','-T', *['-o'+s for s in options],
-                '-R',f'127.0.0.1:{lab.screen}:{lab.ip}:5900',lab.settings['user']+'@'+lab.ip]
+                '-R',f'127.0.0.1:{lab.screen}:{target}',lab.settings['user']+'@'+lab.ip]
         env = dict(os.environ, SSH_ASKPASS=str(lab.guest/'ask'), SSH_ASKPASS_REQUIRE='force')
         tunnel = subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL)
         try:
             with contextlib.ExitStack() as stack:
                 poll = stack.enter_context(selectors.DefaultSelector())
+                phone_sockets = {}
                 for port in range(5900,5903):
                     pair = []
                     for local in (lab.host,lab.up):
@@ -155,6 +192,7 @@ class Relay:
                         sock.bind((local,port))
                         sock.setblocking(False)
                         pair.append(sock)
+                    phone_sockets[port] = pair[0]
                     for i in (0,1):
                         poll.register(pair[i],selectors.EVENT_READ,(port,i,pair[1-i]))
                 for local,remote in ((lab.ssh,22),(lab.screen,5900)):
@@ -175,7 +213,13 @@ class Relay:
                             self.rule.begin_final_loss()
                         if (lab.root/'stop-relay').exists() or (lab.root/'stop').exists() or os.getppid() == 1 or tunnel.poll() is not None:
                             break
-                    for key,_ in poll.select(.2):
+                    if self.rule.opening:
+                        with self.lock:
+                            if self.rule.started is None and (lab.root/'udp-start').exists():
+                                self.rule.started = float((lab.root/'udp-start').read_text())
+                            self.rule.release_opening(time.monotonic(), lambda port, packet:
+                                phone_sockets[port].sendto(packet,(self.phone, port)))
+                    for key,_ in poll.select(.002 if self.rule.opening else .2):
                         if isinstance(key.data,int):
                             self.accept(key.fileobj,key.data)
                             continue
@@ -185,6 +229,10 @@ class Relay:
                             self.rule.counts['unmatched'] += 1
                             continue
                         self.rule.counts[(port,from_guest)] += 1
+                        if from_guest and self.rule.mode in ('delay2200','silent'):
+                            with self.lock:
+                                if not self.active[5900] or self.rule.intercept(port,data,time.monotonic()):
+                                    continue
                         frames = (data,)
                         if from_guest and len(data)>=12 and data[1]&127==100:
                             frames = self.rule.video(data)
@@ -197,4 +245,4 @@ class Relay:
 
 
 if __name__ == '__main__':
-    Relay(Lab(sys.argv[1])).run()
+    Relay(Lab(sys.argv[1])).run(sys.argv[2] if len(sys.argv)>2 else None)

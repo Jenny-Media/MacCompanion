@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import time
 
-from suite import QUOTAS, split_pilot, stats, summary
+from suite import QUOTAS, STARTS, split_pilot, stats, summary
 
 
 def matrix_results(records,counts):
@@ -43,9 +43,19 @@ def render(path):
     good=[r for r in records if not r.get('failed')]
     failed=len(records)-len(good)
     quota=sum(status['overnightScenarios'].values())
-    rows += [f'**{len(good)} successful launches · {failed} failed launches · {quota} of 1,000 scheduled overnight scenarios recorded**','',
-             f'Pilot gate {"passed" if status["pilotVerified"] else "pending"}. '
-             'This gate checks the automation. Any failed recovery remains a product failure.','']
+    if status.get('startupOnly'):
+        rows += [f'**{len(good)} passed · {failed} failed · {len(records)} of 100 startup cases recorded**','',
+                 '| Start | Passed | Planned | Desktop ready ms, median / p95 / max |',
+                 '| --- | ---: | ---: | --- |']
+        for phase, count in STARTS.items():
+            times=stats([r['opened'] for r in good if r['phase']==phase])
+            metric=' / '.join(str(times[k]) for k in ('median','p95','worst')) if times else '—'
+            rows.append(f'| {phase} | {times.get("n",0)} | {count} | {metric} |')
+        rows.append('')
+    else:
+        rows += [f'**{len(good)} successful launches · {failed} failed launches · {quota} of 1,000 scheduled matrix cases recorded**','',
+                 f'Pilot gate {"passed" if status["pilotVerified"] else "pending"}. '
+                 'This gate checks the automation. Any failed recovery remains a product failure.','']
     if quota:
         rows+=['## Overnight scenarios','',
                '| Workload | Completed | Scheduled | Passed | Failed |','| --- | ---: | ---: | ---: | ---: |']
@@ -90,7 +100,7 @@ def render(path):
         if log.exists():
             samples=[line.split() for line in log.read_text().splitlines() if ' resources ' in line]
             if samples:
-                rows += ['','## Endurance','',f'{len(samples)} resource samples collected. '
+                rows += ['','## Endurance','',f'Target {status.get("enduranceSeconds",28800)//3600} h. {len(samples)} resource samples collected. '
                          f'Peak memory {max(int(s[4]) for s in samples)} MiB. Highest thermal state {max(int(s[3]) for s in samples)}.']
     rows += ['','The device exercises the viewer’s display handlers. Physical rotation, folding, audio, real monitors and optical latency need independent verification.','']
     return '\n'.join(rows)

@@ -8,7 +8,7 @@
   import os
   enum Work: String {
     case modes, ssh, standardMirror, standardVirtual, resize, mixed, soak, cold, mirror, cancel,
-      address
+      address, coldMirror, silentMirror, silentVirtual, missMirror, missLive
   }
   enum SwitchFault {
 
@@ -276,13 +276,15 @@
       try FileManager.default.removeItem(at: file)
       guard input.count == 12, input.last == "end", input[1].starts(with: "ssh-ed25519 "),
         let count = Int(input[3]), (1...30).contains(count),
-        let work = Work(rawValue: input[4]), let screen = Int(input[5]), let ssh = Int(input[6]),
+        let requested = Work(rawValue: input[4]), let screen = Int(input[5]), let ssh = Int(input[6]),
         input[7].range(
           of: "^/private/tmp/desktop-pressure[.][a-zA-Z0-9]+/sample$", options: .regularExpression)
           != nil,
         let record = UUID(uuidString: input[9]), let seconds = Int(input[10]),
         (0...28800).contains(seconds)
       else { throw POSIXError(.EINVAL) }
+      let work: Work = requested == .missMirror ? .coldMirror : requested == .missLive ? .soak : requested
+      if requested == .missMirror { QAWithholdPair() }
       sample()
       update("Testing the isolated Mac")
       try await Task.sleep(for: .milliseconds(350))
@@ -304,7 +306,8 @@
       viewer.connectionAddresses = mac.addresses
       viewer.servicePort = mac.port
       viewer.sshPort = mac.sshPort
-      let originMirror = (work == .standardVirtual && count % 2 == 1) || work == .mirror
+      let originMirror = (work == .standardVirtual && count % 2 == 1)
+        || [.mirror, .coldMirror, .silentMirror].contains(work)
       viewer.verifiedVirtualDesktopSizePreset = originMirror ? 0 : 2
       viewer.restoredDesktopSizePreset = originMirror ? 0 : 1
       let c = VNCRemoteDesktopView.Coordinator(mac: mac)
@@ -406,6 +409,32 @@
         (viewer.value(forKey: "password") as? UITextField)?.text = input[2]
         let t0 = CACurrentMediaTime()
         _ = viewer.perform(NSSelectorFromString("start"))
+        // The host relay suppresses guest UDP only. Do not force the engine,
+        // reserve a local port, or submit a second login to get Standard.
+        if work == .silentMirror || work == .silentVirtual {
+          step = "automaticFallback"
+          for _ in 0..<2400 {
+            if ready == 1 && viewer.session.desktopFrameReady { break }
+            try await Task.sleep(for: .milliseconds(25))
+          }
+          guard let standard = viewer.session as? CompanionVNCSession,
+            starts == 1, ready == 1, standard.connected, standard.desktopFrameReady,
+            !standard.displayHandoffInputBlocked,
+            standard.diagnosticCounters["layoutVirtual"] as? Bool == !originMirror,
+            viewer.value(forKey: "lastFramebuffer") != nil
+          else { throw POSIXError(.ETIMEDOUT) }
+          let elapsed = Int((CACurrentMediaTime() - t0) * 1000)
+          log("initial", elapsed, 1024, originMirror ? 768 : 640, 0)
+          log("standardReady", 0, elapsed)
+          try await Task.sleep(for: .seconds(2))
+          try await verify(viewer, session: nil, width: 1024, height: originMirror ? 768 : 640, leg: 0)
+          guard standard.connected, standard.desktopFrameReady, !standard.displayHandoffInputBlocked
+          else { throw POSIXError(.EIO) }
+          log("standardPass", 0)
+          await finish()
+          sample()
+          return
+        }
         var s = try await wait(0, nil)
         var ids = Set([s.startup.owner.attempt])
         var reserved: Int32 = -1
@@ -418,6 +447,7 @@
           s.startup.layout.height == (originMirror ? 1536 : 1280)
         else { throw POSIXError(.EINVAL) }
         try await verify(viewer, session: s, width: 1024, height: originMirror ? 768 : 640, leg: 0)
+        if requested == .missLive { QAWithholdPair() }
         if work == .cancel {
           viewer.captureMenus = true
           let owner = s.startup.owner.attempt
@@ -457,7 +487,9 @@
             for _ in 0..<30 {
               try await Task.sleep(for: .milliseconds(250))
               try live()
-              if seconds == 1800 && segment < 2 && elapsedMS() >= (segment + 1) * 600_000 {
+              if (seconds == 1800 || seconds == 3600) && segment < 2
+                && elapsedMS() >= (segment + 1) * (seconds / 3) * 1000
+              {
                 segment += 1
                 log("segment", segment, elapsedMS())
               }
@@ -507,7 +539,7 @@
           }
         }
         viewer.captureMenus = true
-        for leg in 1...count where ![Work.soak, .cold, .cancel, .address].contains(work) {
+        for leg in 1...count where ![Work.soak, .cold, .coldMirror, .cancel, .address].contains(work) {
           try checkHealth()
           if work == .resize || work == .mixed {
             var stream: Task<Void, Error>?

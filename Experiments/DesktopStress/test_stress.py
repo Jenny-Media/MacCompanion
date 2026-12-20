@@ -9,10 +9,10 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from driver import Case, control_sessions, event_lines, stopped_case, injection, run_workloads, streams_closed, verify, verify_soak
+from driver import Case, control_sessions, event_lines, stopped_case, injection, run_workloads, streams_closed, verify, verify_redraw, verify_soak
 from relay import Impairment, Relay
 from report import matrix_results
-from suite import (FAULTS, QUOTAS, Suite, check_build, checked_pilot, confirmed_freeze,
+from suite import (FAULTS, QUOTAS, STARTS, starts, Suite, check_build, checked_pilot, confirmed_freeze,
                    gate, overnight, pending, phases, stats, summary)
 
 
@@ -21,6 +21,38 @@ def video(stream, number):
 
 
 class RelayTests(unittest.TestCase):
+    def test_initial_delay_holds_incoming_media_until_udp_ready_plus_2200ms(self):
+        rule=Impairment('delay2200')
+        sent=[]
+        send=lambda port,data: sent.append((port,data))
+        for i in range(20):
+            self.assertTrue(rule.intercept(5900+i%2,video(1,i),1))
+        rule.release_opening(10,send)
+        rule.started=10
+        rule.release_opening(12.19,send)
+        self.assertFalse(sent)
+        rule.release_opening(12.21,send)
+        self.assertTrue(rule.intercept(5900,video(1,20),12.22))
+        rule.release_opening(12.23,send)
+        self.assertEqual(sent,[(5900+i%2,video(1,i)) for i in range(21)])
+        self.assertEqual(rule.released,21)
+        self.assertFalse(rule.intercept(5900,video(1,21),13))
+        self.assertFalse(Impairment('clean').intercept(5900,video(1,22),13))
+        silent=Impairment('silent')
+        self.assertTrue(silent.intercept(5902,b'audio',1))
+        self.assertFalse(silent.opening)
+        self.assertEqual(silent.dropped,1)
+
+    def test_startup_plan_has_real_mirror_and_independent_reopens(self):
+        jobs=list(starts())
+        self.assertEqual(len(jobs),100)
+        self.assertEqual(Counter(name for name,_ in jobs),STARTS)
+        self.assertEqual(Counter(c.mode for name,c in jobs if name=='delayed'),
+                         {'cold':10,'coldMirror':10})
+        self.assertTrue(all(jobs[i-1]==('virtual',Case('cold')) for i,(k,c) in enumerate(jobs)
+                            if k=='reopen'))
+        self.assertEqual([c.fault for k,c in jobs if k=='blocked'],['silent']*10)
+
     def test_overlapping_greeting_reports_one_window_at_last_close(self):
         with tempfile.TemporaryDirectory() as tmp, patch('relay.threading.Thread') as thread, \
                 patch('relay.socket.socket', side_effect=OSError), patch('sys.stdout', new_callable=io.StringIO) as output:
@@ -117,6 +149,54 @@ class EvidenceTests(unittest.TestCase):
         '500 decoder 32 32 0 1 0 0','510 resources 0 56 450','520 done']]
     events.insert(3,'85 fresh 0 73 2'.split())
     positions=[(110,1024,640,201,128),(401,1024,640,819,512)]
+
+    def test_redraw_requires_new_receipt_without_input_or_second_session(self):
+        events=[s.split() for s in ('0 start 1','1 connected 1','2 withheld 6','3 withheld 7',
+                                    '4 renderFence 5','5 renderReceipt 18','6 point 1')]
+        verify_redraw(events)
+        verify_redraw(events[:3]+[events[4],events[3]]+events[5:])
+        with self.assertRaisesRegex(RuntimeError,'missing-render-recovery'):
+            verify_redraw(events[:3]+events[4:6]+[events[3]]+events[6:])
+        for item in ('4 start 2','4 point 1','4 motionWrite 1','4 refresh 0'):
+            with self.assertRaisesRegex(RuntimeError,'invalid-render-recovery'):
+                verify_redraw(events[:5]+[item.split()]+events[5:])
+        for item in ('5 renderReceipt 5','5 renderReceipt 7'):
+            with self.assertRaisesRegex(RuntimeError,'invalid-render-recovery'):
+                verify_redraw(events[:5]+[item.split()]+events[6:])
+        with self.assertRaisesRegex(RuntimeError,'invalid-render-recovery'):
+            verify_redraw(events[:-1])
+
+    def test_silent_launch_requires_real_udp_and_verified_automatic_handoff(self):
+        events=self.events[:-3]+[e.split() for e in ('490 start 1','491 connected 1',
+            '492 metrics standard silent 900 -1 2','493 standardReady 0 4500','494 standardPass 0')]+self.events[-2:]
+        radio='open 22 1\nopen 5900 2\nfault silent 0 100\nclosed 5900 20 0\nclosed 22 21 0'
+        case=Case('silentVirtual',fault='silent')
+        self.assertEqual(verify(case,events,self.positions,radio)['fallbacks'],1)
+        for missing in ('start','metrics','connected','standardReady','standardPass'):
+            with self.assertRaises(RuntimeError):
+                verify(case,[e for e in events if e[1]!=missing],self.positions,radio)
+        with self.assertRaisesRegex(RuntimeError,'missing-fault'):
+            verify(case,events,self.positions,radio.replace('0 100','0 0'))
+
+    def test_full_hour_requires_two_motion_periods_and_quiet_middle(self):
+        case=Case('soak',seconds=3600)
+        events=[e.split() for e in ('0 start 1','1 connected 1','2 initial','3 soakBegin 3600 1')]
+        for i in range(1,361):
+            ms=i*10000
+            if i in (120,240):
+                events.append(f'{ms+3} segment {i//120} {ms}'.split())
+            if i in (5,310):
+                events.append(f'{ms} point {i} 1024 640 201 128'.split())
+            events.append(f'{ms+3} tick {i} {i+1} {ms} {ms}'.split())
+        events += [e.split() for e in ('3600004 endBaseline 3600001 361 0',
+                                       '3600254 tick 361 362 3600251 3600250',
+                                       '3600255 soaked 3600 3600252 362 1')]
+        verify_soak(case,events,'')
+        with self.assertRaisesRegex(RuntimeError,'segment-input'):
+            verify_soak(case,events[:-1]+[['1810000','point'],events[-1]],'')
+        for name in ('point','segment'):
+            with self.assertRaises(RuntimeError):
+                verify_soak(case,[e for e in events if e[1]!=name],'')
 
     def test_soak_requires_full_live_interval_and_recent_final_marker(self):
         case = Case('soak',seconds=10)
@@ -355,6 +435,14 @@ class EvidenceTests(unittest.TestCase):
         failure=stopped_case(Case('modes',2),events,samples,'')
         self.assertEqual(failure['failed'],'missed-first-move')
         self.assertFalse(failure['beforeInput'])
+        # A regular 550 ms observer can span <10 seconds after trimming.
+        short=[r[:] for r in events]
+        short[-4][0]='11763'
+        observed=self.positions+[(t,1024,640,0,0) for t in range(583,11764,550)]
+        self.assertEqual(stopped_case(Case('modes',2),short,observed,'')['failed'],'missed-first-move')
+        for bad in (observed[:-3],observed[:2]+[(583,1024,640,112,135)]+observed[3:]):
+            with self.assertRaisesRegex(RuntimeError,'guest-input-mismatch'):
+                stopped_case(Case('modes',2),short,bad,'')
         for bad in (samples[:10],samples[:6]+samples[12:],samples+[(12100,1024,768,0,0)]):
             with self.assertRaisesRegex(RuntimeError,'guest-input-mismatch'):
                 stopped_case(Case('modes',2),events,bad,'')

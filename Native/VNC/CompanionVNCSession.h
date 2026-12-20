@@ -113,6 +113,9 @@ typedef UIImage CompanionVNCImage;
 /// Optional admission check for a protected-to-Standard handoff. Invoked
 /// on main, with no session lock held, before releasing the login to ARD.
 @property(atomic, copy, nullable) BOOL (^authorizeFallbackLogin)(void);
+/// Main-thread notification after a successful forwarded login if desktop
+/// initialization is still pending. Never supplies another login or socket.
+@property(atomic, copy, nullable) void (^fallbackHeaderPending)(void);
 /// One-shot Mirror handoff only. Called on main for a greeting EOF. The
 /// owner must verify the forwarded stream and reply once with a new fd or -1.
 @property(atomic, copy, nullable) void (^mirrorGreetingClosed)(void (^ _Nonnull resume)(int));

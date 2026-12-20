@@ -287,7 +287,7 @@ import RFBTransport
 
     private var videoInputBlocked: Bool {
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
-        transport?.videoInputBlocked == true
+        video.waitingForRedraw || transport?.videoInputBlocked == true
 #else
         false
 #endif

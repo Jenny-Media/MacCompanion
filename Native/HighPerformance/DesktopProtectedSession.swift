@@ -604,6 +604,11 @@ import RFBTransport
     func observePresentedEnd() {
         startup.returnEnded = { [weak self] in self?.presentedSessionEnded() }
     }
+    func endStalledPresentation() {
+        guard canObserveLossPresentation, startup.video.waitingForRedraw else { return }
+        reserveDisplayRelease()
+        presentedSessionEnded()
+    }
     private func presentedSessionEnded() {
         guard backgroundDrain == nil, stopDrain == nil else { return }
         let stage = resizing ? videoChangeFailureStage : 142

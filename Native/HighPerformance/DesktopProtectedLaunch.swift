@@ -129,6 +129,11 @@ import UIKit
             metrics?.mark(.forwarded)
         } : nil
         let network: DesktopLaunchMetrics.Route = eligibility.network == .validatedVPN ? .vpn : .lan
+        var portsOccupied = false
+        func portsBusy() {
+            portsOccupied = true
+            metrics?.fallback(.portsBusy)
+        }
         func beforeQuery() {
             viewer.videoStartupCheck = live
             metrics?.selecting(network)
@@ -142,15 +147,24 @@ import UIKit
         } else {
             launch = try await HighPerformanceStartup.prepare(child: child, owner: owner, layout: request.layout,
                 conditions: eligibility, deadline: deadline, resize: resize, beforeQuery: beforeQuery,
-                portsBusy: { metrics?.fallback(.portsBusy) }, isCurrent: live)
+                portsBusy: portsBusy, isCurrent: live)
         }
 #else
         launch = try await HighPerformanceStartup.prepare(child: child, owner: owner, layout: request.layout,
             conditions: eligibility, deadline: deadline, resize: resize, beforeQuery: beforeQuery,
-            portsBusy: { metrics?.fallback(.portsBusy) }, isCurrent: live)
+            portsBusy: portsBusy, isCurrent: live)
 #endif
         guard current, !Task.isCancelled else { throw CancellationError() }
-        guard case let .highPerformance(startup) = launch else { return false }
+        guard case let .highPerformance(startup) = launch else {
+            // Local port contention returns the untouched stream to the
+            // coordinator before a protected viewer or handoff exists.
+            if portsOccupied, let standard = initial as? CompanionVNCSession {
+                Self.armHeaderCheck(standard, viewer: viewer, child: child) { [ownsConnection, request] in
+                    ownsConnection() && request.policy.eligibility() == request.selection
+                }
+            }
+            return false
+        }
         startup.metrics = metrics
         metrics?.mark(.referenceClosed)
         if case .retiring = startup.phase { metrics?.fallback(.standardOnly) }
@@ -243,12 +257,28 @@ import UIKit
         standard.connectSocket(child.takeSocket(), username: child.session.account, password: password)
     }
 
+    private static func armHeaderCheck(_ standard: CompanionVNCSession, viewer: CompanionVNCViewer,
+                                       child: DirectDesktopSSHTunnel, current: @escaping @MainActor () -> Bool) {
+        standard.fallbackHeaderPending = { [weak viewer, weak standard, weak child] in
+            Task { @MainActor in
+                guard let viewer, let standard, let child,
+                      viewer.session === standard, standard.running, !standard.established,
+                      viewer.connectionForegroundAvailable, DirectAppLockV1.shared.canAccess,
+                      DirectClientPlatformV1.sessionAvailable, current() else { return }
+                await child.checkSilentFallbackHeader()
+            }
+        }
+    }
+
     // Only the geometry handoff supplies a budget. Keep credentials in
     // the original Standard worker and rearm only on a fresh child.
     private static func armMirrorGreeting(_ standard: CompanionVNCSession, viewer: CompanionVNCViewer,
                                           child: DirectDesktopSSHTunnel, owner: HighPerformanceStartup.Owner,
                                           delays: ArraySlice<Duration>, metrics: DesktopLaunchMetrics?,
                                           take: @escaping @MainActor (DirectDesktopSSHTunnel) -> Void) {
+        armHeaderCheck(standard, viewer: viewer, child: child) { [weak viewer] in
+            viewer?.videoStartupCheck?() == true
+        }
         guard let delay = delays.first else { return }
         standard.mirrorGreetingClosed = { [weak viewer, weak standard, weak metrics] reply in
             Task { @MainActor in

@@ -23,6 +23,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, copy, nullable) void (^didFail)(DesktopVideoSurface *surface);
 @property(nonatomic, readonly) NSUInteger pendingCount;
 @property(nonatomic, readonly) NSUInteger presentedCount;
+/// Last real receipt when two outstanding draws are blocking a newer frame.
+@property(nonatomic, readonly, nullable) NSNumber *backloggedAfter;
 - (BOOL)submitCompleteUpdate:(NSArray<DesktopVideoBand *> *)bands;
 /// Only during the synchronous first-frame callback, while still covered.
 - (void)withholdFirstPresentation;
