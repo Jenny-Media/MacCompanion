@@ -86,6 +86,21 @@ subsequent guest-confirmed input pair. A keyframe request, new login or
 pointer action during the redraw cannot earn recovery credit. Ordinary
 launches do not suppress receipts.
 
+Use a separate launch for a delayed first presentation.
+
+```sh
+python3 -B "$A/driver.py" "$S" delayed-first lateFirst
+```
+
+This case delays delivery of positive Metal presentation callbacks by
+1.25 seconds until the first accepted picture. It preserves the drawable's
+reported time, including zero for a skipped presentation. Require a stale
+positive callback followed by a positive callback from the current draw
+after layer replacement, one connection and no input before reveal.
+The usual two guest-confirmed movements and display restoration still
+apply. This checks a controlled timing failure. It cannot establish that
+callbacks discarded in an earlier physical run had positive timestamps.
+
 ### Comparing Standard initialization after High Performance
 
 Use separate run directories for these checks. Finish the scheduled matrix
@@ -117,7 +132,20 @@ separately.
 
 Omit `--then-overnight` for just the pilot. Use a new campaign name for every attempt. There is no skip-pilot switch. The seed fixes the matrix order. Wall-clock phases finish their current group before moving on. Expect some overrun. The final matrix plus a separate continuous eight-hour run can take substantially longer than eight hours.
 
-For a separate 30-minute check, the driver accepts `soak30` as a workload.
+For a focused physical regression run, use a new output name each time.
+The first command repeats the original ten switches, two forced SSH
+replacements and four resizes with transfers. The second cycles through
+these plus ordinary resizes, Standard handoffs, address fallback, cancel,
+video loss and a clean Mirror opening for at least 30 minutes. Time starts
+after setup and includes restoration between launches. Each command stops
+on the first failure and keeps the events. Neither counts as a pilot.
+
+```sh
+caffeinate -i python3 -B -u "$A/focused.py" "$S" targeted --rounds 3 &&
+  caffeinate -i python3 -B -u "$A/focused.py" "$S" mixed-check --mixed30
+```
+
+For a separate 30-minute single-session check, the driver accepts `soak30` as a workload.
 One Virtual Display session stays open for ten minutes of motion, ten quiet
 minutes without pointer input, then ten minutes of motion with a single
 bounded 2% loss window on the existing video stream. The workload starts

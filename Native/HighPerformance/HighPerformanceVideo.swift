@@ -210,7 +210,10 @@ import UIKit
         redraw = Task { @MainActor [weak self] in
             var attempts = 0
             while attempts < 10 {
-                let delay = min(1_000, 200 << min(attempts, 3))
+                // The third redraw replaces the covered Metal layer. Give
+                // its first draw a full backoff interval before invalidating
+                // outstanding receipts, then resume one-second retries.
+                let delay = attempts <= 3 ? 200 << attempts : 1_000
                 do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
                 guard !Task.isCancelled, let self, self.binding == binding,
                       let startup = self.startup, startup.awaitingPresentation,
