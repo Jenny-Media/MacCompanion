@@ -86,7 +86,7 @@ def main():
     patches = [HERE / 'protection.patch', HERE / 'Candidate/transport.patch',
                HERE / 'Candidate/video.patch', HERE / 'Candidate/delivery.patch',
                HERE / 'Candidate/privacy.patch', HERE / 'Candidate/control.patch']
-    additions = [HERE / 'Candidate/ProtectedTransport.swift',
+    additions = [ROOT / 'Native/Dependencies/HighPerformance/ProtectedTransport.swift',
                  ROOT / 'Native/HighPerformance/DesktopRSAEnvelope.swift',
                  ROOT / 'Native/HighPerformance/DesktopReplayWindow.swift']
     integration_tests = [HERE / 'Tests' / name for name in (
@@ -96,7 +96,7 @@ def main():
         'DesktopRFBControl.swift', 'ScreenSharingKeyQuery.swift')]
     for path in patches + additions + integration_tests:
         verify(regular_bytes(path), expected[path.name], path.name)
-    verify(regular_bytes(HERE / 'Candidate/ios.patch'), fixture['iosTransportQA']['patchSHA256'], 'iOS transport changes')
+    verify(regular_bytes(ROOT / 'Native/Dependencies/HighPerformance/ios.patch'), fixture['iosTransportQA']['patchSHA256'], 'iOS transport changes')
     if args.check_inputs:
         print('Verified local High Performance candidate inputs.')
         return

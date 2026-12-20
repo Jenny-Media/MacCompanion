@@ -20,15 +20,23 @@ def verify_standard_project(path):
     project = path.read_text()
     for marker in ('MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT', 'MACCOMPANION_HEVC_DECODER_QA',
                    'MACCOMPANION_PROTECTED_TRANSPORT_QA', 'MACCOMPANION_DEVICE_TRIAL',
-                   'MACCOMPANION_INTERNAL_HP_BETA', 'DesktopDeviceTrial', 'Native/HighPerformance',
+                   'MACCOMPANION_INTERNAL_HP_BETA', 'MACCOMPANION_APP_STORE_HP',
+                   'DesktopDeviceTrial', 'Native/HighPerformance',
                    'HighPerformanceRouteProbe', 'HPTransportQA', 'HPVideoQA',
                    'RFBTransport', 'RFBRendering', 'rootshell-vnc'):
         if marker in project:
             raise ValueError(f'Unexpected {marker} in Standard project {path.name}')
 
-def verify_standard_application(app):
-    """Inspect the unstripped Debug executable. Reject missing symbol evidence."""
-    symbols = subprocess.check_output(['xcrun', 'nm', '-U', app / 'Mac Companion'])
+def verify_standard_application(app, *, archive_dsym=None):
+    """Inspect the unstripped executable or its matching archive symbols."""
+    path = app / 'Mac Companion'
+    if archive_dsym is not None:
+        from openssl_symbols import identities
+        ids = identities(path)
+        path = archive_dsym / 'Contents/Resources/DWARF/Mac Companion'
+        if not ids or ids != identities(path):
+            raise ValueError('Missing or mismatched Standard archive symbols.')
+    symbols = subprocess.check_output(['xcrun', 'nm', '-U', path])
     required = (b'_OBJC_CLASS_$_CompanionVNCViewer', b'_OBJC_CLASS_$_CompanionVNCSession',
                 b'DirectDesktopSSHTunnel')
     excluded = (b'HighPerformanceStartup', b'HighPerformanceVideo', b'_OBJC_CLASS_$_DesktopVideoSurface',

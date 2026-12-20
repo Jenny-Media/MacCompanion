@@ -10,6 +10,7 @@ from build_cache import BuildSession, toolchain_identity, write_if_changed
 import hashlib
 import json
 import os
+import openssl_symbols
 from pathlib import Path
 import shutil
 import subprocess
@@ -49,14 +50,28 @@ def main():
         build(args, parser, session)
 
 
+def source_inputs(root=ROOT):
+    """Snapshot complete folder membership, including inputs XcodeGen discovers."""
+    roots = ('Native/VNC', 'Native/SessionActivity', 'Native/Terminal', 'Native/Dependencies',
+             'Apps/MacCompanionIOS', 'Apps/MacCompanionSessionActivity', 'Packages/MacCompanionKit/Sources')
+    files = [p for folder in roots for p in sorted((root / folder).rglob('*')) if p.is_file()]
+    files += [root / 'scripts' / name for name in (
+        'build_vnc_ios_development.py', 'build_cache.py', 'direct_app_naming.py', 'openssl_symbols.py',
+        'prepare_macos_vnc_cursor.py', 'prepare_vnc_read_service.py', 'prepare_uikit_swiftterm.py',
+        'prepare_swiftterm_build_tool.py', 'dependency_checkout_provenance.py', 'verify_direct_client_dependencies.py')]
+    files += [root / 'project.yml', root / 'spec/dependency-policy/v0/direct-client-development.json',
+              root / 'spec/privacy-manifest/v0/targets/ios-app/PrivacyInfo.xcprivacy']
+    return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
+
+
+def high_performance_sources():
+    """Record candidate source membership separately from the Standard graph."""
+    return {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in sorted((ROOT / 'Native/HighPerformance').rglob('*')) if p.is_file()}
+
+
 def build(args, parser, session):
     sha = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
-    def source_inputs():
-        files = [p for root in [HERE, ROOT / 'Native/SessionActivity', ROOT / 'Native/Terminal', ROOT / 'Native/Dependencies', ROOT / 'Apps/MacCompanionIOS', ROOT / 'Apps/MacCompanionSessionActivity', ROOT / 'Packages/MacCompanionKit/Sources']
-                 for p in sorted(root.rglob('*')) if p.is_file()]
-        files += [Path(__file__), *[ROOT / 'scripts' / name for name in ['build_cache.py', 'direct_app_naming.py', 'prepare_macos_vnc_cursor.py', 'prepare_vnc_read_service.py', 'prepare_uikit_swiftterm.py', 'prepare_swiftterm_build_tool.py', 'dependency_checkout_provenance.py', 'verify_direct_client_dependencies.py']]]
-        files.append(ROOT / 'spec/dependency-policy/v0/direct-client-development.json')
-        return {str(p.relative_to(ROOT)): sha(p) for p in files}
     terminal_lock = json.loads((ROOT / 'Native/Terminal/source-lock.json').read_text())
     vendor = ROOT / terminal_lock['Citadel']['localPath']
     if {str(p.relative_to(vendor)): sha(p) for p in sorted(vendor.rglob('*')) if p.is_file()} != terminal_lock['Citadel']['files']:
@@ -64,6 +79,7 @@ def build(args, parser, session):
     from verify_direct_client_dependencies import validate, verify_standard_application, verify_standard_project
     validate()
     inputs = source_inputs()
+    hp_sources = high_performance_sources() if args.sdk == 'iphoneos' and not args.prepare_only else None
     args.output = args.output.resolve()
     if args.output.is_relative_to(ROOT):
         raise SystemExit('Generated build output must be outside the checkout.')
@@ -80,6 +96,14 @@ def build(args, parser, session):
     for path, digest in provenance['files'].items():
         if hashlib.sha256((framework / path).read_bytes()).hexdigest() != digest:
             raise SystemExit('OpenSSL framework hash mismatch.')
+    # Retain a per-run snapshot. The compiler may reuse its dependencies
+    # directory and the source builder may advance its current generation.
+    symbols = provenance.get('debugSymbols')
+    if symbols is not None:
+        source = framework.parent / openssl_symbols.NAME
+        snapshot = session.run / openssl_symbols.NAME
+        shutil.copytree(source, snapshot)
+        openssl_symbols.verify(framework / 'OpenSSL', snapshot, symbols)
     args.output.mkdir(parents=True, exist_ok=True)
     from prepare_macos_vnc_cursor import prepare as prepare_cursor, verify as verify_cursor
     cursor_source, cursor_tree, cursor_provenance = prepare_cursor(args.source, args.output, LOCK)
@@ -155,6 +179,7 @@ def build(args, parser, session):
     direct_info['NSFaceIDUsageDescription'] = 'Unlock Mac Companion to access your saved Macs and remote sessions.'
     info_path = args.output / 'DirectScreenSharing-Info.plist'
     write_if_changed(info_path, plistlib.dumps(direct_info))
+    info_digest = sha(info_path)
     base['INFOPLIST_FILE'] = str(info_path)
     if args.sdk == 'iphonesimulator':
         import plistlib
@@ -220,9 +245,12 @@ def build(args, parser, session):
     if plistlib.loads((app / 'Info.plist').read_bytes()).get('ITSAppUsesNonExemptEncryption') is not False:
         raise SystemExit('Built app is missing the approved export compliance metadata.')
     verify_cursor(cursor_source, cursor_tree)
-    if inputs != source_inputs():
+    if inputs != source_inputs() or sha(info_path) != info_digest:
         raise SystemExit('Application sources changed during the build. Rebuild the final sources.')
     report = {'profile': 'maccompanion.normal-ios-direct-screen-sharing-development.v1',
+        'openSSLSymbols': symbols,
+        'projectSHA256': sha(args.output / 'project.json'),
+        'appInfoSHA256': info_digest, 'highPerformanceSources': hp_sources,
         'appNaming': naming, 'normalSourceRoot': True, 'releaseAdmitted': False, 'sdk': args.sdk, 'app': str(app),
         'packageSources': package_sources, 'swiftTermPressEndpoint': json.loads((ROOT / 'spec/dependency-policy/v0/direct-client-development.json').read_text())['uikitSwiftTermPressEndpoint'],
         'cursorAdapter': cursor_provenance, 'upstream': LOCK, 'terminalDependencies': terminal_lock, 'terminalPackagePins': expected_pins, 'libVNCClientSHA256': sha(build / 'libvncclient.a'), 'inputs': inputs,

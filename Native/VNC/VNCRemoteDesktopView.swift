@@ -269,7 +269,7 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
         private var desktopSSH: DesktopSSHSession?
         private var tunnel: DirectDesktopSSHTunnel?
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
-#if !MACCOMPANION_DEVICE_TRIAL && !MACCOMPANION_INTERNAL_HP_BETA
+#if !MACCOMPANION_DEVICE_TRIAL && !MACCOMPANION_INTERNAL_HP_BETA && !MACCOMPANION_APP_STORE_HP
         // Only hosted QA can inject a policy or observe launch measurements.
         @ObservationIgnored var videoPolicy: DesktopProtectedLaunch.Policy?
         @ObservationIgnored var observeLaunch: DesktopLaunchMetrics.Observer?
@@ -282,7 +282,7 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
             let pin: String
             let origin: HighPerformanceRoute.Eligibility
             var claimed = false
-#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA
+#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA || MACCOMPANION_APP_STORE_HP
             var path: DesktopDeviceTrial.PathObservation?
 #endif
             init(_ viewer: CompanionVNCViewer, _ parent: DesktopSSHSession, _ pin: String,
@@ -294,7 +294,7 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
             }
         }
         @ObservationIgnored private weak var pendingSwitch: ModeSwitch?
-#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA
+#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA || MACCOMPANION_APP_STORE_HP
         @ObservationIgnored private weak var activePath: DesktopDeviceTrial.PathObservation?
 #endif
         @ObservationIgnored private var videoLaunch: DesktopProtectedLaunch?
@@ -484,7 +484,7 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
                   DirectMacConnections.shared.owns(accessLease, macID: mac.id),
                   !(files.isBorrowed && files.transferActive) else { return nil }
             let offer = ModeSwitch(viewer, parent, verifiedHostKey, origin)
-#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA
+#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA || MACCOMPANION_APP_STORE_HP
             offer.path = activePath
 #endif
             return offer
@@ -531,7 +531,7 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
             let token = UUID(); generation = token
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
             launchMetrics?.finish(.interrupted)
-#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA
+#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA || MACCOMPANION_APP_STORE_HP
             let trial = DesktopDeviceTrial(viewer: viewer, macID: mac.id, sshPort: mac.sshPort,
                                            screenPort: mac.port, continuing: offer?.path)
             activePath = trial?.path
@@ -557,7 +557,7 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
             let standard = CompanionVNCSession()
             viewer?.prepareConnection(with: standard)
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
-#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA
+#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA || MACCOMPANION_APP_STORE_HP
             let request = DesktopProtectedLaunch.Request(viewer: viewer, policy: trial?.policy)
 #else
             let request = DesktopProtectedLaunch.Request(viewer: viewer, policy: videoPolicy)
@@ -663,7 +663,7 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
                             validateHost: { [weak self] key in
                                 guard let self else { throw CancellationError() }
                                 try await self.verifyHost(key, generation: token)
-#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA
+#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA || MACCOMPANION_APP_STORE_HP
                                 trial?.didVerifyHost(for: self.mac.id)
 #endif
                             }, attemptingAddress: { [weak self] address in
@@ -703,7 +703,7 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
                         if reused != nil {
                             viewer.showAttemptingAddress(opened.session.endpoint.address)
                             viewer.showConnectionProgress("Opening encrypted connection…")
-#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA
+#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA || MACCOMPANION_APP_STORE_HP
                             trial?.didVerifyHost(for: mac.id)
 #endif
                         }
@@ -715,7 +715,7 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
                     measurement?.mark(.sshReady, at: reused == nil ? opened.session.authenticatedAt : reuseStart)
                     measurement?.mark(.forwarded)
-#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA
+#if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA || MACCOMPANION_APP_STORE_HP
                     let admitted = try trial?.admit(opened.session) == true
 #if MACCOMPANION_DEVICE_TRIAL
                     if admitted && request == nil { print("DesktopGate layout") }

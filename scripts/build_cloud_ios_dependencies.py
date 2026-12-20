@@ -20,6 +20,8 @@ import time
 import urllib.error
 import uuid
 
+import openssl_symbols
+
 ROOT = Path(__file__).resolve().parents[1]
 CLOUD = ROOT / 'Native/iOSCloud'
 
@@ -84,15 +86,21 @@ def openssl(root):
         raise ValueError('OpenSSL archive differs from the production source lock')
     sdk = capture('xcrun', '--sdk', 'iphoneos', '--show-sdk-path')
     inputs = {'source': artifact, 'sdk': 'iphoneos', 'sourceBuilderSHA256': digest(Path(__file__)),
+              'symbolBuilderSHA256': digest(Path(openssl_symbols.__file__)),
               'toolchain': capture('xcodebuild', '-version'),
               'sdkVersion': capture('xcrun', '--sdk', 'iphoneos', '--show-sdk-version')}
     provenance = root / 'iphoneos-provenance.json'
     if provenance.exists():
         prior = json.loads(provenance.read_text())
         framework = root / prior['framework']
-        if prior['inputs'] == inputs and all((framework / p).is_file() and digest(framework / p) == sha
+        if prior['inputs'] == inputs and framework == (root / 'iphoneos/OpenSSL.framework').resolve() and all((framework / p).is_file() and digest(framework / p) == sha
                                              for p, sha in prior['files'].items()):
-            return root
+            try:
+                openssl_symbols.verify(framework / 'OpenSSL', framework.parent / openssl_symbols.NAME,
+                                       prior['debugSymbols'])
+                return root
+            except (ValueError, KeyError, OSError, subprocess.CalledProcessError):
+                pass
     # Preserve previous products and evidence on changes; never delete caches.
     generation = Path(tempfile.mkdtemp(prefix='openssl-device-', dir=root))
     with tarfile.open(archive) as stream:
@@ -102,7 +110,7 @@ def openssl(root):
     work.mkdir()
     with (generation / 'build.log').open('w') as log:
         run('perl', source / 'Configure', 'ios64-xcrun', 'no-shared', 'no-module', 'no-tests',
-            'no-engine', '-isysroot', sdk, '-miphoneos-version-min=26.0', cwd=work, stdout=log, stderr=subprocess.STDOUT)
+            'no-engine', '-g', '-O3', '-isysroot', sdk, '-miphoneos-version-min=26.0', cwd=work, stdout=log, stderr=subprocess.STDOUT)
         run('make', '-j4', 'build_libs', cwd=work, stdout=log, stderr=subprocess.STDOUT)
         framework = generation / 'OpenSSL.framework'
         (framework / 'Headers/openssl').mkdir(parents=True)
@@ -119,10 +127,11 @@ def openssl(root):
             'CFBundleShortVersionString': version, 'CFBundleSupportedPlatforms': ['iPhoneOS'],
             'MinimumOSVersion': '26.0'}))
         run('xcrun', '--sdk', 'iphoneos', 'clang', '-arch', 'arm64', '-isysroot', sdk,
-            '-miphoneos-version-min=26.0', '-g', '-dynamiclib', '-Wl,-all_load',
+            '-miphoneos-version-min=26.0', '-dynamiclib', '-Wl,-all_load',
             work / 'libssl.a', work / 'libcrypto.a', '-install_name',
             '@rpath/OpenSSL.framework/OpenSSL', '-o', framework / 'OpenSSL', stdout=log, stderr=subprocess.STDOUT)
         shutil.copyfile(source / 'LICENSE.txt', framework / 'LICENSE.txt')
+    symbols = openssl_symbols.generate(framework)
     platform = root / 'iphoneos'
     if platform.is_symlink():
         platform.unlink()
@@ -130,7 +139,7 @@ def openssl(root):
         raise ValueError('Preserving unexpected OpenSSL output; choose a fresh workspace')
     platform.symlink_to(generation, target_is_directory=True)
     provenance.write_text(json.dumps({'inputs': inputs, 'sourceBuilt': True, 'releaseAdmitted': False,
-        'framework': str(framework.relative_to(root)),
+        'framework': str(framework.relative_to(root)), 'debugSymbols': symbols,
         'files': {str(p.relative_to(framework)): digest(p) for p in framework.rglob('*') if p.is_file()}}, indent=2))
     return root
 

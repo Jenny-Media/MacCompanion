@@ -1,10 +1,41 @@
 # Automatic High Performance readiness
 
-Updated 17 December 2026. The shipping client still uses Standard. The
+Updated 20 December 2026. The shipping client still uses Standard. The
 [conditional route contract](../spec/capability-protocol/v0/ios-high-performance.md)
 starts with no admitted configurations. Key and engine choices must be made
 again on each new launch. No changes to the macOS handoff, legacy grants or
 production login store are part of the experiment.
+
+## App Store release candidate
+
+Use the [managed device build](build-cache-workflow.md) with freshly generated
+OpenSSL symbols. The [archive builder](../scripts/prepare_vnc_internal_testflight.py)
+requires the exact device evidence run, a fresh output path, version and build
+number, distribution team and certificate, and the app and widget profiles.
+Choose one explicit mode for the optimized, signed Release configuration.
+
+- `--app-store-transport <verified engine directory>` uses the same automatic
+  local Wi-Fi selection, protected session and Standard fallback as the internal
+  trial. Only the [pinned library, notice and package lock](../spec/dependency-policy/v0/ios-app-store.json)
+  are admitted. The separate `MACCOMPANION_APP_STORE_HP` flag excludes the
+  trial, beta and Debug selectors. The shared decoder and protected transport
+  compilation flags select the same modules tested internally.
+- `--app-store-standard` builds the rollback client. It checks the generated
+  project and signed archive symbols for absence of the renderer and engine.
+  Use a fresh build number if distributing a rollback.
+
+The [shared adapter and iOS patch](../Native/Dependencies/HighPerformance)
+are native dependency inputs. The offline package uses the same adapter.
+The release package checks it against the native source before applying the
+pinned patch and comparing the whole generated dependency to the release pin.
+The probe application and tests stay outside the archive.
+
+All signed archives require matching OpenSSL source symbols. Verify
+`archive-report.json`, the archive and `AppStoreUpload.plist` before a
+separately authorized upload. An App Store candidate can be tested internally
+without submitting it for review. Customer release still requires signoff.
+The default project and Xcode Cloud remain Standard. The original
+`--high-performance-transport` option still produces Internal Only builds.
 
 | Phase | Evidence and outstanding checks |
 |---|---|
@@ -1466,7 +1497,7 @@ physical reports. No build 6 spacing result was available.
 
 The [package builder](../scripts/high_performance_qa_package.py) checks the
 offline candidate before extracting protocol, transport and six decoder
-sources. The [iOS patch](../Experiments/HighPerformanceRouteProbe/Candidate/ios.patch)
+sources. The [iOS patch](../Native/Dependencies/HighPerformance/ios.patch)
 removes the default dialer from the initializer and fixes the configuration
 to one virtual display, adaptive video up to 60 fps, type 33 and mandatory
 protection. The local package excludes the upstream TCP and proxy code.
@@ -2085,10 +2116,10 @@ the same replay window and RSA encoding validator as hosted QA.
 | Tests/TaggedVideoTests.swift | `d9f548d6a1150ed365405d81adc6489ec5e73a389219a9624875387d43cf3f48` |
 | Native/HighPerformance/DesktopVideoUpdates.swift | `24a45199c1b5523c75f701849564a68a114e73793e66701d79d92e1af9cf58e9` |
 | Native/HighPerformance/DesktopHEVCDecoder.swift | `84c08062234aa2b50050b715c95343517773ce26b5a68ff189d8fab420f7c5a4` |
-| Candidate/ios.patch | `3093b09c6f197debd989d76d2a7e0919269df7bc8f64ace66c7bb970985aed1b` |
+| Native/Dependencies/HighPerformance/ios.patch | `3093b09c6f197debd989d76d2a7e0919269df7bc8f64ace66c7bb970985aed1b` |
 | Restricted iOS QA package | `3a699901545945f952ad3c1dda1a81630024d2cda85ec1dc3f92b49fd8e69cc3` |
 | Unsigned device decoder package | `26e1446389b8085b9c331f0fc0e55b8c6c6a282729d7d03c66fc8b1ac4d6881d` |
-| Candidate/ProtectedTransport.swift | `db45655f5d90a8e69efcb2421f7b85962a64c8e1249e362d5cb65c077fa3e0de` |
+| Native/Dependencies/HighPerformance/ProtectedTransport.swift | `db45655f5d90a8e69efcb2421f7b85962a64c8e1249e362d5cb65c077fa3e0de` |
 | Native/HighPerformance/DesktopRSAEnvelope.swift | `dac9928f0dce68bcc7486570b164cfc0867632727d9f96e7e15424d1ce05a17c` |
 | Native/HighPerformance/DesktopReplayWindow.swift | `c49d091647ab3f79574dbdfea675f95dc16c95a347c59f7f35bb406fd813d47c` |
 | Candidate SwiftPM Package.resolved | `5eae90ea2e87ecd6dabeffa4ee184f1722c8298447574c049dacb7bc4e5ac51a` |

@@ -7,10 +7,14 @@ from pathlib import Path
 import plistlib
 import shutil
 import subprocess
+import sys
 import tarfile
 import urllib.request
 
 from reference_build import HERE, LOCK, digest, run
+
+sys.path.insert(0, str(HERE.parents[1] / "scripts"))
+import openssl_symbols
 
 
 def capture(*args):
@@ -44,8 +48,9 @@ def build(root):
                     raise ValueError("OpenSSL extracted source changed: " + member.name)
     toolchain = capture("xcodebuild", "-version")
     input_record = {"source": artifact, "builderSHA256": digest(HERE / "openssl_build.py"),
+                    "symbolBuilderSHA256": digest(Path(openssl_symbols.__file__)),
                     "toolchain": toolchain, "deploymentTarget": "26.0",
-                    "configuration": ["no-shared", "no-module", "no-tests", "no-engine"]}
+                    "configuration": ["no-shared", "no-module", "no-tests", "no-engine", "-g", "-O3"]}
     for sdk, target, platform in [
         ("iphoneos", "ios64-xcrun", "iPhoneOS"),
         ("iphonesimulator", "iossimulator-arm64-xcrun", "iPhoneSimulator"),
@@ -61,7 +66,12 @@ def build(root):
                 (framework / p).is_file() and digest(framework / p) == checksum
                 for p, checksum in prior["files"].items()
             ):
-                continue
+                try:
+                    openssl_symbols.verify(framework / "OpenSSL", framework.parent / openssl_symbols.NAME,
+                                           prior["debugSymbols"])
+                    continue
+                except (ValueError, KeyError, OSError, subprocess.CalledProcessError):
+                    pass
         work = output / (sdk + "-build")
         if work.exists():
             shutil.rmtree(work)
@@ -94,9 +104,10 @@ def build(root):
             str(work / "libcrypto.a"), "-install_name", "@rpath/OpenSSL.framework/OpenSSL",
             "-o", str(framework / "OpenSSL"), log=output / (sdk + "-framework.log"))
         shutil.copy2(source / "LICENSE.txt", framework / "LICENSE.txt")
+        symbols = openssl_symbols.generate(framework)
         files = {str(p.relative_to(framework)): digest(p)
                  for p in sorted(framework.rglob("*")) if p.is_file()}
-        provenance.write_text(json.dumps({"inputs": inputs, "files": files,
+        provenance.write_text(json.dumps({"inputs": inputs, "files": files, "debugSymbols": symbols,
             "sourceBuilt": True, "releaseAdmitted": False}, indent=2, sort_keys=True) + "\n")
         # Only this builder's disposable objects; source, final products and logs survive.
         shutil.rmtree(work)
