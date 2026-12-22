@@ -151,6 +151,8 @@ import Metal
             XCTAssertFalse(sink.offer(pixel, source: 1, timestamp: timestamp, stream: 2, media: 3))
             XCTAssertTrue(sink.offer(pixel, source: 2, timestamp: timestamp, stream: 2, media: 3))
         }
+        // All 250 updates count even while main-actor delivery is queued.
+        XCTAssertEqual(sink.completedCount, 250)
         XCTAssertFalse(sink.offer(pixel, source: 2, timestamp: 251, stream: 2, media: 3))
         await fulfillment(of: [receipt], timeout: 2)
         sink.retire()

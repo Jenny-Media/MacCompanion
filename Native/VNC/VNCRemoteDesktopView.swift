@@ -221,7 +221,12 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
         }
         context.coordinator.viewer = viewer
         viewer.sessionPhaseHandler = { [weak coordinator = context.coordinator] phase in
-            MainActor.assumeIsolated { coordinator?.activity.setPhase(phase) }
+            MainActor.assumeIsolated {
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                if phase == "connected" { coordinator?.recordReadyLaunch() }
+#endif
+                coordinator?.activity.setPhase(phase)
+            }
         }
         if let login = DesktopCredentialStoreV1.read(mac.id) {
             viewer.savedUsername = login.username; viewer.savedPassword = login.password
@@ -364,7 +369,8 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
         private func returnInline() {
             defer { floating = nil }
             guard let owner = viewer?.session as? DesktopProtectedSession, owner.running,
-                  owner === floating || owner.startup.video.waitingForInlineFrame else { return }
+                  owner === floating || owner.startup.video.skippedInlinePicture ||
+                    owner.startup.video.waitingForInlineFrame else { return }
             owner.startup.video.returnInline { [weak self, weak owner] in
                 guard let self, let owner, self.viewer?.session === owner, owner.running,
                       UIApplication.shared.applicationState == .active, DirectAppLockV1.shared.canAccess else { return }
@@ -418,10 +424,10 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.finishBackgroundWork()
-                    self.activity.setForeground(true)
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
                     self.returnInline()
 #endif
+                    self.activity.setForeground(true)
                     if DirectAppLockV1.shared.canAccess { self.viewer?.foregrounded() }
                 }
             }, NotificationCenter.default.addObserver(forName: DirectAppLockV1.unlocked, object: nil, queue: .main) { [weak self] _ in
@@ -517,13 +523,18 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
             guard !removed, let viewer, !viewer.inputOnly, viewer.session === child else { return }
             standardDesktop = child
         }
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+        // Automatic recovery reports readiness without asking to save a login.
+        func recordReadyLaunch() {
+            guard let launchMetrics, !removed, let session = viewer?.session, session.connected else { return }
+            launchMetrics.finish(session is DesktopProtectedSession ? .highPerformance : .standard)
+            self.launchMetrics = nil
+        }
+#endif
         func saveSuccessfulLogin() {
             guard !removed else { return }
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
-            if let session = viewer?.session, session.connected {
-                launchMetrics?.finish(session is DesktopProtectedSession ? .highPerformance : .standard)
-                launchMetrics = nil
-            }
+            recordReadyLaunch()
 #endif
             let canRetain = connectionEstablished()
             guard canRetain else {
@@ -544,7 +555,7 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
         private func restartAfterSSHClosure(_ owner: DesktopProtectedSession) -> Bool {
             guard !removed, work == nil, let viewer, viewer.session === owner,
-                  let parent = desktopSSH, !parent.isActive, parent.id == owner.startup.owner.parent,
+                  let parent = desktopSSH, parent.lostIdleConnection, parent.id == owner.startup.owner.parent,
                   parent.macID == mac.id, parent.account.utf8.elementsEqual(owner.startup.owner.account.utf8),
                   let pin = verifiedHostKey, let accessLease,
                   DirectMacConnections.shared.owns(accessLease, macID: mac.id),
@@ -603,13 +614,20 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
             let offer = viewer?.switchingProtectedDisplayMode == true ? pendingSwitch : nil
             pendingSwitch = nil
 #endif
+            // An automatic return consumes the existing login without a new
+            // persistence decision. In particular, remember=false normally deletes.
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+            let returning = viewer?.reopeningPausedDesktop == true
+#else
+            let returning = false
+#endif
             let u = Array(user.utf8), p = Array(password.utf8)
             guard (1...63).contains(u.count), (1...63).contains(p.count), !u.contains(0), !p.contains(0) else {
                 viewer?.showInvalidLogin(); return
             }
             do {
                 try DirectMacAccessStore.checkConnection(macID: mac.id, username: user, password: password, key: nil, ssh: false, ownerID: accessOwnerID)
-                if !remember { try DesktopCredentialStoreV1.remove(mac.id) }
+                if !returning && !remember { try DesktopCredentialStoreV1.remove(mac.id) }
             }
             catch { viewer?.showLoginRetentionFailure(); return }
             let token = UUID(); generation = token
@@ -628,9 +646,10 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
             viewer?.identityVerificationGuide = nil
             authenticatedGeneration = token
             accessLease = DirectMacConnections.shared.begin(macID: mac.id, kind: "desktop", ownerID: accessOwnerID,
-                pendingAccessChange: DirectMacAccessStore.willRetainChange(macID: mac.id, username: user, password: password, key: nil, ssh: false, remember: remember), disconnect: { [weak self] in self?.disconnect() })
-            login = remember ? .init(username: user, password: password) : nil
-            self.remember = remember; macSaveFailureReported = false
+                pendingAccessChange: !returning && DirectMacAccessStore.willRetainChange(macID: mac.id, username: user, password: password, key: nil, ssh: false, remember: remember), disconnect: { [weak self] in self?.disconnect() })
+            self.remember = !returning && remember
+            login = self.remember ? .init(username: user, password: password) : nil
+            if !returning { macSaveFailureReported = false }
             let previous = viewer?.session
             previous?.stop()
             let retiring = retirement

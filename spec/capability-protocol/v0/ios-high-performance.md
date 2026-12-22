@@ -402,10 +402,8 @@ alone are insufficient. Keep content covered and input blocked until then.
 Publish ready and fulfill requested saving once. Preserve the shared canvas,
 viewport, visibility badge, Copy Text, keyboard, pointer, shortcuts, pending
 input cancellation, Files and one Live Activity. No automatic engine switch
-after presentation. Adapt quality in place. On interruption release input,
-cover and pause. Require fresh geometry and presentation on return. Preserve
-the existing one replacement and nine-second resume limits with the same
-engine. A deliberate new launch reevaluates eligibility from scratch.
+within a presented session. Adapt quality in place. On interruption release
+input. Apply the protected background return rules below.
 
 ## Virtual desktop sizing
 
@@ -491,7 +489,8 @@ replacement or retirement. Do not extend the presentation deadline.
 
 After first decode, an authenticated loss notification may arm one
 observer for that display binding. A gap alone, idle video, or continued
-decoder output with no presentation does not justify a refresh. After
+decoder output with no presentation does not justify a loss refresh.
+The separate inline refresh requires a lifecycle transition. After
 at least 350 ms with at least three more submissions but no decoder
 output, fence ordinary input, discard queued actions and release held
 input. Request a fresh reference on the same protected stream. If output
@@ -1045,7 +1044,7 @@ shutdown, late corruption, cancellation, supersession and lost authority.
 * A return to the same virtual desktop may continue after successful
   retirement of the presented stream. Require a new authenticated physical
   layout in the protected exchange before requesting a virtual display,
-  and a fresh matching presentation. The return cannot use Standard.
+  and a fresh matching presentation. A live-parent return cannot use Standard.
 * A confirmed switch to Mirror uses the existing cleanup interval and
   requires new nonvirtual layout metadata matching a complete
   framebuffer before input. Trackpad has no picture or layout request.
@@ -1056,10 +1055,26 @@ shutdown, late corruption, cancellation, supersession and lost authority.
 None of these decisions attests to the physical display or speaker state.
 Keep external confirmation mandatory for policies that require it.
 
-### Background return on the protected development path
+### Background return on the protected path
 
-Keep brief inactivity separate from background entry. On entry, admit
-no new user events. Capture cleanup authority only from the attached,
+Stop user input on inactivity. A foreground-only interruption must not
+lose a desktop update and then permit input against stale pixels.
+After skipping a picture or returning from Picture in Picture, snapshot
+the binding's decoder completion count at activation. Require an inline
+receipt for a later update before accepting any input, including keyboard
+events. Allow one request for a fresh picture after 900 ms without a
+receipt. After another three seconds use normal pause and replacement.
+Report interrupted text delivery once. Never replay input.
+
+Only an explicitly enabled, active and unsuspended Picture in Picture
+window may keep an established single-buffer desktop running read-only
+in background. Keep the opt-in device local and off by default.
+Require protected data and disable this path with Require Unlock.
+Use normal pause if held input still needs cleanup. Also pause on
+playback loss, suspension, stop, revoked permission or loss of access.
+Do not present Metal in the background.
+
+On normal pause, capture cleanup authority only from the attached,
 presented owner before detaching the surface. Invalidate queued work and
 release only already-written controls on that exact stream. Retire the
 picture, cursor, decoder and media readers. Signal the background input
@@ -1071,10 +1086,20 @@ on return. There is no retained media stream to probe. The nine-second
 deadline includes waiting for the old owner to finish. Require clean
 protected display release, drained operations, closed media sockets,
 confirmation of cleanup by the connection owner, current app
-access, fresh eligibility and an unchanged SSH parent, Mac and account.
+access, fresh eligibility and the same Mac and account.
 Reject a stale viewer, missing confirmation or unsuccessful shutdown.
 
-Use a new attempt, forwarded key query, direct comparison and protected
+Only when SSH is definitively closed before reserving the new forwarded
+channel may the staged viewer use its single replacement for a fresh
+verified connection. Require the original trusted host key. Hand off
+within the nine-second budget, then use normal startup limits and
+eligible Standard fallback. Never redial on ambiguous open or close,
+after reservation, or on a login or trust failure. Preserve Main for
+Mirror and the confirmed viewport for device sizing. A second background
+entry during any replacement, including the initial dial, requires
+explicit retry. Do not repeat saving or transfer a pending file read.
+
+With a live SSH parent use a new attempt, forwarded key query, direct comparison and protected
 login. Require a fresh matching virtual display and a complete presented
 picture before restoring input. Preserve the viewport and existing Files
 owner. Do not replay input, request a second save, start another activity,
@@ -1250,7 +1275,7 @@ existing connection coordinator. No shipping build, saved Mac or UI action
 supplies a policy. Missing policy and ineligible requests keep the original
 Standard child. Only fresh foreground Mirror or virtual requests can participate.
 Freeze the viewer's chosen preset and viewport before the SSH open. A
-working-size retry, automatic resume or Trackpad must never start
+working-size retry, same-parent resume or Trackpad must never start
 a fresh engine selection. Replacing a provisional owner must preserve the
 frozen dimensions and must not count as another user connection.
 

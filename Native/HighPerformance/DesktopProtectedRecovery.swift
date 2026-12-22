@@ -92,6 +92,10 @@ enum DesktopReplacementPolicy {
                 owner = next
                 viewer.prepareConnection(with: next)
                 guard current, next.running else { throw CancellationError() }
+                // prepareConnection samples the current window. Preserve the
+                // original desktop's raw pixels if a later return loses SSH.
+                next.deviceLandscapeViewportPixels = previous.deviceLandscapeViewportPixels
+                next.devicePortraitViewportPixels = previous.devicePortraitViewportPixels
                 replacement.returnEnded = { [weak self] in self?.end(notify: true) }
                 let remaining = ContinuousClock.now.duration(to: deadline)
                 try await replacement.connectProtected(password: password, until: deadline,

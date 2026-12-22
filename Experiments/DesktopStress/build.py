@@ -63,6 +63,10 @@ def configure(spec, app, evidence):
             source += """
 extension VNCRemoteDesktopView.Coordinator {
     var stressSSH: DesktopSSHSession? { desktopSSH }
+    func activateAfterSimulatedInactivity() {
+        returnInline()
+        viewer?.foregrounded()
+    }
 }
 """
         (evidence / filename).write_text(source)
@@ -91,6 +95,12 @@ extension VNCRemoteDesktopView.Coordinator {
             source += """
 extension DesktopPictureInPicture {
     func endTestPlayback() { pip?.contentSource = nil }
+    func coveredByCanvas(_ canvas: UIView) -> Bool {
+        guard let host = canvas.superview, playback.superview === host else { return false }
+        host.layoutIfNeeded()
+        return !playback.frame.isEmpty && canvas.frame == playback.frame &&
+            host.subviews.firstIndex(of: playback)! < host.subviews.firstIndex(of: canvas)!
+    }
 }
 """
         if filename == 'HighPerformanceStartup.swift':

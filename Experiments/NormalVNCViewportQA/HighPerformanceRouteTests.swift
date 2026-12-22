@@ -81,6 +81,75 @@ import UIKit
         }
     }
 
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA
+    func testAutomaticReturnPreservesIntentAndCannotRestartTwice() throws {
+        for preset in [0, 4, 5] {
+            let owner = Start.Owner(parent: UUID(), mac: UUID(), attempt: UUID(), account: "synthetic")
+            let session = DesktopProtectedSession(startup: Start(owner: owner, route: try Self.route(Self.address(22)),
+                                                               currentOwner: { owner }))
+            let viewer = HostedVideoViewer()
+            viewer.preventsAutomaticConnection = true
+            viewer.savedUsername = owner.account
+            viewer.savedPassword = "synthetic"
+            viewer.loadViewIfNeeded()
+            defer { viewer.stop() }
+            let state = try XCTUnwrap(viewer.value(forKey: "credentialState") as? DirectDesktopLoginState)
+            _ = state.beginLogin()
+            state.authenticated()
+            viewer.session = session
+            viewer.restoredDesktopSizePreset = preset
+            session.deviceLandscapeViewportPixels = CGSize(width: 1900, height: 960)
+            session.devicePortraitViewportPixels = CGSize(width: 960, height: 1900)
+            viewer.testLandscapeViewport = CGSize(width: 1600, height: 800)
+            viewer.testPortraitViewport = CGSize(width: 800, height: 1600)
+            session.stop()
+            viewer.setValue(CompanionVNCRecoveryPhase.replacing.rawValue, forKey: "recoveryPhase")
+            var dials = 0
+            viewer.connectHandler = { [weak viewer] _, _, _ in
+                MainActor.assumeIsolated {
+                    dials += 1
+                    viewer?.restoredDisplayID = 42
+                    viewer?.prepareConnection(with: CompanionVNCSession())
+                }
+            }
+            XCTAssertTrue(viewer.restartPausedDesktop(session, retire: {}))
+            XCTAssertTrue(viewer.reopeningPausedDesktop)
+            if preset == 0 {
+                XCTAssertNil(viewer.restoredDisplayID)
+                let target = viewer.value(forKeyPath: "displayHandoff.monitorTarget") as? [String: Bool]
+                XCTAssertEqual(target, ["main": true])
+            } else if preset == 4 {
+                XCTAssertEqual(viewer.session.deviceLandscapeViewportPixels, session.deviceLandscapeViewportPixels)
+            } else {
+                XCTAssertEqual(viewer.session.devicePortraitViewportPixels, session.devicePortraitViewportPixels)
+            }
+            viewer.becameInactive()
+            viewer.background()
+            viewer.foregrounded()
+            XCTAssertFalse(viewer.reopeningPausedDesktop)
+            XCTAssertEqual(dials, 1)
+        }
+    }
+
+    func testInlineReturnWarnsOnInterruptedTextOnlyForCurrentOwner() throws {
+        let viewer = CompanionVNCViewer()
+        viewer.preventsAutomaticConnection = true
+        viewer.loadViewIfNeeded()
+        defer { viewer.stop() }
+        let owner = Start.Owner(parent: UUID(), mac: UUID(), attempt: UUID(), account: "synthetic")
+        let startup = Start(owner: owner, route: try Self.route(Self.address(22)), currentOwner: { owner })
+        let session = DesktopProtectedSession(startup: startup)
+        viewer.session = session
+        viewer.setValue(true, forKey: "textSendInterrupted")
+        viewer.setInlineReturnPending(true, for: session)
+        XCTAssertNil(viewer.value(forKey: "recoveryController"))
+        viewer.setInlineReturnPending(false, for: session)
+        let warning = try XCTUnwrap(viewer.value(forKey: "recoveryController") as? UIViewController)
+        viewer.setInlineReturnPending(false, for: session)
+        XCTAssertTrue(viewer.value(forKey: "recoveryController") as? UIViewController === warning)
+    }
+#endif
+
     func testOnlyFreshMirrorCanRequestNativePixels() throws {
         var eligible = Self.eligible
         let peer = try Self.address(22)

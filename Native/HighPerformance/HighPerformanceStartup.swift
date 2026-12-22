@@ -450,6 +450,8 @@ import RFBTransport
     let cursorClock = DesktopCursorClock()
     private var inputDrain: Task<Void, Never>?
 
+    var completedPictures: UInt64 { transport?.completedPictures ?? 0 }
+
     func refreshInlinePicture(from session: DesktopProtectedSession) async {
         guard !Task.isCancelled, inputOwner === session, phase == .active, committed,
               video.waitingForInlineFrame, session.canObserveLossPresentation, authorized else { return }
@@ -611,11 +613,10 @@ import RFBTransport
                 forwarded = $0
                 return true
             }
-        } catch {
-            // Only the channel-open step may request another dial. Once
-            // verification starts, never retry a trust or login failure.
-            if !parent.isActive { throw ReturnParentClosed() }
-            throw error
+        } catch DesktopSSHFailure.closedBeforeForward {
+            // Only the atomic reservation check can distinguish a lost idle
+            // channel from a forward that may already have reached the Mac.
+            throw ReturnParentClosed()
         }
         guard let child = forwarded else { throw CancellationError() }
         do {

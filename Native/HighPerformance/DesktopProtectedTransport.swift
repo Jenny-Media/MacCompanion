@@ -46,6 +46,8 @@ import RFBTransport
     private var lossRecovery: DesktopVideoLossRecovery?
     var videoInputBlocked: Bool { lossRecovery?.blocksInput == true }
 
+    var completedPictures: UInt64 { picture?.videoProgress.complete ?? 0 }
+
     func refreshInlinePicture() async {
         guard !Task.isCancelled, current(), retirement == nil, picture?.active == true,
               !terminalFailure, !videoInputBlocked else { return }

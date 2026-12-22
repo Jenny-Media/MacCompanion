@@ -831,7 +831,20 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
     }
 
 #if targetEnvironment(simulator) && MACCOMPANION_PROTECTED_TRANSPORT_QA
+    private struct ReturnRules: Decodable {
+        let preActivationDecode, freshInlineReceipt, releaseStillPending: String
+        let idleSSHClosedBeforeReservation, forwardAlreadyReserved, secondInterruption: String
+        let freshLoginSaveCount: Int
+    }
+
+    private func returnRules() throws -> ReturnRules {
+        struct Fixture: Decodable { let protectedReturn: ReturnRules }
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-high-performance-v1", withExtension: "json"))
+        return try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url)).protectedReturn
+    }
+
     func testModeSwitchRecoversOnlyIdleParentLossAndChecksTheNewReference() async throws {
+        let decisions = try returnRules()
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
         let rule = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
             .iosTransportQA.viewerSwitch.protectedModeSwitch
@@ -851,6 +864,8 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
                 if scenario == "closedBeforeForward" || scenario == "failedRecovery" {
                     try await server.disconnectClients()
                     try await wait("Idle SSH connection closed") { !parent.isActive }
+                    XCTAssertEqual(parent.lostIdleConnection ? "oneVerifiedDial" : "explicitRetry",
+                                   decisions.idleSSHClosedBeforeReservation)
                 }
                 do {
                     let next: DirectDesktopSSHTunnel
@@ -870,6 +885,8 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
                     XCTAssertTrue(["active", "closedBeforeForward"].contains(scenario))
                     await next.close()
                 } catch {
+                    XCTAssertEqual(parent.lostIdleConnection ? "oneVerifiedDial" : "explicitRetry",
+                                   decisions.forwardAlreadyReserved, "A failed forward cannot authorize another login")
                     let expectedStage = scenario == "partialKey" ? 122 : 114
                     XCTAssertTrue(["deniedForward", "partialKey", "failedRecovery"].contains(scenario), scenario)
                     XCTAssertEqual(DirectDesktopSSHTunnel.failureStage(error), expectedStage, scenario)
@@ -878,6 +895,7 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
                 XCTAssertEqual(server.record.count("forward"), 2, scenario)
                 XCTAssertEqual(server.record.count("unexpectedLogin"), 0)
                 await parent.close()
+                XCTAssertFalse(parent.lostIdleConnection)
                 do {
                     _ = try await parent.openModeSwitchStream()
                     XCTFail("Intentional close cannot authorize a redial")
@@ -4712,6 +4730,7 @@ extension DesktopSSHTransportTests {
     private func recovery(_ name: String, vectors: PictureVectors, peer: PictureControlPeer,
                           second: PictureControlPeer, tcp: DesktopControlPeer, window: PictureWindow, phoneTrial: Bool) async throws {
         let profile = vectors.iosTransportQA.viewerRecovery
+        let decisions = try returnRules()
         let expected = try XCTUnwrap(profile.cases[name])
         let viewer = window.viewer
         let old = window.startup
@@ -4776,6 +4795,10 @@ extension DesktopSSHTransportTests {
             policy.testBudget = budget
         }
         original.recoveryPolicy = policy
+        let landscape = CGSize(width: 1910, height: 968)
+        let portrait = CGSize(width: 968, height: 1910)
+        original.deviceLandscapeViewportPixels = landscape
+        original.devicePortraitViewportPixels = portrait
         viewer.becameInactive()
         XCTAssertFalse(original.ordinaryControlInputAvailable)
         XCTAssertFalse(surface.isRetired)
@@ -4784,6 +4807,23 @@ extension DesktopSSHTransportTests {
         XCTAssertEqual(tcp.accepted, 1)
         var replies = [Bool]()
         if name == "resumeProtected" {
+            // A delayed callback for the last decode before activation must
+            // not unlock controls, even when its presentation time is newer.
+            let boundary = old.completedPictures
+            XCTAssertGreaterThan(boundary, 0)
+            viewer.becameInactive()
+            old.video.returnInline { XCTFail("Unexpected stall on a fresh return") }
+            viewer.foregrounded()
+            let receipt = try XCTUnwrap(surface.didPresent)
+            receipt(surface, boundary, 1.1)
+            XCTAssertTrue(old.video.waitingForInlineFrame)
+            XCTAssertEqual(viewer.controlsInputAvailable() ? "resumeInput" : "holdInput", decisions.preActivationDecode)
+            XCTAssertFalse(original.ordinaryControlInputAvailable)
+            receipt(surface, boundary + 1, 1.2)
+            XCTAssertFalse(old.video.waitingForInlineFrame)
+            XCTAssertEqual(viewer.controlsInputAvailable() ? "resumeInput" : "holdInput", decisions.freshInlineReceipt)
+            XCTAssertTrue(original.ordinaryControlInputAvailable)
+            XCTAssertEqual(saves, 1)
             let input = vectors.iosTransportQA.viewerInput
             let x = try XCTUnwrap(input.position.first), y = try XCTUnwrap(input.position.last)
             original.pointerX(x, y: y, mask: 0)
@@ -4795,6 +4835,8 @@ extension DesktopSSHTransportTests {
                                               ["key": input.function, "down": false]]
             XCTAssertTrue(original.tryComposedTextEvents(pair) { replies.append($0) })
             // Enter synchronously, before the writer can dequeue the pair.
+            viewer.becameInactive()
+            XCTAssertEqual(original.canFloatDesktop ? "float" : "pause", decisions.releaseStillPending)
             var completed = false
             let background: (@escaping () -> Void) -> Void = { completion in viewer.background(completion: completion) }
             background { completed = true }
@@ -4876,7 +4918,9 @@ extension DesktopSSHTransportTests {
                 XCTAssertEqual(startup.phase, .active)
                 XCTAssertTrue(startup.committed)
                 XCTAssertTrue(startup.video.isVisible)
-                XCTAssertEqual(phases.filter { $0 == "connected" }.count, 2)
+                XCTAssertEqual(next.deviceLandscapeViewportPixels, landscape)
+                XCTAssertEqual(next.devicePortraitViewportPixels, portrait)
+                XCTAssertEqual(phases.filter { $0 == "connected" }.count, name == "resumeProtected" ? 3 : 2)
                 XCTAssertEqual(ends, 0)
                 await startup.joinControl()
                 startup.fail(.cancelled)
@@ -4896,6 +4940,7 @@ extension DesktopSSHTransportTests {
             if name == "resumeCancelled" {
                 viewer.foregrounded()
                 try assertRetry(viewer, stage: 102)
+                XCTAssertEqual(starts == 0 ? "explicitRetry" : "redial", decisions.secondInterruption)
                 XCTAssertEqual(ends, 1)
             }
         } else if name != "resumeReplaced" {
@@ -4903,7 +4948,7 @@ extension DesktopSSHTransportTests {
             XCTAssertNil(original.pendingReturn)
         }
         XCTAssertEqual(starts, 0)
-        XCTAssertEqual(saves, 1)
+        XCTAssertEqual(saves - 1, decisions.freshLoginSaveCount)
         XCTAssertLessThanOrEqual(checks, 1)
         if phoneTrial {
             XCTAssertEqual(checks, 0)
@@ -4913,11 +4958,14 @@ extension DesktopSSHTransportTests {
         XCTAssertEqual(peer.inputs, name == "resumeProtected" ? profile.releaseInputIndices.count : 0)
         XCTAssertEqual(window.presentations, 1)
         XCTAssertEqual(tcp.accepted, expected.controls)
-        let receipts = expected.presented ? 2 : 1
+        let inlineReturns = name == "resumeProtected" ? 1 : 0
+        let receipts = 1 + inlineReturns + (expected.presented ? 1 : 0)
         try await wait("Independent return measurements") { window.presentationLog.samples.count >= receipts }
         let intervals = window.presentationLog.samples
         XCTAssertEqual(intervals.count, receipts, name)
-        XCTAssertEqual(intervals.first?.end, .interruption, name)
+        for sample in intervals.prefix(1 + inlineReturns) {
+            XCTAssertEqual(sample.end, .interruption, name)
+        }
         XCTAssertTrue(intervals.allSatisfy { $0.frames == 1 && $0.framesPerSecond == nil })
         if expected.presented { XCTAssertEqual(intervals.last?.end, .retired, name) }
     }

@@ -1299,6 +1299,15 @@
     "rotateProtection": "freshReceipt",
     "retireBeforeHandoff": "join"
   },
+  "protectedReturn": {
+    "preActivationDecode": "holdInput",
+    "freshInlineReceipt": "resumeInput",
+    "releaseStillPending": "pause",
+    "idleSSHClosedBeforeReservation": "oneVerifiedDial",
+    "forwardAlreadyReserved": "explicitRetry",
+    "secondInterruption": "explicitRetry",
+    "freshLoginSaveCount": 0
+  },
   "startupOnlyFallback": {
     "validNoType33": "standardOnce",
     "directTCPRefused": "standardOnce",

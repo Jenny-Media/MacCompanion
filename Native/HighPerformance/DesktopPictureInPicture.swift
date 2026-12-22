@@ -33,7 +33,14 @@ final class DesktopPictureInPicture: NSObject, @MainActor AVPictureInPictureCont
     static let key = "automaticDesktopPiP.v1"
     static var optedIn: Bool { UserDefaults.standard.bool(forKey: key) }
 
-    let layer = AVSampleBufferDisplayLayer()
+    private final class PlaybackView: UIView {
+        override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }
+        var displayLayer: AVSampleBufferDisplayLayer { layer as! AVSampleBufferDisplayLayer }
+    }
+
+    private let playback = PlaybackView()
+    private var layer: AVSampleBufferDisplayLayer { playback.displayLayer }
+    private var suspension: NSKeyValueObservation?
     private var pip: AVPictureInPictureController?
     private var playing = true
     private let audioOwner = UUID()
@@ -60,9 +67,23 @@ final class DesktopPictureInPicture: NSObject, @MainActor AVPictureInPictureCont
         layer.backgroundColor = UIColor.black.cgColor
     }
 
-    func configure() {
-        guard permitted, Self.optedIn, pip == nil, setup == nil else { return }
-        guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
+    static var supported: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
+
+    func configure(behind canvas: UIView) {
+        guard permitted, Self.optedIn, Self.supported, pip == nil, setup == nil,
+              let host = canvas.superview else { return }
+        // Never expose a second copy of the desktop in the safe area, behind
+        // controls or in the other half of a divided workspace.
+        playback.isUserInteractionEnabled = false
+        playback.isAccessibilityElement = false
+        playback.translatesAutoresizingMaskIntoConstraints = false
+        host.insertSubview(playback, belowSubview: canvas)
+        NSLayoutConstraint.activate([
+            playback.leadingAnchor.constraint(equalTo: canvas.leadingAnchor),
+            playback.trailingAnchor.constraint(equalTo: canvas.trailingAnchor),
+            playback.topAnchor.constraint(equalTo: canvas.topAnchor),
+            playback.bottomAnchor.constraint(equalTo: canvas.bottomAnchor)
+        ])
         setup = Task { [weak self, audioOwner] in
             do {
                 try await DesktopPlaybackAudio.shared.activate(audioOwner)
@@ -85,6 +106,14 @@ final class DesktopPictureInPicture: NSObject, @MainActor AVPictureInPictureCont
         controller.requiresLinearPlayback = true
         controller.canStartPictureInPictureAutomaticallyFromInline = true
         pip = controller
+        // A static desktop may never supply another frame to check suspension.
+        suspension = controller.observe(\.isPictureInPictureSuspended, options: [.new]) { [weak self] _, change in
+            guard change.newValue == true else { return }
+            Task { @MainActor [weak self] in
+                guard let self, !self.retired, self.pip?.isPictureInPictureSuspended == true else { return }
+                self.onClose?()
+            }
+        }
         controller.invalidatePlaybackState()
     }
 
@@ -141,7 +170,8 @@ final class DesktopPictureInPicture: NSObject, @MainActor AVPictureInPictureCont
         pip?.delegate = nil
         pip?.contentSource = nil
         pip = nil
-        layer.removeFromSuperlayer()
+        suspension = nil
+        playback.removeFromSuperview()
         if let setup {
             setup.cancel()
             self.setup = nil

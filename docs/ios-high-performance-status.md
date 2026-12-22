@@ -1693,7 +1693,12 @@ It checks access, ownership, account, protected data and foreground state
 before handing off. The normal opener applies its own time limits, resolves
 addresses again and can use Standard under the usual startup policy. A
 rejected key or login, interrupted release or changed owner cannot trigger
-this handoff. A fresh SSH connection does not restore pending file reads.
+this handoff. Only an idle parent lost before channel reservation permits
+a new dial. A fresh SSH connection does not restore pending file reads.
+An interruption during that dial or its startup requires explicit retry.
+Keep the last confirmed device viewport and the main monitor intent on
+replacement, even across a fold or a fallback to Standard. The new
+connection publishes readiness without repeating the user's save action.
 
 ### Automatic Picture in Picture
 
@@ -1705,11 +1710,17 @@ display to AVKit. Multi-band video, unsupported devices and failed automatic
 starts use the usual pause. The playback session mixes with other apps and
 does not add Mac audio.
 
-Only an active, unsuspended PiP window can retain a session in the background.
-The viewer blocks input when inactive and skips Metal presentation in the
-background. Closing or pausing the window, losing protected data or revoking
-the preference releases the session. On return, input waits for an inline
-presentation newer than the last decoded update. If the desktop is static,
+The playback layer stays behind the exact canvas bounds even when the
+keyboard or toolbar changes the available space. A pending input release
+uses normal pause. Otherwise only an active, unsuspended PiP window can
+retain a session in the background. The viewer blocks input when inactive
+and skips Metal presentation in the background. Closing, suspending or
+pausing the window, losing protected data or revoking the preference
+releases the session. On return from PiP or a brief interruption that
+skipped a picture, keyboard and pointer input wait for a presentation
+newer than the decoder's synchronized count at activation. A queued
+older receipt cannot unlock input. Report a partial text send on inline
+return without resending it. If the desktop is static,
 the viewer requests a keyframe after 900 ms. A further three seconds without
 presentation starts the normal pause and recovery path.
 

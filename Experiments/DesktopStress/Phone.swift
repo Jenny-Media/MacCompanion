@@ -259,17 +259,44 @@
       var interruptions = 0
       var sessionReady = false
     }
+    // Drive the same viewer callbacks as a transient system overlay. Keep
+    // decoding real guest pictures while intentionally withholding presentation.
+    private func checkInactiveReturn(_ viewer: HostedVideoViewer,
+      _ c: VNCRemoteDesktopView.Coordinator, _ s: DesktopProtectedSession) async throws {
+      step = "inactive"
+      viewer.becameInactive()
+      guard !s.canFloatDesktop, !viewer.controlsInputAvailable() else { throw POSIXError(.EPERM) }
+      let video = s.startup.video
+      let deadline = CACurrentMediaTime() + 4
+      while !video.skippedInlinePicture && CACurrentMediaTime() < deadline {
+        try await Task.sleep(for: .milliseconds(25))
+      }
+      guard video.skippedInlinePicture else { throw POSIXError(.ETIMEDOUT) }
+      let completed = s.startup.completedPictures
+      c.activateAfterSimulatedInactivity()
+      guard video.waitingForInlineFrame, !viewer.controlsInputAvailable(),
+            !s.ordinaryControlInputAvailable else { throw POSIXError(.EPERM) }
+      let limit = CACurrentMediaTime() + 4
+      while video.waitingForInlineFrame && CACurrentMediaTime() < limit {
+        try await Task.sleep(for: .milliseconds(25))
+      }
+      guard viewer.session === s, viewer.controlsInputAvailable(), s.ordinaryControlInputAvailable,
+            s.startup.completedPictures > completed else { throw POSIXError(.EIO) }
+      log("inactiveReturn", completed, s.startup.completedPictures)
+    }
+
     private func appSwitch(
       _ viewer: HostedVideoViewer, _ c: VNCRemoteDesktopView.Coordinator,
       _ s: DesktopProtectedSession, seconds: Int, mode: Int
     ) async throws {
-      guard let parent = c.stressSSH, (1...4).contains(mode), [30, 60, 180, 300].contains(seconds),
+      guard let parent = c.stressSSH, (1...5).contains(mode), [30, 60, 180, 300].contains(seconds),
         parent.isActive, !DirectAppLockV1.shared.enabled
       else { throw POSIXError(.EINVAL) }
       let state = ReturnTrial()
 
       let center = NotificationCenter.default
-      let enabled = mode != 1
+      let enabled = (2...4).contains(mode)
+      if !enabled { try await checkInactiveReturn(viewer, c, s) }
       let keep = enabled && mode != 4
       guard enabled == DesktopPictureInPicture.optedIn else { throw POSIXError(.EPROTO) }
       let wait = CACurrentMediaTime()
@@ -280,6 +307,10 @@
       }
       let screen = s.startup.video.pictureInPicture
       guard enabled ? screen?.possible == true : screen == nil else { throw POSIXError(.ENOTSUP) }
+      if let screen {
+        guard screen.coveredByCanvas(viewer.playbackHost) else { throw POSIXError(.ERANGE) }
+        log("canvasCovered")
+      }
       c.observeActivity()
       let bg = center.addObserver(
         forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
@@ -312,6 +343,7 @@
       viewer.sessionPhaseHandler = { phase in
         MainActor.assumeIsolated {
           guard state.left != nil, phase == "connected", viewer.session !== s else { return }
+          c.recordReadyLaunch()
           if !state.sessionReady { self.log("newSessionReady") }
           state.sessionReady = true
         }
@@ -359,6 +391,22 @@
       } else if clean != true || (mode == 4 && !closed) {
         throw POSIXError(.EIO)
       }
+      if mode == 5 {
+        // The relay holds the replacement SSH greeting while Clock comes
+        // forward again. Returning must now wait for an explicit retry.
+        step = "secondInterruption"
+        let deadline = CACurrentMediaTime() + 30
+        while state.interruptions < 2 || state.returned == b {
+          guard CACurrentMediaTime() < deadline else { throw POSIXError(.ETIMEDOUT) }
+          try await Task.sleep(for: .milliseconds(80))
+        }
+        try await Task.sleep(for: .seconds(3))
+        let stage = (viewer.value(forKey: "connectionSnapshot") as? DesktopConnectionSnapshot)?.stage
+        guard stage == 102, state.interruptions == 2, starts == 2, ready == 1,
+              !viewer.session.running, !viewer.reopeningPausedDesktop else { throw POSIXError(.EPROTO) }
+        log("explicitRetry", starts, ready, stage ?? -1)
+        return
+      }
       while CACurrentMediaTime() - b < 36 {
         try await Task.sleep(for: .milliseconds(65))
         try checkHealth()
@@ -372,7 +420,7 @@
           session.startup.video.isVisible, session.ordinaryControlInputAvailable,
           let surface = session.startup.video.surface,
           Int(surface.presentedCount) >= state.atReturn + 3, keep || state.sessionReady,
-          ready == starts
+          ready == 1
         {
           log("presentedAgain", Int((CACurrentMediaTime() - b) * 1000), surface.presentedCount)
           guard session.startup.layout.mirror == s.startup.layout.mirror,
@@ -438,9 +486,9 @@
       else { throw POSIXError(.EINVAL) }
       let testingReturn = ProcessInfo.processInfo.arguments.contains("--vm-return-qa")
       if testingReturn {
-        guard [.cold, .coldMirror].contains(requested), (1...4).contains(count),
+        guard [.cold, .coldMirror].contains(requested), (1...5).contains(count),
               [30, 60, 180, 300].contains(seconds) else { throw POSIXError(.EINVAL) }
-        if count != 3 { UserDefaults.standard.set(count != 1, forKey: DesktopPictureInPicture.key) }
+        if count != 3 { UserDefaults.standard.set((2...4).contains(count), forKey: DesktopPictureInPicture.key) }
       } else {
         UserDefaults.standard.removeObject(forKey: DesktopPictureInPicture.key)
       }
@@ -504,6 +552,7 @@
           policy(viewer?.freshVideoMirror == true)
           self.starts += 1
           self.log("start", self.starts)
+          if viewer?.reopeningPausedDesktop == true { self.log("returnDial") }
           c.connect(user: user, password: password, remember: false)
         }
       }

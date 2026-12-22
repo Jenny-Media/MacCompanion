@@ -53,7 +53,7 @@ class Impairment:
             print('final-window', int(time.time()*1000), flush=True)
 
     def video(self, data):
-        if self.mode in ('clean','delay2200','silent','closeIdle'):
+        if self.mode in ('clean','delay2200','silent','closeIdle','interruptIdle'):
             return (data,)
         stream = data[8:12]
         if stream not in self.seen:
@@ -113,6 +113,10 @@ class Relay:
     def pipe(self, source, port, rule):
         try:
             with source, socket.socket() as peer, selectors.DefaultSelector() as poll:
+                if port == 22 and self.closed_idle and rule.mode == "interruptIdle":
+                    print("held-greeting", int(time.time()*1000), flush=True)
+                    if self.halt.wait(8):
+                        return
                 peer.settimeout(5)
                 peer.bind((self.lab.up, 0))
                 peer.connect((self.lab.ip, port))
@@ -144,7 +148,7 @@ class Relay:
                 if port == 5900 and self.active[port] == 0:
                     if rule.first_release_ms is not None:
                         print("opening",rule.first_release_ms,len(rule.opening),flush=True)
-                    if rule.mode == "closeIdle" and not self.closed_idle:
+                    if rule.mode in ("closeIdle", "interruptIdle") and not self.closed_idle:
                         self.close_idle_at = time.monotonic() + 6
                     rule.opening.clear()
                     print("packets", dict(rule.counts), flush=True)

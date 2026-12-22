@@ -214,6 +214,9 @@ final class DesktopSSHSession: @unchecked Sendable {
     }
 
     var isActive: Bool { lock.withLock { closing == nil && channel.isActive } }
+    var lostIdleConnection: Bool {
+        lock.withLock { available && closing == nil && !channel.isActive }
+    }
 
     #if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA || MACCOMPANION_APP_STORE_HP
     // Pair the authenticated remote address with this same socket's local interface.

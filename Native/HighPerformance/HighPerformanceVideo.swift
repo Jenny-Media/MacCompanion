@@ -43,7 +43,7 @@ import UIKit
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
     private(set) var pictureInPicture: DesktopPictureInPicture?
     private var preview: DesktopVideoUpdates.Complete?
-    private var lastComplete: UInt64 = 0
+    private(set) var skippedInlinePicture = false
     private var returnFence: UInt64?
     private var returnWatch: Task<Void, Never>?
     var waitingForInlineFrame: Bool { returnFence != nil }
@@ -57,8 +57,13 @@ import UIKit
     func returnInline(onStall: @escaping @MainActor () -> Void) {
         pictureInPicture?.onClose = nil
         pictureInPicture?.resumeInline()
-        // A static desktop may not produce another picture on its own.
-        returnFence = lastComplete
+        guard let viewer, let session, viewer.session === session, let startup else { return }
+        // The decoder can have completed a frame whose main-actor delivery
+        // is still queued. Neither that frame nor an old receipt unlocks input.
+        returnFence = max(startup.completedPictures, updates?.completedCount ?? 0)
+        skippedInlinePicture = false
+        viewer.setInlineReturnPending(true, for: session)
+        viewer.sessionPhaseHandler?("paused")
         returnWatch?.cancel()
         returnWatch = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(900)) } catch { return }
@@ -82,15 +87,13 @@ import UIKit
             return
         }
         if UIApplication.shared.applicationState == .active {
-            guard isVisible, let view = viewer.viewIfLoaded else { return }
+            guard isVisible, DesktopPictureInPicture.supported else { return }
             if pictureInPicture == nil {
                 let player = DesktopPictureInPicture()
                 pictureInPicture = player
                 // Metal remains the only inline viewer and input surface.
-                view.layer.insertSublayer(player.layer, at: 0)
-                player.configure()
+                player.configure(behind: viewer.playbackHost)
             }
-            if pictureInPicture?.layer.frame != view.bounds { pictureInPicture?.layer.frame = view.bounds }
         }
         pictureInPicture?.feed(image)
     }
@@ -299,12 +302,14 @@ import UIKit
            startup.receivedVideo, startup.acceptsVideo(binding.source), let viewer,
            let session, viewer.session === session, session.running, let surface, session.videoSurface === surface {
             preview = nil
-            lastComplete = update.number
             if pictureInPicture != nil || DesktopPictureInPicture.optedIn {
                 updatePlayer(update, surface: surface, viewer: viewer)
             }
             // iOS does not allow Metal presentation while in the background.
-            if UIApplication.shared.applicationState != .active { return false }
+            if UIApplication.shared.applicationState != .active || !viewer.connectionForegroundAvailable {
+                skippedInlinePicture = true
+                return false
+            }
         }
 #endif
         let bands = update.buffers.map {
@@ -360,6 +365,7 @@ import UIKit
                 return
             }
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
+            if !viewer.connectionForegroundAvailable { skippedInlinePicture = true }
             (session as? DesktopProtectedSession)?.presentationMetrics?.finish(.hidden)
 #endif
             return
@@ -397,10 +403,12 @@ import UIKit
         if startup.phase == .active {
             if isVisible {
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
-                if let returnFence, update > returnFence {
+                if let returnFence {
+                    guard update > returnFence else { return }
                     self.returnFence = nil
                     returnWatch?.cancel()
                     returnWatch = nil
+                    viewer.setInlineReturnPending(false, for: session)
                 }
 #endif
                 session.videoSurfaceHandler?(surface)
@@ -434,7 +442,6 @@ import UIKit
         if self.binding == binding, self.surface === surface {
             if let preview, startup.phase == .active, startup.committed, preview.number == update {
                 self.preview = nil
-                lastComplete = update
                 updatePlayer(preview, surface: surface, viewer: viewer)
             }
             (session as? DesktopProtectedSession)?.recordPresentation(update: update, time: time)
@@ -467,7 +474,7 @@ import UIKit
         returnWatch?.cancel()
         returnWatch = nil
         returnFence = nil
-        lastComplete = 0
+        skippedInlinePicture = false
         presentationWatch?.cancel()
         presentationWatch = nil
         redrawFence = nil

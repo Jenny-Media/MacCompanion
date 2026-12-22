@@ -67,6 +67,10 @@ typedef NS_ENUM(NSInteger, CompanionVNCRecoveryPhase) {
 
 @interface CompanionVNCViewer : UIViewController
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+@property(nonatomic, readonly) BOOL reopeningPausedDesktop;
+@property(nonatomic, readonly) UIView *playbackHost;
+- (void)setInlineReturnPending:(BOOL)pending forSession:(id<CompanionDesktopVideoSession>)session
+    NS_SWIFT_NAME(setInlineReturnPending(_:for:));
 - (BOOL)restartPausedDesktop:(id<CompanionDesktopVideoRecovery>)owner
                      retire:(void (^)(void))retire NS_SWIFT_NAME(restartPausedDesktop(_:retire:));
 - (void)cancelGesturesForVideoLossInSession:(id<CompanionDesktopSession>)session

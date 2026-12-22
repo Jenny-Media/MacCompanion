@@ -159,7 +159,10 @@ import RFBTransport
     }
     var videoChangeFailureStage: Int { startup.releaseFailureStage ?? 123 }
     var canFloatDesktop: Bool {
-        connected && interrupted && !inputOnly && !reviewing && !resizing && !displayHandoffInputBlocked &&
+        // The normal pause reserves release-only authority while a control
+        // write drains. Floating must never strand a late key-up or drag.
+        connected && interrupted && writer == nil && held.releases(for: nil).isEmpty &&
+            !inputOnly && !reviewing && !resizing && !displayHandoffInputBlocked &&
             !returnRequested && displayChange == nil && startup.phase == .active &&
             startup.video.ownsPresentedSurface(self, enteringBackground: true)
     }

@@ -7,7 +7,7 @@ import time
 from driver import Case, Driver
 from lab import Lab, BUNDLE, require
 
-POLICIES = {'pause': 1, 'drop': 1, 'pip': 2, 'idle': 2, 'saved': 3, 'close': 4}
+POLICIES = {'pause': 1, 'drop': 1, 'pip': 2, 'idle': 2, 'saved': 3, 'close': 4, 'interrupt': 5}
 
 
 def verify_return(rows, radio, samples, policy, seconds):
@@ -23,7 +23,28 @@ def verify_return(rows, radio, samples, policy, seconds):
             'case-did-not-complete')
     floating = policy in ('pip', 'saved', 'idle')
     enabled = floating or policy == 'close'
-    dropped = policy == 'drop'
+    dropped = policy in ('drop', 'interrupt')
+    if enabled:
+        one('canvasCovered')
+    else:
+        inactive = one('inactiveReturn')
+        require(int(inactive[3]) > int(inactive[2]) > 0, 'stale-inline-return')
+    if dropped:
+        one('returnDial')
+    require(len(stamps('open 22')) == (2 if dropped else 1), 'unexpected-ssh-count')
+    if policy == 'interrupt':
+        backgrounds = [int(row[0]) for row in rows if row[1] == 'background']
+        returns = [int(row[0]) for row in rows if row[1] == 'back']
+        require(len(backgrounds) == len(returns) == 2 and
+                backgrounds[0] < returns[0] < backgrounds[1] < returns[1], 'missing-second-interruption')
+        require(returns[0] - backgrounds[0] >= seconds * 1000 and
+                one('explicitRetry')[2:] == ['2','1','102'], 'replayed-return')
+        require(len(stamps('open 5900')) == len(stamps('closed 5900')) == 1 and
+                len(stamps('test-closed-idle')) == len(stamps('held-greeting')) == 1 and
+                stamps('closed 5900')[0] < stamps('test-closed-idle')[0] < returns[0] and
+                returns[0]-500 <= stamps('held-greeting')[0] < backgrounds[1]+500 and
+                one('drained')[2] == '1', 'wrong-interruption-boundary')
+        return dict(sshConnections=2, desktopConnections=1, explicitRetry=True)
     left, back = one('background'), one('back')
     start, end = int(left[0]), int(back[0])
     require(left[3:] == ['0', str(int(enabled))] and int(back[2]) >= seconds*1000,
@@ -47,7 +68,7 @@ def verify_return(rows, radio, samples, policy, seconds):
     require(len(ssh) == (2 if dropped else 1) and len(fault) == int(dropped), 'unexpected-ssh-count')
     if dropped:
         require(closed[0] < fault[0] < end and ssh[1] >= end-500, 'idle-fault-missed')
-    require(one('recovered')[2:] == (['2','2','0'] if dropped else ['1','1','1']), 'unexpected-owner')
+    require(one('recovered')[2:] == (['2','1','0'] if dropped else ['1','1','1']), 'unexpected-owner')
     presented = one('presentedAgain')
     require(int(presented[0]) >= end and any(row[1:3] == ['fresh','1'] and
             int(row[0]) >= int(presented[0]) for row in rows), 'missing-fresh-frame')
@@ -60,7 +81,7 @@ def verify_return(rows, radio, samples, policy, seconds):
 
 def run(driver, display, policy, seconds):
     lab = driver.lab
-    (lab.root/'mode').write_text('closeIdle' if policy == 'drop' else 'clean')
+    (lab.root/'mode').write_text({'interrupt':'interruptIdle','drop':'closeIdle'}.get(policy,'clean'))
     lab.usb('device','process','launch','--device',lab.dest,'--terminate-existing',BUNDLE,
             '--','--vm-return-qa',check=True)
     local = driver.output/'transfer.tmp'
@@ -102,6 +123,11 @@ def run(driver, display, policy, seconds):
     else:
         driver.delay(seconds+3)
     lab.usb('device','process','launch','--device',lab.dest,BUNDLE,check=True)
+    if policy == 'interrupt':
+        driver.wait(lambda: 'held-greeting' in driver.radio.read_text(), 20, 'missing-ssh-replacement')
+        lab.usb('device','process','launch','--device',lab.dest,'com.apple.mobiletimer',check=True)
+        driver.delay(10)
+        lab.usb('device','process','launch','--device',lab.dest,BUNDLE,check=True)
     if policy == 'idle':
         driver.delay(2)
         driver.motion = True
