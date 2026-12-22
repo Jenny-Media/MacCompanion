@@ -16,8 +16,8 @@
   },
   "xcodeCloud": {
     "projectFiles": {
-      "Native/iOSCloud/project.json": "e03917810a5c2ae66950e8b8a8f4f6af68fcc72340b652a314a7baa7f5b495f5",
-      "Native/iOSCloud/MacCompanionCloud.xcodeproj/project.pbxproj": "2ace4f3437293546a3676d31ca4c845d36e20796f039f74bc3cfb1f794748eb1"
+      "Native/iOSCloud/project.json": "03714c5a67b15544922db66bc9d0d7b0f7ee1ad34ed4cd6ad648eb2663fc5069",
+      "Native/iOSCloud/MacCompanionCloud.xcodeproj/project.pbxproj": "460146d8e55c8bd660e260637b2bb9fdbf21c5a2180803e85f42f8864807d571"
     },
     "resolvedLockfilePath": "Native/iOSCloud/MacCompanionCloud.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved",
     "unusedPinsAllowedToBeOmitted": [
