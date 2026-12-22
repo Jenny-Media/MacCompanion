@@ -1,5 +1,6 @@
 """Check the trial configurator against both app targets, without signing."""
 import json
+import plistlib
 from pathlib import Path
 import subprocess
 import sys
@@ -8,6 +9,7 @@ import unittest
 
 from verify_high_performance_device import ROOT, configure_trial
 from prepare_vnc_internal_testflight import prepare_signed_targets, verify_bundle_symbols, verify_distribution_inputs
+from prepare_vnc_internal_testflight import configure_picture_in_picture
 from build_vnc_ios_development import source_inputs
 import openssl_symbols
 from unittest.mock import patch
@@ -15,6 +17,21 @@ from prepare_vnc_internal_testflight import digest, internal_export_options, sto
 
 
 class TrialVersionTests(unittest.TestCase):
+    def test_playback_modes_are_isolated_to_high_performance(self):
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp)
+            source = output / 'Standard.plist'
+            original = plistlib.dumps({'ExampleKey': 'original'})
+            source.write_bytes(original)
+            settings = {'INFOPLIST_FILE': str(source)}
+            app = {'settings': {'base': settings}}
+            configure_picture_in_picture(app, output)
+            self.assertEqual(source.read_bytes(), original)
+            result = plistlib.loads(Path(settings['INFOPLIST_FILE']).read_bytes())
+            self.assertEqual(result, {'ExampleKey': 'original', 'UIBackgroundModes': ['audio']})
+            with self.assertRaisesRegex(SystemExit, 'Unexpected background modes'):
+                configure_picture_in_picture(app, output)
+
     def configure(self, version):
         spec = json.loads((ROOT / 'Native/iOSCloud/project.json').read_text())
         with tempfile.TemporaryDirectory() as temp:

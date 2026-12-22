@@ -74,7 +74,7 @@ extension VNCRemoteDesktopView.Coordinator {
     for filename in (
         'DesktopHEVCDecoder.swift', 'DesktopVideoUpdates.swift', 'DesktopProtectedTransport.swift',
         'HighPerformanceStartup.swift', 'DesktopProtectedSession.swift', 'DesktopLaunchMetrics.swift',
-        'DesktopVideoSurface.m', 'HighPerformanceVideo.swift',
+        'DesktopVideoSurface.m', 'HighPerformanceVideo.swift', 'DesktopPictureInPicture.swift',
     ):
         group.setdefault('excludes', []).append(filename)
         source = (hp / filename).read_text().replace('#if MACCOMPANION_DEVICE_TRIAL && DEBUG', '#if DEBUG')
@@ -84,6 +84,15 @@ extension VNCRemoteDesktopView.Coordinator {
                 raise ValueError(f'Review the QA hook in {filename} at {anchor}')
             return source.replace(anchor, anchor + '\n            ' + line)
 
+        if filename == 'DesktopPictureInPicture.swift':
+            # A background stopPictureInPicture() request can be ignored until
+            # foreground. Withdraw the media source so AVKit ends playback
+            # itself. Do not call the delegate or any recovery methods here.
+            source += """
+extension DesktopPictureInPicture {
+    func endTestPlayback() { pip?.contentSource = nil }
+}
+"""
         if filename == 'HighPerformanceStartup.swift':
             source += '\nextension HighPerformanceStartup { var qaVideoRecovery: Bool { videoInputBlocked } }\n'
         if filename == 'DesktopProtectedTransport.swift':
@@ -167,7 +176,7 @@ extension VNCRemoteDesktopView.Coordinator {
     sources.extend({'path': str(f)} for f in [evidence / 'Stress.m', HERE / 'Phone.swift'])
     info = plistlib.loads(Path(settings['INFOPLIST_FILE']).read_bytes())
     info.pop('CFBundleURLTypes', None)
-    info.update(CFBundleDisplayName='MC Switch QA', NSSupportsLiveActivities=False,
+    info.update(CFBundleDisplayName='MC Switch QA', NSSupportsLiveActivities=False, UIBackgroundModes=['audio'],
                 NSLocalNetworkUsageDescription='Connect to the isolated Mac Companion QA guest for display switching tests.')
     (evidence / 'Stress.plist').write_bytes(plistlib.dumps(info))
     settings.update(INFOPLIST_FILE=str(evidence / 'Stress.plist'), PRODUCT_BUNDLE_IDENTIFIER=BUNDLE,

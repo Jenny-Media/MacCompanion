@@ -22,6 +22,7 @@ enum DesktopReplacementPolicy {
         let ownsConnection: @MainActor () -> Bool
         let eligibility: @MainActor () -> HighPerformanceRoute.Eligibility?
         let replacement: DesktopReplacementPolicy
+        var restartAfterSSHClosure: (@MainActor (DesktopProtectedSession) -> Bool)?
         static let limit: Duration = .seconds(9)
 #if targetEnvironment(simulator)
         var testBudget: Duration?
@@ -68,7 +69,9 @@ enum DesktopReplacementPolicy {
         }
         operation = Task { [self] in
             do {
-                guard current, await drain.value, current else { throw CancellationError() }
+                guard await drain.value else { throw CancellationError() }
+                if restartIfClosed() { return }
+                guard current else { throw CancellationError() }
                 if case let .independent(check) = policy.replacement {
                     guard await check() else { throw CancellationError() }
                 }
@@ -94,10 +97,33 @@ enum DesktopReplacementPolicy {
                 try await replacement.connectProtected(password: password, until: deadline,
                     operationBudget: .seconds(15), mediaBudget: remaining, presentationBudget: remaining,
                     presenting: .init(viewer: viewer, session: next, first: { [weak self] in self?.presented() }))
+            } catch is HighPerformanceStartup.ReturnParentClosed {
+                if !restartIfClosed() { end(notify: true) }
             } catch {
                 end(notify: true)
             }
         }
+    }
+
+    // The original route may now be ineligible. A fresh opener resolves
+    // addresses and evaluates eligibility again after verifying SSH.
+    private func restartIfClosed() -> Bool {
+        guard phase == .pending, !Task.isCancelled, ContinuousClock.now < deadline,
+              let owner, owner.pendingReturn === self, let viewer, viewer.session === owner,
+              viewer.connectionForegroundAvailable, policy.ownsConnection(),
+              policy.replacement.stagesReplacement, policy.eligibility() != nil,
+              let restart = policy.restartAfterSSHClosure else { return false }
+        owner.pendingReturn = nil
+        guard restart(owner) else {
+            owner.pendingReturn = self
+            return false
+        }
+        phase = .ended
+        timer?.cancel()
+        timer = nil
+        operation = nil
+        pendingLogin = nil
+        return true
     }
 
     private func presented() {

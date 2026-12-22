@@ -450,6 +450,12 @@ import RFBTransport
     let cursorClock = DesktopCursorClock()
     private var inputDrain: Task<Void, Never>?
 
+    func refreshInlinePicture(from session: DesktopProtectedSession) async {
+        guard !Task.isCancelled, inputOwner === session, phase == .active, committed,
+              video.waitingForInlineFrame, session.canObserveLossPresentation, authorized else { return }
+        await transport?.refreshInlinePicture()
+    }
+
     func presentedVideo(_ update: UInt64, from session: DesktopProtectedSession) {
         guard videoInputBlocked, inputOwner === session, phase == .active,
               session.canObserveLossPresentation else { return }
@@ -578,6 +584,8 @@ import RFBTransport
         return true
     }
 
+    struct ReturnParentClosed: Error {}
+
     /// A resumed viewer always consumes another verified child. It cannot
     /// inherit a previous public key or use an ordinary connection fallback.
     func prepareReturn(conditions: HighPerformanceRoute.Eligibility, until deadline: ContinuousClock.Instant,
@@ -598,9 +606,16 @@ import RFBTransport
 #endif
         guard case .attempt = selection else { throw CancellationError() }
         var forwarded: DirectDesktopSSHTunnel?
-        try await Self.withReplacement(on: parent, owner: owner, isCurrent: current) {
-            forwarded = $0
-            return true
+        do {
+            try await Self.withReplacement(on: parent, owner: owner, isCurrent: current) {
+                forwarded = $0
+                return true
+            }
+        } catch {
+            // Only the channel-open step may request another dial. Once
+            // verification starts, never retry a trust or login failure.
+            if !parent.isActive { throw ReturnParentClosed() }
+            throw error
         }
         guard let child = forwarded else { throw CancellationError() }
         do {

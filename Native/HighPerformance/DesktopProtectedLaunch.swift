@@ -75,6 +75,7 @@ import UIKit
     private var confirmation: CheckedContinuation<Bool, Never>?
     private var checking: Task<Void, Never>?
     private var timer: Task<Void, Never>?
+    var restartAfterSSHClosure: (@MainActor (DesktopProtectedSession) -> Bool)?
 
     init(request: Request, viewer: CompanionVNCViewer, initial: CompanionVNCSession,
          metrics: DesktopLaunchMetrics?,
@@ -172,7 +173,7 @@ import UIKit
         session.recoveryPolicy = .init(ownsConnection: ownsConnection, eligibility: {
             guard DirectAppLockV1.shared.canAccess, DirectClientPlatformV1.sessionAvailable else { return nil }
             return policy.eligibility()
-        }, replacement: policy.replacement)
+        }, replacement: policy.replacement, restartAfterSSHClosure: restartAfterSSHClosure)
         guard viewer.replacePending(initial, with: session, preset: request.preset) else {
             session.stop()
             throw CancellationError()

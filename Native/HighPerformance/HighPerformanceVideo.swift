@@ -40,6 +40,61 @@ import UIKit
     var observeRetirement: (() -> Void)?
     var observeComplete: ((DesktopVideoUpdates.Complete, Binding) -> Void)?
 #endif
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA
+    private(set) var pictureInPicture: DesktopPictureInPicture?
+    private var preview: DesktopVideoUpdates.Complete?
+    private var lastComplete: UInt64 = 0
+    private var returnFence: UInt64?
+    private var returnWatch: Task<Void, Never>?
+    var waitingForInlineFrame: Bool { returnFence != nil }
+
+    func stopPictureInPicture() {
+        preview = nil
+        pictureInPicture?.retire()
+        pictureInPicture = nil
+    }
+
+    func returnInline(onStall: @escaping @MainActor () -> Void) {
+        pictureInPicture?.onClose = nil
+        pictureInPicture?.resumeInline()
+        // A static desktop may not produce another picture on its own.
+        returnFence = lastComplete
+        returnWatch?.cancel()
+        returnWatch = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(900)) } catch { return }
+            guard let self, self.waitingForInlineFrame, let owner = self.session as? DesktopProtectedSession,
+                  self.viewer?.session === owner else { return }
+            let refresh = Task { await owner.startup.refreshInlinePicture(from: owner) }
+            defer { refresh.cancel() }
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            if self.waitingForInlineFrame { onStall() }
+        }
+    }
+
+    private func updatePlayer(_ update: DesktopVideoUpdates.Complete, surface: DesktopVideoSurface,
+                              viewer: CompanionVNCViewer) {
+        guard DesktopPictureInPicture.optedIn, !DirectAppLockV1.shared.enabled,
+              UIApplication.shared.isProtectedDataAvailable,
+              let image = DesktopPictureInPicture.wholeFrame(update, size: surface.pixelSize) else {
+            let close = pictureInPicture?.onClose
+            stopPictureInPicture()
+            close?()
+            return
+        }
+        if UIApplication.shared.applicationState == .active {
+            guard isVisible, let view = viewer.viewIfLoaded else { return }
+            if pictureInPicture == nil {
+                let player = DesktopPictureInPicture()
+                pictureInPicture = player
+                // Metal remains the only inline viewer and input surface.
+                view.layer.insertSublayer(player.layer, at: 0)
+                player.configure()
+            }
+            if pictureInPicture?.layer.frame != view.bounds { pictureInPicture?.layer.frame = view.bounds }
+        }
+        pictureInPicture?.feed(image)
+    }
+#endif
     private var updates: DesktopVideoUpdates?
 #if MACCOMPANION_HEVC_DECODER_QA
     private var decoder: DesktopHEVCDecoder?
@@ -234,6 +289,24 @@ import UIKit
 #if targetEnvironment(simulator) && MACCOMPANION_PROTECTED_TRANSPORT_QA
         if self.binding == binding, startup?.receivedVideo == true { observeComplete?(update, binding) }
 #endif
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA
+        if self.binding == binding, let startup, startup.phase == .waiting, startup.receivedVideo,
+           update.buffers.count == 1, DesktopPictureInPicture.optedIn {
+            // Retain at most one frame until the first real presentation.
+            preview = update
+        }
+        if self.binding == binding, let startup, startup.phase == .active, startup.committed,
+           startup.receivedVideo, startup.acceptsVideo(binding.source), let viewer,
+           let session, viewer.session === session, session.running, let surface, session.videoSurface === surface {
+            preview = nil
+            lastComplete = update.number
+            if pictureInPicture != nil || DesktopPictureInPicture.optedIn {
+                updatePlayer(update, surface: surface, viewer: viewer)
+            }
+            // iOS does not allow Metal presentation while in the background.
+            if UIApplication.shared.applicationState != .active { return false }
+        }
+#endif
         let bands = update.buffers.map {
             binding.band(buffer: $0.buffer, origin: $0.origin, update: update.number)
         }
@@ -323,6 +396,13 @@ import UIKit
         }
         if startup.phase == .active {
             if isVisible {
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA
+                if let returnFence, update > returnFence {
+                    self.returnFence = nil
+                    returnWatch?.cancel()
+                    returnWatch = nil
+                }
+#endif
                 session.videoSurfaceHandler?(surface)
                 // The activity controller throttles publication. Do not repeat
                 // the viewer’s first-frame or credential callbacks.
@@ -352,6 +432,11 @@ import UIKit
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
         // The viewer can synchronously replace the binding during reveal.
         if self.binding == binding, self.surface === surface {
+            if let preview, startup.phase == .active, startup.committed, preview.number == update {
+                self.preview = nil
+                lastComplete = update
+                updatePlayer(preview, surface: surface, viewer: viewer)
+            }
             (session as? DesktopProtectedSession)?.recordPresentation(update: update, time: time)
         }
 #endif
@@ -378,6 +463,11 @@ import UIKit
 #endif
         reservedRenderer = nil
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
+        stopPictureInPicture()
+        returnWatch?.cancel()
+        returnWatch = nil
+        returnFence = nil
+        lastComplete = 0
         presentationWatch?.cancel()
         presentationWatch = nil
         redrawFence = nil

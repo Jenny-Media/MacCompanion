@@ -1262,6 +1262,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self startResuming:resuming retryingStoppedVideo:NO];
 }
 - (void)startResuming:(BOOL)resuming retryingStoppedVideo:(BOOL)retryingStoppedVideo {
+    [self startResuming:resuming retryingStoppedVideo:retryingStoppedVideo freshReturn:NO];
+}
+- (void)startResuming:(BOOL)resuming retryingStoppedVideo:(BOOL)retryingStoppedVideo freshReturn:(BOOL)freshReturn {
     if (self.deferredDisplayFailure) return;
     NSDictionary *login;
     if (resuming) login = [self.credentialState loginForResume];
@@ -1272,7 +1275,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (!login || ![login[@"username"] length] || ![login[@"password"] length]) {
         [self finishCredentialSession]; self.login.hidden = NO; self.starting = NO; [self updateConnectionChrome]; return;
     }
-    if (!resuming) {
+    if (!resuming || freshReturn) {
         self.displayHandoff = [CompanionVNCDisplayHandoff new];
         self.displayHandoff.previousPreset = self.restoredDesktopSizePreset;
         self.displayHandoff.targetPreset = [self desktopPresetForNewConnection];
@@ -1289,7 +1292,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.attemptUsername = login[@"username"];
     BOOL sameParent = NO;
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
-    sameParent = resuming && !retryingStoppedVideo && self.protectedVideo && self.approvedVideoChange.owner != self.session;
+    sameParent = resuming && !freshReturn && !retryingStoppedVideo && self.protectedVideo && self.approvedVideoChange.owner != self.session;
 #endif
     if (!sameParent) [self.connectionProgress beginWaitingForDisplays:self.mirrorRetirementDelay > 0];
     self.connectionProgress.submittedUsername = self.attemptUsername;
@@ -1305,7 +1308,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
             username:login[@"username"] password:login[@"password"]];
         return;
     }
-    BOOL fresh = !resuming || (self.displayHandoff.fullRestart && self.displayHandoff.attempts == 0);
+    BOOL fresh = !resuming || freshReturn || (self.displayHandoff.fullRestart && self.displayHandoff.attempts == 0);
     BOOL eligible = fresh && !self.inputOnly && self.displayHandoff.active
         && !self.displayHandoff.fallbackFromPreset && !self.displayHandoff.recoveryAttempts
         && !self.reconnectWhenReady;
@@ -1322,6 +1325,21 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.freshVideoMirror = NO;
 #endif
 }
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+- (BOOL)restartPausedDesktop:(id<CompanionDesktopVideoRecovery>)owner retire:(void (^)(void))retire {
+    if (self.session != owner || owner.running || !self.connectionForegroundAvailable || self.exited ||
+        self.recoveryPhase != CompanionVNCRecoveryPhaseReplacing || self.displayHandoff.active ||
+        self.inputOnly || !self.connectHandler || !self.credentialState.accessAllowed ||
+        !self.credentialState.loginForResume) return NO;
+    // Consume this return before opening another route. Keep the bounded
+    // session login and the last confirmed mode, never read the editing fields.
+    [self advanceRecoveryTo:CompanionVNCRecoveryPhaseIdle];
+    self.requestedVirtualDesktopSizePreset = self.restoredDesktopSizePreset;
+    retire();
+    [self startResuming:YES retryingStoppedVideo:NO freshReturn:YES];
+    return YES;
+}
+#endif
 - (void)connectionAction {
     if (!self.session.running && !self.starting) {
         if (self.recoveryStage == 112) [self showRecoveryVerification];

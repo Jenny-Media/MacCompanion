@@ -344,6 +344,47 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
                 self.viewer?.dismiss(animated: false); self.stopObserving()
             }
         }
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+        @ObservationIgnored private weak var floating: DesktopProtectedSession?
+
+        private func leaveInline() -> Bool {
+            guard let owner = viewer?.session as? DesktopProtectedSession,
+                  owner.canFloatDesktop, let player = owner.startup.video.pictureInPicture,
+                  player.allowBackground else { return false }
+            activity.setForeground(false)
+            floating = owner
+            player.onClose = { [weak self, weak owner] in
+                guard let self, let owner, self.floating === owner, self.viewer?.session === owner,
+                      UIApplication.shared.applicationState == .background else { return }
+                self.pause()
+            }
+            return true
+        }
+
+        private func returnInline() {
+            defer { floating = nil }
+            guard let owner = viewer?.session as? DesktopProtectedSession, owner.running,
+                  owner === floating || owner.startup.video.waitingForInlineFrame else { return }
+            owner.startup.video.returnInline { [weak self, weak owner] in
+                guard let self, let owner, self.viewer?.session === owner, owner.running,
+                      UIApplication.shared.applicationState == .active, DirectAppLockV1.shared.canAccess else { return }
+                // A stale floating picture must not re-enable input. Use the normal
+                // release and verified recovery if inline rendering doesn't resume.
+                self.pause()
+                self.finishBackgroundWork()
+                self.activity.setForeground(true)
+                self.viewer?.foregrounded()
+            }
+        }
+
+        private func enforcePlaybackPrivacy() {
+            guard let owner = viewer?.session as? DesktopProtectedSession,
+                  let player = owner.startup.video.pictureInPicture,
+                  !player.permitted || !DesktopPictureInPicture.optedIn else { return }
+            if floating === owner { pause() }
+            else { owner.startup.video.stopPictureInPicture() }
+        }
+#endif
         func observeActivity() {
             observers = [NotificationCenter.default.addObserver(forName: DirectMacConnections.changed, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.viewer?.refreshAccessEditing() }
@@ -359,18 +400,41 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
             }, NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.viewer?.becameInactive() }
             }, NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.pause() }
+                MainActor.assumeIsolated {
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                    if self?.leaveInline() == true { return }
+#endif
+                    self?.pause()
+                }
+            }, NotificationCenter.default.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil, queue: .main) { [weak self] _ in
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                MainActor.assumeIsolated {
+                    guard let self, let owner = self.viewer?.session as? DesktopProtectedSession,
+                          owner.startup.video.pictureInPicture != nil else { return }
+                    self.pause()
+                }
+#endif
             }, NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    self.finishBackgroundWork(); self.activity.setForeground(true); if DirectAppLockV1.shared.canAccess { self.viewer?.foregrounded() }
+                    self.finishBackgroundWork()
+                    self.activity.setForeground(true)
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                    self.returnInline()
+#endif
+                    if DirectAppLockV1.shared.canAccess { self.viewer?.foregrounded() }
                 }
             }, NotificationCenter.default.addObserver(forName: DirectAppLockV1.unlocked, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.viewer?.foregrounded() }
             }, NotificationCenter.default.addObserver(forName: DirectAppLockV1.locked, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.pause() }
             }, NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.activity.preferenceChanged() }
+                MainActor.assumeIsolated {
+                    self?.activity.preferenceChanged()
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                    self?.enforcePlaybackPrivacy()
+#endif
+                }
             }, NotificationCenter.default.addObserver(forName: RemoteSessionActivityActions.endRequested, object: nil, queue: .main) { [weak self] notification in
                 guard let id = notification.object as? String else { return }
                 MainActor.assumeIsolated {
@@ -381,6 +445,10 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
         }
         func stopObserving() { observers.forEach(NotificationCenter.default.removeObserver); observers = []; finishBackgroundWork() }
         private func pause() {
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+            floating = nil
+            (viewer?.session as? DesktopProtectedSession)?.startup.video.stopPictureInPicture()
+#endif
             activity.setForeground(false)
             guard backgroundPause.id == nil, let viewer else { return }
             let token = UUID()
@@ -474,6 +542,22 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
             self.login = nil
         }
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+        private func restartAfterSSHClosure(_ owner: DesktopProtectedSession) -> Bool {
+            guard !removed, work == nil, let viewer, viewer.session === owner,
+                  let parent = desktopSSH, !parent.isActive, parent.id == owner.startup.owner.parent,
+                  parent.macID == mac.id, parent.account.utf8.elementsEqual(owner.startup.owner.account.utf8),
+                  let pin = verifiedHostKey, let accessLease,
+                  DirectMacConnections.shared.owns(accessLease, macID: mac.id),
+                  DirectAppLockV1.shared.canAccess, DirectClientPlatformV1.sessionAvailable,
+                  UIApplication.shared.isProtectedDataAvailable,
+                  (try? TerminalSecretStore.matchesTrustedHostKey(pin, id: mac.id)) == true else { return false }
+            return viewer.restartPausedDesktop(owner) {
+                self.disconnect()
+                // verifyHost requires this exact pin on the new connection.
+                self.verifiedHostKey = pin
+            }
+        }
+
         private func offerModeSwitch() -> ModeSwitch? {
             guard let viewer, viewer.switchingProtectedDisplayMode, viewer.connectionForegroundAvailable,
                   let video = viewer.session as? DesktopProtectedSession,
@@ -736,6 +820,7 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
                                     self?.trackStandardDesktop(desktop)
                                 }
                             })
+                        candidate.restartAfterSSHClosure = { [weak self] in self?.restartAfterSSHClosure($0) == true }
                         videoLaunch = candidate
                         let handled = try await candidate.start(child: opened, mac: mac.id, user: user, password: password)
                         guard generation == token else { return }

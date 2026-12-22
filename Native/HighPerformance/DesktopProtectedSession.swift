@@ -158,6 +158,12 @@ import RFBTransport
         return policy.eligibility() == selected
     }
     var videoChangeFailureStage: Int { startup.releaseFailureStage ?? 123 }
+    var canFloatDesktop: Bool {
+        connected && interrupted && !inputOnly && !reviewing && !resizing && !displayHandoffInputBlocked &&
+            !returnRequested && displayChange == nil && startup.phase == .active &&
+            startup.video.ownsPresentedSurface(self, enteringBackground: true)
+    }
+
     var videoChangeAvailable: Bool {
         guard let policy = recoveryPolicy, policy.ownsConnection(), let eligibility = policy.eligibility(),
               !policy.replacement.stagesReplacement || eligibility.admitsVideo,
@@ -352,6 +358,7 @@ import RFBTransport
 
     var composedTextReady: Bool {
         running && !resizing && !inputOnly && !displayHandoffInputBlocked && !interrupted && !reviewing &&
+            !startup.video.waitingForInlineFrame &&
             startup.inputDisplay(for: self) != nil
     }
     var ordinaryControlInputAvailable: Bool { reservation == nil && composedTextReady }

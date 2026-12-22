@@ -119,6 +119,8 @@ def build(base, compiler, decoder, transport=None, device_trial=None, *, stress=
         if not transport or decoder or spec['configs'] != {'Debug': 'debug'}:
             raise SystemExit('A signed device trial requires the Debug transport profile.')
         configure_trial(spec, evidence, device_trial)
+        from prepare_vnc_internal_testflight import configure_picture_in_picture
+        configure_picture_in_picture(app, evidence)
     else:
         bundle = 'dev.maccompanion.videoqa.ios'
         app['settings']['base']['PRODUCT_BUNDLE_IDENTIFIER'] = bundle

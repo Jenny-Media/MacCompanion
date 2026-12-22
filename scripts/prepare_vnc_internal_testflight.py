@@ -67,6 +67,19 @@ def prepare_signed_targets(spec, base, output):
             dependency['codeSign'] = True
 
 
+def configure_picture_in_picture(app, output):
+    """Give only the High Performance app the AVKit playback declaration."""
+    settings = app['settings']['base']
+    info = plistlib.loads(Path(settings['INFOPLIST_FILE']).read_bytes())
+    if 'UIBackgroundModes' in info:
+        raise SystemExit('Unexpected background modes in the verified base app.')
+    info['UIBackgroundModes'] = ['audio']
+    path = output / 'HighPerformance-Info.plist'
+    with path.open('xb') as file:
+        plistlib.dump(info, file)
+    settings['INFOPLIST_FILE'] = str(path)
+
+
 def verify_bundle_symbols(archive, bundle, info):
     name = info['CFBundleExecutable']
     dwarf = archive / 'dSYMs' / (bundle.name + '.dSYM') / 'Contents/Resources/DWARF' / name
@@ -211,6 +224,7 @@ def execute(args, parser, compiler):
     output.mkdir(parents=True)
     if transport:
         package = output / 'HPTransportQA'
+        configure_picture_in_picture(app, output)
         add_video_qa_sources(app)
         transport_digest = add_transport(spec, app, transport, package)
         if store:
@@ -244,6 +258,9 @@ def execute(args, parser, compiler):
         if digest(ROOT / relative) != sha:
             raise SystemExit('Sources changed during archive.')
     application = archive / 'Products/Applications/Mac Companion.app'
+    modes = plistlib.loads((application / 'Info.plist').read_bytes()).get('UIBackgroundModes', [])
+    if modes != (['audio'] if transport else []):
+        raise SystemExit('Unexpected archived desktop playback declaration.')
     if report.get('openSSLSymbols'):
         openssl_symbols.install(archive, base / openssl_symbols.NAME, report['openSSLSymbols'])
     if store and json.loads(lock.read_bytes())['pins'] != json.loads((ROOT / 'Native/Terminal/Package.resolved').read_bytes())['pins']:
