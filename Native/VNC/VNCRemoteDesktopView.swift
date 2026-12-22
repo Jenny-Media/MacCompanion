@@ -368,8 +368,9 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
 
         private func returnInline() {
             defer { floating = nil }
-            guard let owner = viewer?.session as? DesktopProtectedSession, owner.running,
-                  owner === floating || owner.startup.video.skippedInlinePicture ||
+            guard let owner = viewer?.session as? DesktopProtectedSession, owner.running else { return }
+            owner.startup.video.surface?.isRenderingSuspended = false
+            guard owner === floating || owner.startup.video.skippedInlinePicture ||
                     owner.startup.video.waitingForInlineFrame else { return }
             owner.startup.video.returnInline { [weak self, weak owner] in
                 guard let self, let owner, self.viewer?.session === owner, owner.running,
@@ -383,9 +384,10 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
             }
         }
 
-        private func enforcePlaybackPrivacy() {
-            guard let owner = viewer?.session as? DesktopProtectedSession,
-                  let player = owner.startup.video.pictureInPicture,
+        private func updatePlaybackPreference() {
+            guard let owner = viewer?.session as? DesktopProtectedSession else { return }
+            owner.startup.video.preparePictureInPicture()
+            guard let player = owner.startup.video.pictureInPicture,
                   !player.permitted || !DesktopPictureInPicture.optedIn else { return }
             if floating === owner { pause() }
             else { owner.startup.video.stopPictureInPicture() }
@@ -404,7 +406,12 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
             }, NotificationCenter.default.addObserver(forName: VNCSessionPreferences.actionsChanged, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.refreshControls() }
             }, NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.viewer?.becameInactive() }
+                MainActor.assumeIsolated {
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                    (self?.viewer?.session as? DesktopProtectedSession)?.startup.video.suspendInlineRendering()
+#endif
+                    self?.viewer?.becameInactive()
+                }
             }, NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
@@ -438,7 +445,7 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
                 MainActor.assumeIsolated {
                     self?.activity.preferenceChanged()
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
-                    self?.enforcePlaybackPrivacy()
+                    self?.updatePlaybackPreference()
 #endif
                 }
             }, NotificationCenter.default.addObserver(forName: RemoteSessionActivityActions.endRequested, object: nil, queue: .main) { [weak self] notification in

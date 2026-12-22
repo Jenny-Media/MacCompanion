@@ -1367,11 +1367,13 @@ import RFBTransport
                                 accept: (DirectDesktopSSHTunnel) -> Bool) async throws {
         func current() -> Bool {
             !Task.isCancelled && parent.id == owner.parent && parent.macID == owner.mac &&
-                parent.account.utf8.elementsEqual(owner.account.utf8) && parent.isActive && isCurrent()
+                parent.account.utf8.elementsEqual(owner.account.utf8) && isCurrent()
         }
         guard current() else { throw CancellationError() }
+        // Only the locked reservation can classify an idle channel loss.
+        // Cancellation or a loss after reservation must never trigger a redial.
         let next = try await parent.openDesktopStream()
-        guard current(), next.session === parent,
+        guard current(), parent.isActive, next.session === parent,
               forResizeGreeting || (next.remote.isActive && next.bridge.isActive), accept(next) else {
             guard await next.closeStream() else { throw DesktopKeyFailure.retirement }
             throw CancellationError()

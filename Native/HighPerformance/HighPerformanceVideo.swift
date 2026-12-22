@@ -42,16 +42,20 @@ import UIKit
 #endif
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
     private(set) var pictureInPicture: DesktopPictureInPicture?
-    private var preview: DesktopVideoUpdates.Complete?
     private(set) var skippedInlinePicture = false
     private var returnFence: UInt64?
     private var returnWatch: Task<Void, Never>?
     var waitingForInlineFrame: Bool { returnFence != nil }
 
     func stopPictureInPicture() {
-        preview = nil
         pictureInPicture?.retire()
         pictureInPicture = nil
+    }
+
+    func suspendInlineRendering() {
+        guard let surface else { return }
+        if frameReady && surface.pendingCount > 0 { skippedInlinePicture = true }
+        surface.isRenderingSuspended = true
     }
 
     func returnInline(onStall: @escaping @MainActor () -> Void) {
@@ -76,11 +80,22 @@ import UIKit
         }
     }
 
-    private func updatePlayer(_ update: DesktopVideoUpdates.Complete, surface: DesktopVideoSurface,
-                              viewer: CompanionVNCViewer) {
+    /// Settings may change while a static desktop sends no further updates.
+    /// Use the attached surface's actual presentation, never the last decode.
+    func preparePictureInPicture() {
+        guard pictureInPicture == nil, DesktopPictureInPicture.optedIn,
+              UIApplication.shared.applicationState == .active,
+              let viewer, viewer.connectionForegroundAvailable, let session, viewer.session === session,
+              session.running, let startup, startup.phase == .active, startup.committed,
+              !waitingForInlineFrame, isVisible, let surface, session.videoSurface === surface,
+              !surface.isRenderingSuspended, let image = surface.presentedPixelBuffer else { return }
+        updatePlayer(image, viewer: viewer)
+    }
+
+    private func updatePlayer(_ image: CVPixelBuffer?, viewer: CompanionVNCViewer) {
         guard DesktopPictureInPicture.optedIn, !DirectAppLockV1.shared.enabled,
               UIApplication.shared.isProtectedDataAvailable,
-              let image = DesktopPictureInPicture.wholeFrame(update, size: surface.pixelSize) else {
+              let image else {
             let close = pictureInPicture?.onClose
             stopPictureInPicture()
             close?()
@@ -293,17 +308,11 @@ import UIKit
         if self.binding == binding, startup?.receivedVideo == true { observeComplete?(update, binding) }
 #endif
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
-        if self.binding == binding, let startup, startup.phase == .waiting, startup.receivedVideo,
-           update.buffers.count == 1, DesktopPictureInPicture.optedIn {
-            // Retain at most one frame until the first real presentation.
-            preview = update
-        }
         if self.binding == binding, let startup, startup.phase == .active, startup.committed,
            startup.receivedVideo, startup.acceptsVideo(binding.source), let viewer,
            let session, viewer.session === session, session.running, let surface, session.videoSurface === surface {
-            preview = nil
-            if pictureInPicture != nil || DesktopPictureInPicture.optedIn {
-                updatePlayer(update, surface: surface, viewer: viewer)
+            if pictureInPicture != nil {
+                updatePlayer(DesktopPictureInPicture.wholeFrame(update, size: surface.pixelSize), viewer: viewer)
             }
             // iOS does not allow Metal presentation while in the background.
             if UIApplication.shared.applicationState != .active || !viewer.connectionForegroundAvailable {
@@ -440,10 +449,7 @@ import UIKit
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
         // The viewer can synchronously replace the binding during reveal.
         if self.binding == binding, self.surface === surface {
-            if let preview, startup.phase == .active, startup.committed, preview.number == update {
-                self.preview = nil
-                updatePlayer(preview, surface: surface, viewer: viewer)
-            }
+            preparePictureInPicture()
             (session as? DesktopProtectedSession)?.recordPresentation(update: update, time: time)
         }
 #endif

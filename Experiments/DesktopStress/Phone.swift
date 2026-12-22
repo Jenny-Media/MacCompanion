@@ -431,6 +431,25 @@
             viewer, session: session, width: 1024, height: session.startup.layout.mirror ? 768 : 640,
             leg: 1)
           log("recovered", starts, ready, c.stressSSH === parent ? 1 : 0)
+          if mode == 2 {
+            // Do this without yielding. No new video can arrive on the main
+            // actor to mask a missing static preview or delayed retirement.
+            let video = session.startup.video
+            guard let screen, video.pictureInPicture === screen else { throw POSIXError(.EIO) }
+            for enabled in [false, true] {
+              UserDefaults.standard.set(enabled, forKey: DesktopPictureInPicture.key)
+              center.post(name: UserDefaults.didChangeNotification, object: UserDefaults.standard)
+            }
+            guard !screen.permitted, let renewed = video.pictureInPicture, renewed !== screen,
+              renewed.coveredByCanvas(viewer.playbackHost)
+            else { throw POSIXError(.ENODATA) }
+            c.endSession()
+            guard session.stopDrain != nil, video.pictureInPicture == nil, !renewed.permitted,
+              !renewed.coveredByCanvas(viewer.playbackHost)
+            else { throw POSIXError(.EBUSY) }
+            log("inlinePreviewRetired")
+            await session.stopDrain?.value
+          }
           return
         }
         if !viewer.session.running,

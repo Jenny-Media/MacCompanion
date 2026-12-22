@@ -843,6 +843,38 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
         return try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url)).protectedReturn
     }
 
+    func testReturnClassifiesOnlyCurrentIdleLossBeforeForward() async throws {
+        let (_, query, reply, _) = try makePublicKeyQuery()
+        let server = DesktopSSHServer(.rfb)
+        server.keyProbe = (query, reply)
+        try await server.start()
+        do {
+            let mac = UUID()
+            let first = try await open(server, coordinatorOwnsParent: true, macID: mac)
+            let parent = first.session
+            _ = try await ScreenSharingKeyQuery.read(first, until: .now + .seconds(3))
+            let owner = HighPerformanceStartup.Owner(parent: parent.id, mac: mac, attempt: UUID(), account: "synthetic")
+            try await server.disconnectClients()
+            try await wait("Idle loss before return preflight") { parent.lostIdleConnection }
+            for current in [false, true] {
+                do {
+                    try await HighPerformanceStartup.withReplacement(on: parent, owner: owner, isCurrent: { current }) { _ in
+                        XCTFail("Closed parent delivered a forward")
+                        return false
+                    }
+                    XCTFail("Unexpected replacement")
+                } catch DesktopSSHFailure.closedBeforeForward {
+                    XCTAssertTrue(current, "A cancelled attempt cannot redial")
+                } catch is CancellationError {
+                    XCTAssertFalse(current, "A current attempt must see an idle loss")
+                }
+            }
+            XCTAssertEqual(server.record.count("forward"), 1)
+            await parent.close()
+            try await server.close()
+        } catch { try? await server.close(); throw error }
+    }
+
     func testModeSwitchRecoversOnlyIdleParentLossAndChecksTheNewReference() async throws {
         let decisions = try returnRules()
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))

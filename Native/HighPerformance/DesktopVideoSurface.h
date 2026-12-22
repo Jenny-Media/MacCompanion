@@ -26,6 +26,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// Last real receipt when two outstanding draws are blocking a newer frame.
 @property(nonatomic, readonly, nullable) NSNumber *backloggedAfter;
 - (BOOL)submitCompleteUpdate:(NSArray<DesktopVideoBand *> *)bands;
+/// Single-buffer image backed by the last real presentation. Never a pending tile.
+@property(nonatomic, readonly, nullable) CVPixelBufferRef presentedPixelBuffer;
+/// Invalidate queued work while preserving the visible image for the return.
+@property(nonatomic, getter=isRenderingSuspended) BOOL renderingSuspended;
 /// Only during the synchronous first-frame callback, while still covered.
 - (void)withholdFirstPresentation;
 /// Resubmit the newest complete picture without inventing a decoder update.

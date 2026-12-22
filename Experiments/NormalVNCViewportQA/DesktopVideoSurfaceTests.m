@@ -1,5 +1,6 @@
 #import <XCTest/XCTest.h>
 #import <Metal/Metal.h>
+#import <CoreImage/CoreImage.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import "VideoPresentationQA.h"
 #import "CompanionVNCDesktopSize.h"
@@ -116,6 +117,28 @@
     XCTAssertLessThan(rgba[red ? 2 : 0], 10);
     XCTAssertEqual(rgba[3], 255);
 }
+- (void)testReturnRejectsNewRemoteGesturesAtTouchDownUntilFreshFrame {
+    HostedVideoViewer *viewer = [HostedVideoViewer new];
+    viewer.preventsAutomaticConnection = YES;
+    [viewer loadViewIfNeeded];
+    [viewer setValue:@YES forKey:@"foreground"];
+    id session = viewer.session;
+    XCTAssertNotNil(session);
+    NSMutableArray *gestures = [NSMutableArray new];
+    for (NSString *key in @[@"click", @"secondaryTap", @"drag", @"hold", @"remoteScroll", @"remotePinch"]) {
+        [gestures addObject:[viewer valueForKey:key]];
+    }
+    NSArray *tabletop = [viewer valueForKey:@"tabletopGestures"];
+    [gestures addObjectsFromArray:tabletop];
+    for (NSNumber *blocked in @[@NO, @YES, @NO]) {
+        [viewer setInlineReturnPending:blocked.boolValue forSession:session];
+        for (UIGestureRecognizer *gesture in gestures) {
+            XCTAssertEqual(gesture.delegate, viewer);
+            XCTAssertEqual([gesture.delegate gestureRecognizer:gesture shouldReceiveTouch:(id)[NSObject new]], !blocked.boolValue);
+        }
+    }
+    [viewer stopViewer];
+}
 - (void)testExactFrameCoverageAndOwnerIsolation {
     NSBundle *bundle = [NSBundle bundleForClass:self.class];
     NSDictionary *index = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:
@@ -183,6 +206,53 @@
     XCTAssertEqual(surface.presentedCount, 0u);
     [surface retire];
 }
+- (void)testSuspendingInlineVideoDropsQueuedAndDeferredDrawsButKeepsThePresentedImage {
+    CGRect full = CGRectMake(0, 0, 64, 48);
+    DesktopVideoSurface *surface = [[DesktopVideoSurface alloc] initWithPixelSize:full.size generation:self.generation];
+    CALayer *host = [CALayer layer];
+    [host addSublayer:surface.layer];
+    XCTAssertTrue([surface enqueue:@[[self band:full red:YES update:1]]]);
+    [surface presented:1 time:1];
+    for (int i = 2; i <= 4; i++) XCTAssertTrue([surface enqueue:@[[self band:full red:NO update:i]]]);
+    XCTAssertNotNil(surface.backloggedAfter);
+    surface.renderingSuspended = YES;
+    XCTAssertNil(surface.backloggedAfter);
+    XCTAssertEqual(surface.pendingCount, 0u);
+    XCTAssertFalse([surface retryLiveUpdateAfter:1]);
+    XCTAssertFalse([surface enqueue:@[[self band:full red:NO update:5]]]);
+    [surface presented:2 time:2];
+    surface.renderingSuspended = NO;
+    [surface presented:3 time:3];
+    XCTAssertEqual(surface.presentedCount, 1u);
+    [self assertImage:[surface snapshotForCrop:full maximumDimension:0] red:YES];
+    XCTAssertTrue([surface enqueue:@[[self band:full red:NO update:6]]]);
+    [surface presented:6 time:6];
+    XCTAssertEqual(surface.presentedCount, 2u);
+    [self assertImage:[surface snapshotForCrop:full maximumDimension:0] red:NO];
+    [surface retire];
+}
+- (void)testPiPSourceIsLastPresentedWholeBufferEvenAfterRejectedThirdUpdate {
+    CGRect full = CGRectMake(0, 0, 64, 48);
+    DesktopVideoSurface *surface = [[DesktopVideoSurface alloc] initWithPixelSize:full.size generation:self.generation];
+    CALayer *host = [CALayer layer];
+    [host addSublayer:surface.layer];
+    DesktopVideoBand *first = [self band:full red:YES update:1];
+    DesktopVideoBand *next = [self band:full red:NO update:2];
+    XCTAssertTrue([surface enqueue:@[first]]);
+    XCTAssertTrue([surface enqueue:@[next]]);
+    XCTAssertFalse([surface enqueue:@[[self band:full red:YES update:3]]]);
+    XCTAssertEqual(surface.presentedPixelBuffer, NULL);
+    [surface presented:1 time:1];
+    XCTAssertNotEqual(surface.presentedPixelBuffer, NULL);
+    XCTAssertEqual(surface.presentedPixelBuffer, ((CIImage *)[first valueForKey:@"image"]).pixelBuffer);
+    [surface presented:2 time:2];
+    XCTAssertEqual(surface.presentedPixelBuffer, ((CIImage *)[next valueForKey:@"image"]).pixelBuffer);
+    [surface.layer removeFromSuperlayer];
+    XCTAssertEqual(surface.presentedPixelBuffer, NULL);
+    [host addSublayer:surface.layer];
+    [surface retire];
+    XCTAssertEqual(surface.presentedPixelBuffer, NULL);
+}
 - (void)testLiveBackpressureDeliversLatestUpdateWithoutMoreInput {
     CGRect full = CGRectMake(0, 0, 64, 48);
     DesktopVideoSurface *surface = [[DesktopVideoSurface alloc] initWithPixelSize:full.size generation:self.generation];
@@ -221,6 +291,7 @@
     XCTAssertFalse([surface enqueue:third]);
     XCTAssertNil([surface snapshotForCrop:full maximumDimension:0]);
     [surface presented:1 time:1];
+    XCTAssertEqual(surface.presentedPixelBuffer, NULL, @"A tile cannot stand in for the full desktop");
     UIImage *frozen = [surface snapshotForCrop:top maximumDimension:0];
     [self assertImage:frozen red:YES];
     [self assertImage:[surface snapshotForCrop:bottom maximumDimension:0] red:NO];

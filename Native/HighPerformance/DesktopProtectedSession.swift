@@ -643,6 +643,9 @@ import RFBTransport
 
     private func stop(releaseInput: Bool) {
         guard stopDrain == nil else { return }
+        // Explicit End must clear the last desktop image before joining the
+        // input, display release or transport tasks, even while backgrounded.
+        startup.video.stopPictureInPicture()
         if releaseInput && !retired && backgroundDrain == nil && pendingReturn == nil {
             reserveDisplayRelease()
         }

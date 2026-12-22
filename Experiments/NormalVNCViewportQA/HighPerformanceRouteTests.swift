@@ -98,6 +98,9 @@ import UIKit
             state.authenticated()
             viewer.session = session
             viewer.restoredDesktopSizePreset = preset
+            viewer.preferredVirtualDesktopSizePreset = 2
+            let pending = preset == 5 ? 4 : 5
+            viewer.requestedVirtualDesktopSizePreset = pending
             session.deviceLandscapeViewportPixels = CGSize(width: 1900, height: 960)
             session.devicePortraitViewportPixels = CGSize(width: 960, height: 1900)
             viewer.testLandscapeViewport = CGSize(width: 1600, height: 800)
@@ -114,6 +117,8 @@ import UIKit
             }
             XCTAssertTrue(viewer.restartPausedDesktop(session, retire: {}))
             XCTAssertTrue(viewer.reopeningPausedDesktop)
+            XCTAssertEqual(viewer.requestedVirtualDesktopSizePreset, pending)
+            XCTAssertEqual(viewer.value(forKeyPath: "displayHandoff.targetPreset") as? Int, preset)
             if preset == 0 {
                 XCTAssertNil(viewer.restoredDisplayID)
                 let target = viewer.value(forKeyPath: "displayHandoff.monitorTarget") as? [String: Bool]

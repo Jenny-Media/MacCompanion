@@ -632,7 +632,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.secondaryTap.numberOfTouchesRequired = 2;
     // Preserve Desktop's existing double-tap zoom. Input-only has no image
     // zoom, so its secondary tap need not wait for another tap.
-    self.secondaryTap.delegate = self;
+    for (UIGestureRecognizer *gesture in @[self.secondaryTap, self.drag, self.hold, self.remoteScroll, self.remotePinch])
+        gesture.delegate = self;
     [self.canvas addGestureRecognizer:self.secondaryTap];
     self.canvas.panGestureRecognizer.minimumNumberOfTouches = 2;
     [self.canvas.pinchGestureRecognizer addTarget:self action:@selector(desktopZoomGestureChanged:)];
@@ -935,6 +936,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (self.session != session || self.exited || pending == self.inlineReturnPending) return;
     self.inlineReturnPending = pending;
     if (pending) {
+        [self retirePointerForControlSequence];
         self.restoreInlineKeyboard = self.input.isFirstResponder;
         if (self.restoreInlineKeyboard) [self.input resignFirstResponder];
     } else {
@@ -1304,7 +1306,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (!resuming || freshReturn) {
         self.displayHandoff = [CompanionVNCDisplayHandoff new];
         self.displayHandoff.previousPreset = self.restoredDesktopSizePreset;
-        self.displayHandoff.targetPreset = [self desktopPresetForNewConnection];
+        // A replacement restores the confirmed desktop. A pending choice
+        // still belongs to the next explicit Virtual Display request.
+        self.displayHandoff.targetPreset = freshReturn ? self.restoredDesktopSizePreset : [self desktopPresetForNewConnection];
         if (freshReturn) {
             self.displayHandoff.automaticReturn = YES;
             NSInteger preset = self.displayHandoff.targetPreset;
@@ -1373,7 +1377,6 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     // Consume this return before opening another route. Keep the bounded
     // session login and the last confirmed mode, never read the editing fields.
     // Keep Replacing through the SSH dial and any Standard fallback.
-    self.requestedVirtualDesktopSizePreset = self.restoredDesktopSizePreset;
     if (CompanionVNCDesktopUsesDeviceSize((int)self.restoredDesktopSizePreset) &&
         CGSizeEqualToSize([self capturedDesktopViewportPixelsForPreset:self.restoredDesktopSizePreset], CGSizeZero)) return NO;
     retire();
@@ -2597,7 +2600,10 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.tabletopSecondaryTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(secondaryClickAt:)];
     self.tabletopSecondaryTap.numberOfTouchesRequired = 2;
     self.tabletopGestures = @[tap, pan, hold, scroll, self.tabletopSecondaryTap];
-    for (UIGestureRecognizer *gesture in self.tabletopGestures) [self.tabletopPad addGestureRecognizer:gesture];
+    for (UIGestureRecognizer *gesture in self.tabletopGestures) {
+        gesture.delegate = self;
+        [self.tabletopPad addGestureRecognizer:gesture];
+    }
 }
 - (void)prepareTrackpadFeedback {
     self.trackpadFeedback = [[CompanionVNCTrackpadFeedback alloc] initWithSurface:self.canvas];
@@ -2660,7 +2666,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (self.retiringPointerGestures) return;
     self.retiringPointerGestures = YES;
     [self releasePointer]; [self cancelTrackpadTouches];
-    NSArray *gestures = self.drag ? [@[self.click, self.drag, self.hold, self.remoteScroll, self.remotePinch]
+    NSArray *gestures = self.drag ? [@[self.click, self.secondaryTap, self.drag, self.hold, self.remoteScroll, self.remotePinch]
         arrayByAddingObjectsFromArray:self.tabletopGestures ?: @[]] : @[];
     for (UIGestureRecognizer *gesture in gestures) {
         BOOL enabled = gesture.enabled; gesture.enabled = NO; gesture.enabled = enabled;
@@ -2819,6 +2825,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     return valid;
 }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
+    // A fresh frame can arrive between touch-down and recognition. Local
+    // scroll-view zoom has its own delegate and stays available.
+    if (self.inlineReturnPending || self.inputInactive || !self.foreground) return NO;
     // The canvas and tabletop tap recognizers see the first touch even if it
     // becomes a drag or a pinch. Keep that touch in the original gesture.
     [self hideDesktopRotationShortcut];
