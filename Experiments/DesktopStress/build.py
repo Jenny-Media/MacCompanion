@@ -152,7 +152,7 @@ extension DesktopPictureInPicture {
             }''')
             end = '''        });
     }];
-    [buffer addCompletedHandler:'''
+    if (![self commitBuffer:'''
             if source.count(end) != 1:
                 raise ValueError('Review the first presentation dispatch hook.')
             source = source.replace(end, '''        };
@@ -162,7 +162,7 @@ extension DesktopPictureInPicture {
             dispatch_async(dispatch_get_main_queue(), deliver);
         }
     }];
-    [buffer addCompletedHandler:''')
+    if (![self commitBuffer:''')
             source = trace('DesktopVideoSurface *surface = weak;', r'if(surface && epoch != surface->_drawEpoch) surface->_staleQA++;')
             source = trace('- (void)presented:(uint64_t)update time:(CFTimeInterval)time {', r'_receiptsQA++; if(time<=0) _zeroQA++;')
             source = trace('_receiptsQA++; if(time<=0) _zeroQA++;', r'''if (qaWithheld && _shown && _pending[@(update)]) {

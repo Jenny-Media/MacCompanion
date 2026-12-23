@@ -75,6 +75,15 @@
 
 @interface DesktopVideoSurface (DrawableTesting)
 - (void)missingDrawable:(uint64_t)update epoch:(uint64_t)epoch liveRetry:(BOOL)retry;
+- (BOOL)commitBuffer:(id<MTLCommandBuffer>)buffer drawable:(id<CAMetalDrawable>)drawable
+               update:(uint64_t)update epoch:(uint64_t)epoch;
+@end
+
+@interface DiscardedVideoBuffer : NSObject
+@property NSUInteger registrations;
+@end
+@implementation DiscardedVideoBuffer
+- (void)addCompletedHandler:(MTLCommandBufferHandler)handler { self.registrations++; }
 @end
 
 @interface DesktopVideoSurfaceTests : XCTestCase
@@ -206,6 +215,17 @@
     XCTAssertEqual(surface.presentedCount, 0u);
     [surface retire];
 }
+- (void)testInterruptedDrawCannotRegisterASecondGroupLeaveBeforeCommit {
+    DesktopVideoSurface *surface = [[DesktopVideoSurface alloc] initWithPixelSize:CGSizeMake(64, 48) generation:self.generation];
+    DiscardedVideoBuffer *discard = [DiscardedVideoBuffer new];
+    // Simulate suspension between encoding and the renderer's final check.
+    surface.renderingSuspended = YES;
+    XCTAssertFalse([surface commitBuffer:(id)discard drawable:(id)discard update:1 epoch:1]);
+    surface.renderingSuspended = NO;
+    XCTAssertFalse([surface commitBuffer:(id)discard drawable:(id)discard update:1 epoch:0]);
+    XCTAssertEqual(discard.registrations, 0u);
+    [surface retire];
+}
 - (void)testSuspendingInlineVideoDropsQueuedAndDeferredDrawsButKeepsThePresentedImage {
     CGRect full = CGRectMake(0, 0, 64, 48);
     DesktopVideoSurface *surface = [[DesktopVideoSurface alloc] initWithPixelSize:full.size generation:self.generation];
@@ -313,6 +333,48 @@
     XCTAssertFalse(surface.presented);
     XCTAssertNil([surface snapshotForCrop:full maximumDimension:0]);
     [self assertImage:frozen red:YES];
+}
+- (void)testSkippedDrawableCountsAsUnpresentedWithNoPendingWork {
+    CGRect full = CGRectMake(0, 0, 64, 48);
+    DesktopVideoSurface *surface = [[DesktopVideoSurface alloc] initWithPixelSize:full.size generation:self.generation];
+    CALayer *host = [CALayer layer];
+    [host addSublayer:surface.layer];
+    XCTAssertTrue([surface enqueue:@[[self band:full red:YES update:1]]]);
+    [surface presented:1 time:1];
+    XCTAssertFalse(surface.hasUnpresentedUpdate);
+    XCTAssertTrue([surface enqueue:@[[self band:full red:NO update:2]]]);
+    [surface presented:2 time:0];
+    XCTAssertEqual(surface.pendingCount, 0u);
+    XCTAssertTrue(surface.hasUnpresentedUpdate);
+    surface.renderingSuspended = YES;
+    surface.renderingSuspended = NO;
+    XCTAssertEqual(surface.lastPresentedUpdate, 1u);
+    [surface retire];
+}
+- (void)testMirrorSuspensionRequiresNewestCoveredPictureAndANewReceipt {
+    CGRect full = CGRectMake(0, 0, 64, 48);
+    for (int newest = 2; newest <= 5; newest++) {
+        DesktopVideoSurface *surface = [[DesktopVideoSurface alloc] initWithPixelSize:full.size generation:self.generation];
+        CALayer *host = [CALayer layer];
+        [host addSublayer:surface.layer];
+        XCTAssertTrue([surface enqueue:@[[self band:full red:YES update:1]]]);
+        [surface presented:1 time:1];
+        for (int n = 2; n <= MIN(newest, 4); n++) {
+            XCTAssertTrue([surface enqueue:@[[self band:full red:n != newest update:n]]]);
+        }
+        [surface suspendCoveredRendering];
+        if (newest == 5) [surface retainCoveredUpdate:@[[self band:full red:NO update:5]]];
+        XCTAssertFalse(surface.presented);
+        XCTAssertFalse([surface retryCoveredUpdate]);
+        surface.renderingSuspended = NO;
+        XCTAssertTrue([surface retryCoveredUpdate]);
+        [surface presented:1 time:2];
+        XCTAssertFalse(surface.presented);
+        [surface presented:newest time:3];
+        XCTAssertEqual(surface.lastPresentedUpdate, (uint64_t)newest);
+        [self assertImage:[surface snapshotForCrop:full maximumDimension:0] red:NO];
+        [surface retire];
+    }
 }
 - (void)testLiveLossRequiresNewerCompleteImageAndFreshReceipt {
     CGRect full = CGRectMake(0, 0, 64, 48);

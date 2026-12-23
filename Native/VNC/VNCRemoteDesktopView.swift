@@ -369,9 +369,12 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
         private func returnInline() {
             defer { floating = nil }
             guard let owner = viewer?.session as? DesktopProtectedSession, owner.running else { return }
-            owner.startup.video.surface?.isRenderingSuspended = false
-            guard owner === floating || owner.startup.video.skippedInlinePicture ||
-                    owner.startup.video.waitingForInlineFrame else { return }
+            let video = owner.startup.video
+            guard let surface = video.surface else { return }
+            let suspended = surface.isRenderingSuspended
+            surface.isRenderingSuspended = false
+            guard owner === floating || video.waitingForInlineFrame || video.skippedInlinePicture ||
+                    (suspended && video.hasUnpresentedPicture(after: surface.lastPresentedUpdate)) else { return }
             owner.startup.video.returnInline { [weak self, weak owner] in
                 guard let self, let owner, self.viewer?.session === owner, owner.running,
                       UIApplication.shared.applicationState == .active, DirectAppLockV1.shared.canAccess else { return }

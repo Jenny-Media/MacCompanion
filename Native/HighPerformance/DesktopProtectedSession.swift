@@ -35,6 +35,9 @@ import RFBTransport
 
     func recordPresentation(update: UInt64, time: TimeInterval) {
         startup.presentedVideo(update, from: self)
+        // A cursor can arrive before the return picture or a loss-recovery
+        // receipt. Recheck its revision after both input gates have cleared.
+        if cursor.dirty { publishCursor() }
         guard let presentationMetrics else { return }
         guard running, !interrupted, !reviewing, !displayHandoffInputBlocked,
               startup.committed, startup.phase == .active, startup.video.isVisible else {

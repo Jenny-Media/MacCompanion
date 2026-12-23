@@ -21,6 +21,13 @@ struct DesktopVideoLossRecovery {
     private var presentationSamples: Int?
     private var drawableSamples = 0
     var blocksInput: Bool { frozenAt != nil }
+    // While the decoder is stalled the loss observer owns keyframe requests.
+    // Once it has a newer complete picture it can only request local redraws.
+    // That picture may have been discarded during an interruption.
+    var allowsInlineRefresh: Bool {
+        guard let frozenAt else { return true }
+        return baseline.complete > frozenAt
+    }
 
     init(_ progress: Progress) { baseline = progress }
 

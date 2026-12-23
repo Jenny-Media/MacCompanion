@@ -4827,7 +4827,7 @@ extension DesktopSSHTransportTests {
             policy.testBudget = budget
         }
         original.recoveryPolicy = policy
-        let landscape = CGSize(width: 1910, height: 968)
+        var landscape = CGSize(width: 1910, height: 968)
         let portrait = CGSize(width: 968, height: 1910)
         original.deviceLandscapeViewportPixels = landscape
         original.devicePortraitViewportPixels = portrait
@@ -4839,19 +4839,36 @@ extension DesktopSSHTransportTests {
         XCTAssertEqual(tcp.accepted, 1)
         var replies = [Bool]()
         if name == "resumeProtected" {
+            // Accepting a device preset after a window resize need not change
+            // the active pixels. Recovery must still adopt the new viewport.
+            landscape = surface.pixelSize
+            viewer.testLandscapeViewport = landscape
+            XCTAssertTrue(viewer.testSize(4, pixels: NSValue(cgSize: landscape)))
+            XCTAssertEqual(original.deviceLandscapeViewportPixels, landscape)
+            viewer.setValue(true, forKey: "trackpadMode")
+            let point = CGPoint(x: 1420, y: 850)
             // A delayed callback for the last decode before activation must
             // not unlock controls, even when its presentation time is newer.
             let boundary = old.completedPictures
             XCTAssertGreaterThan(boundary, 0)
+            // Model a queued decoder delivery. The protected transport, not
+            // the viewer, owns this decoder's completed-picture counter.
+            XCTAssertTrue(old.video.hasUnpresentedPicture(after: boundary - 1))
+            XCTAssertFalse(old.video.hasUnpresentedPicture(after: boundary))
             viewer.becameInactive()
             old.video.returnInline { XCTFail("Unexpected stall on a fresh return") }
             viewer.foregrounded()
+            original.receiveCursor([.position(point)], revision: try XCTUnwrap(old.cursorClock.current))
+            XCTAssertTrue(original.cursor.dirty)
             let receipt = try XCTUnwrap(surface.didPresent)
             receipt(surface, boundary, 1.1)
+            XCTAssertTrue(original.cursor.dirty)
             XCTAssertTrue(old.video.waitingForInlineFrame)
             XCTAssertEqual(viewer.controlsInputAvailable() ? "resumeInput" : "holdInput", decisions.preActivationDecode)
             XCTAssertFalse(original.ordinaryControlInputAvailable)
             receipt(surface, boundary + 1, 1.2)
+            XCTAssertFalse(original.cursor.dirty)
+            XCTAssertEqual((viewer.value(forKey: "cursorPosition") as? NSValue)?.cgPointValue, point)
             XCTAssertFalse(old.video.waitingForInlineFrame)
             XCTAssertEqual(viewer.controlsInputAvailable() ? "resumeInput" : "holdInput", decisions.freshInlineReceipt)
             XCTAssertTrue(original.ordinaryControlInputAvailable)

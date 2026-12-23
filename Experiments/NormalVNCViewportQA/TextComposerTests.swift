@@ -29,6 +29,41 @@ import StoreKitTest
 }
 
 @MainActor final class TextComposerTests: XCTestCase {
+    func testInlineWaitKeepsDraftButNeverReplaysSendOrConfirmation() throws {
+        let composer = DirectTextComposer(macName: "Test", mode: "desktop")
+        let draft = composer.draft
+        var sent = [String]()
+        draft.configure(available: { [weak draft] in draft?.waitingForPicture == false }) { text, done in
+            sent.append(text)
+            done(.written, nil)
+        }
+        draft.edit("Unsent")
+        composer.waitForPicture(true)
+        XCTAssertFalse(draft.canSend)
+        draft.requestSend()
+        XCTAssertEqual(draft.text, "Unsent")
+        composer.waitForPicture(false)
+        XCTAssertTrue(draft.canSend)
+        draft.edit("line\nbreak")
+        draft.requestSend()
+        let old = try XCTUnwrap(draft.review)
+        composer.waitForPicture(true)
+        draft.confirmSend(old)
+        XCTAssertNil(draft.review)
+        composer.waitForPicture(false)
+        XCTAssertEqual(draft.text, "line\nbreak")
+        XCTAssertTrue(sent.isEmpty)
+        draft.requestSend()
+        draft.confirmSend(try XCTUnwrap(draft.review))
+        XCTAssertEqual(sent, ["line\nbreak"])
+        draft.edit("Private")
+        composer.waitForPicture(true)
+        composer.invalidate()
+        composer.waitForPicture(false)
+        XCTAssertFalse(draft.active)
+        XCTAssertTrue(draft.text.isEmpty)
+    }
+
     private func presentedPanel(for composer: DirectTextComposer, from root: UIViewController) async throws -> DirectTextComposerPanel {
         try await waitForComposerUI("the owned composer's completed presentation") {
             guard let panel = root.presentedViewController as? DirectTextComposerPanel else { return false }

@@ -54,17 +54,34 @@ import UIKit
 
     func suspendInlineRendering() {
         guard let surface else { return }
-        if frameReady && surface.pendingCount > 0 { skippedInlinePicture = true }
+        if !frameReady, startup?.phase == .waiting {
+            mirrorReveal?.cancel()
+            mirrorReveal = nil
+            coveredMirrorReceipt = nil
+            surface.suspendCoveredRendering()
+            return
+        }
+        if frameReady && surface.hasUnpresentedUpdate { skippedInlinePicture = true }
         surface.isRenderingSuspended = true
+    }
+
+    // Protected transport owns its decoder. A locally attached decoder
+    // instead reports through updates. Both count before main-actor delivery.
+    private var completedUpdate: UInt64 {
+        max(startup?.completedPictures ?? 0, updates?.completedCount ?? 0)
+    }
+
+    func hasUnpresentedPicture(after lastPresented: UInt64) -> Bool {
+        frameReady && completedUpdate > lastPresented
     }
 
     func returnInline(onStall: @escaping @MainActor () -> Void) {
         pictureInPicture?.onClose = nil
         pictureInPicture?.resumeInline()
-        guard let viewer, let session, viewer.session === session, let startup else { return }
+        guard let viewer, let session, viewer.session === session, startup != nil else { return }
         // The decoder can have completed a frame whose main-actor delivery
         // is still queued. Neither that frame nor an old receipt unlocks input.
-        returnFence = max(startup.completedPictures, updates?.completedCount ?? 0)
+        returnFence = completedUpdate
         skippedInlinePicture = false
         viewer.setInlineReturnPending(true, for: session)
         viewer.sessionPhaseHandler?("paused")
@@ -206,6 +223,11 @@ import UIKit
         guard self.binding == binding, let startup, startup.acceptsVideo(binding.source),
               startup.receivedVideo, let surface, let session, viewer?.session === session,
               session.videoSurface === surface else { return false }
+        if startup.phase == .waiting, surface.isRenderingSuspended {
+            surface.retainCoveredUpdate(bands)
+            if redraw == nil { watchFirstPicture(binding) }
+            return false
+        }
         let submitted = surface.submitCompleteUpdate(bands)
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
         if submitted, presentationWatch == nil, let after = surface.backloggedAfter {

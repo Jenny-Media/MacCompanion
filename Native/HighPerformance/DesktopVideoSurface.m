@@ -98,11 +98,42 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
 - (CALayer *)layer { return _display; }
 - (BOOL)isPresented { return !_retired && _shown != nil; }
 - (NSUInteger)pendingCount { return _pending.count; }
+- (uint64_t)lastPresentedUpdate { return _lastPresented; }
+- (BOOL)hasUnpresentedUpdate {
+    return _pending.count > 0 || _deferredImage != nil || _skippedLiveImage != nil;
+}
 - (CVPixelBufferRef)presentedPixelBuffer {
     return self.presented && _display.superlayer ? _shown.pixelBuffer : NULL;
 }
 
 - (BOOL)isRenderingSuspended { return _renderingSuspended; }
+
+- (void)suspendCoveredRendering {
+    NSAssert(NSThread.isMainThread, @"Suspend on the main thread");
+    if (_retired || _renderingSuspended) return;
+    // The first Mirror receipt may still be waiting for its reveal timer.
+    // Never pair an older picture with the sequence of a discarded draw.
+    if (_deferredImage) {
+        _coveredImage = _deferredImage;
+        _lastSubmitted = _deferredUpdate;
+    } else {
+        _coveredImage = _pending[@(_lastSubmitted)] ?: _skippedLiveImage ?: _coveredImage;
+        if (!_coveredImage && _lastPresented == _lastSubmitted) _coveredImage = _shown;
+    }
+    _shown = nil;
+    self.renderingSuspended = YES;
+}
+
+- (void)retainCoveredUpdate:(NSArray<DesktopVideoBand *> *)bands {
+    NSAssert(NSThread.isMainThread, @"Retain on the main thread");
+    uint64_t update = bands.firstObject.update;
+    if (_retired || !_renderingSuspended || _shown || (_submitted && update <= _lastSubmitted)) return;
+    CIImage *image = [self compose:bands];
+    if (!image) return;
+    _submitted = YES;
+    _lastSubmitted = update;
+    _coveredImage = image;
+}
 
 - (void)setRenderingSuspended:(BOOL)suspended {
     NSAssert(NSThread.isMainThread, @"Change rendering on the main thread");
@@ -289,22 +320,25 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
             if (surface && epoch == surface->_drawEpoch) [surface presented:update time:time];
         });
     }];
-    [buffer addCompletedHandler:^(id<MTLCommandBuffer> result) {
-        if (result.status != MTLCommandBufferStatusCompleted) [self failed:update epoch:epoch];
-        dispatch_group_leave(self->_work);
-    }];
+    if (![self commitBuffer:buffer drawable:drawable update:update epoch:epoch]) dispatch_group_leave(_work);
+}
+#endif
+
+- (BOOL)commitBuffer:(id<MTLCommandBuffer>)buffer drawable:(id<CAMetalDrawable>)drawable
+               update:(uint64_t)update epoch:(uint64_t)epoch {
     @synchronized (self) {
-        if (_renderingSuspended || epoch != _drawEpoch) {
-            // An uncommitted buffer will never invoke its completion handler.
-            dispatch_group_leave(_work);
-            return;
-        }
+        if (_renderingSuspended || epoch != _drawEpoch) return NO;
+        // Metal can run completion handlers when discarding an uncommitted
+        // buffer. Transfer ownership of the group leave only at commit.
+        [buffer addCompletedHandler:^(id<MTLCommandBuffer> result) {
+            if (result.status != MTLCommandBufferStatusCompleted) [self failed:update epoch:epoch];
+            dispatch_group_leave(self->_work);
+        }];
         [buffer presentDrawable:drawable];
         [buffer commit];
+        return YES;
     }
 }
-
-#endif
 
 - (void)missingDrawable:(uint64_t)update epoch:(uint64_t)epoch liveRetry:(BOOL)retry {
     if (_retired || epoch != _drawEpoch || !_pending[@(update)]) return;

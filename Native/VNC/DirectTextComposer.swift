@@ -167,7 +167,13 @@ typealias DirectTextDeliveryCompletion = (DirectTextDeliveryStatus, String?) -> 
         catch let failure as DirectComposedText.Failure { return failure.message }
         catch { return "Review the draft before sending." }
     }
-    var canSend: Bool { active && !sending && validationIssue == nil }
+    private(set) var waitingForPicture = false
+    var canSend: Bool { active && !sending && !waitingForPicture && validationIssue == nil }
+    func waitForPicture(_ waiting: Bool) {
+        waitingForPicture = waiting
+        // A confirmation already on screen must never outlive the picture it referred to.
+        if waiting { cancelReview() }
+    }
     private var editIssue: String? { issue ?? (text.isEmpty ? nil : validationIssue) }
     var issueMessage: String? { editIssue ?? deliveryIssue }
     var footerIssue: String? { editIssue ?? (deliveryIssueInDetails ? deliveryIssue : nil) }
@@ -190,6 +196,7 @@ typealias DirectTextDeliveryCompletion = (DirectTextDeliveryStatus, String?) -> 
         return includeUnits ? counter + " " + (mode == .terminal ? "UTF-8 bytes" : "characters") : counter
     }
     func configure(available: @escaping () -> Bool, send: @escaping (String, @escaping DirectTextDeliveryCompletion) -> Void) {
+        waitingForPicture = false
         phase = .editing(deliveryFailure)
         epoch = UUID(); self.available = available; self.send = send; issue = nil; counterInDetails = false
         deliveryIssueInDetails = false
@@ -214,7 +221,7 @@ typealias DirectTextDeliveryCompletion = (DirectTextDeliveryStatus, String?) -> 
         phase = .editing(failure)
     }
     func confirmSend(_ expected: Review? = nil) {
-        guard active, !sending, let expected = expected ?? review else { return }
+        guard active, !sending, !waitingForPicture, let expected = expected ?? review else { return }
         guard review == expected, (try? DirectComposedText(text, mode: mode)) == expected.text else {
             issue = "The draft changed. Review it and tap Send Text again."; return
         }
@@ -247,6 +254,7 @@ typealias DirectTextDeliveryCompletion = (DirectTextDeliveryStatus, String?) -> 
     }
     func invalidate() {
         if sending { interrupted?() }
+        waitingForPicture = false
         epoch = UUID(); phase = .inactive; text = ""; issue = nil; expanded = false; docked = false; floatingAnchor = CGPoint(x: 0.5, y: 1)
         counterInDetails = false; available = { false }; send = nil; sendingChanged?(false); close?()
     }
@@ -293,6 +301,7 @@ typealias DirectTextDeliveryCompletion = (DirectTextDeliveryStatus, String?) -> 
     }
     isolated deinit { observers.forEach(NotificationCenter.default.removeObserver) }
     @objc var sending: Bool { draft.sending }
+    @objc func waitForPicture(_ waiting: Bool) { draft.waitForPicture(waiting) }
     @objc func invalidate() {
         // Background/lock teardown must not leave a dismissing controller
         // blocking the first action on return.

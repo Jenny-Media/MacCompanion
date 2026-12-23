@@ -935,6 +935,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (void)setInlineReturnPending:(BOOL)pending forSession:(id<CompanionDesktopVideoSession>)session {
     if (self.session != session || self.exited || pending == self.inlineReturnPending) return;
     self.inlineReturnPending = pending;
+    [self.textComposer waitForPicture:pending];
     if (pending) {
         [self retirePointerForControlSequence];
         self.restoreInlineKeyboard = self.input.isFirstResponder;
@@ -4578,6 +4579,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (self.protectedVideo) {
         CGSize target = CGSizeMake(size.width * 2, size.height * 2);
         if ([self.session.diagnosticCounters[@"layoutVirtual"] boolValue] && CGSizeEqualToSize(self.protectedVideo.videoSurface.pixelSize, target)) {
+            if (deviceSize) [self captureDesktopViewportPixels:pixels forPreset:preset];
             [self retainDesktopSizePreset:preset];
             return YES;
         }

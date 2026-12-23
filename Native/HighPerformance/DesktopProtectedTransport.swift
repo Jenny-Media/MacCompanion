@@ -50,7 +50,7 @@ import RFBTransport
 
     func refreshInlinePicture() async {
         guard !Task.isCancelled, current(), retirement == nil, picture?.active == true,
-              !terminalFailure, !videoInputBlocked else { return }
+              !terminalFailure, lossRecovery?.allowsInlineRefresh != false else { return }
         await session.requestVideoKeyframe()
     }
 
