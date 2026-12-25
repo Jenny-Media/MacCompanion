@@ -40,7 +40,17 @@ final class DesktopPictureInPicture: NSObject, @MainActor AVPictureInPictureCont
 
     private let playback = PlaybackView()
     private var layer: AVSampleBufferDisplayLayer { playback.displayLayer }
+    private var renderer: AVSampleBufferVideoRenderer {
+#if targetEnvironment(simulator)
+        if let testRenderer { return testRenderer }
+#endif
+        return layer.sampleBufferRenderer
+    }
     private var suspension: NSKeyValueObservation?
+    private var rendererStatus: NSKeyValueObservation?
+    private var lastEnqueued: UInt64?
+    private var pending: (number: UInt64, image: CVPixelBuffer)?
+    private var requestingMedia = false
     private var pip: AVPictureInPictureController?
     private var playing = true
     private let audioOwner = UUID()
@@ -57,9 +67,16 @@ final class DesktopPictureInPicture: NSObject, @MainActor AVPictureInPictureCont
         !retired && UIApplication.shared.isProtectedDataAvailable && !DirectAppLockV1.shared.enabled
     }
     var allowBackground: Bool {
-        permitted && Self.optedIn && active && pip?.isPictureInPictureSuspended == false && playing
+        permitted && Self.optedIn && active && pip?.isPictureInPictureSuspended == false && playing &&
+            renderer.status != .failed && !renderer.requiresFlushToResumeDecoding
     }
     var onClose: (() -> Void)?
+    var onFailure: (() -> Void)?
+#if targetEnvironment(simulator)
+    // Hosted tests can exercise the real setup task without a system PiP window.
+    var testActivation: (() async throws -> Void)?
+    var testRenderer: AVSampleBufferVideoRenderer?
+#endif
 
     override init() {
         super.init()
@@ -70,8 +87,8 @@ final class DesktopPictureInPicture: NSObject, @MainActor AVPictureInPictureCont
     static var supported: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
 
     func configure(behind canvas: UIView) {
-        guard permitted, Self.optedIn, Self.supported, pip == nil, setup == nil,
-              let host = canvas.superview else { return }
+        guard !retired, pip == nil, setup == nil else { return }
+        guard permitted, Self.optedIn, let host = canvas.superview else { onFailure?(); return }
         // Never expose a second copy of the desktop in the safe area, behind
         // controls or in the other half of a divided workspace.
         playback.isUserInteractionEnabled = false
@@ -84,14 +101,25 @@ final class DesktopPictureInPicture: NSObject, @MainActor AVPictureInPictureCont
             playback.topAnchor.constraint(equalTo: canvas.topAnchor),
             playback.bottomAnchor.constraint(equalTo: canvas.bottomAnchor)
         ])
+        // A paused desktop may never produce another sample. Observe failure
+        // independently, even when AVKit does not send a stop notification.
+        rendererStatus = renderer.observe(\.status, options: []) { [weak self] renderer, _ in
+            guard renderer.status == .failed else { return }
+            Task { @MainActor [weak self] in self?.onFailure?() }
+        }
         setup = Task { [weak self, audioOwner] in
             do {
+#if targetEnvironment(simulator)
+                if let activate = self?.testActivation { try await activate(); return }
+#endif
                 try await DesktopPlaybackAudio.shared.activate(audioOwner)
             } catch {
+                if !Task.isCancelled { self?.onFailure?() }
                 return
             }
             guard !Task.isCancelled, let self, self.permitted, Self.optedIn else {
                 await DesktopPlaybackAudio.shared.release(audioOwner)
+                if !Task.isCancelled { self?.onFailure?() }
                 return
             }
             self.configureWindow()
@@ -125,33 +153,72 @@ final class DesktopPictureInPicture: NSObject, @MainActor AVPictureInPictureCont
         return image.buffer
     }
 
-    func feed(_ image: CVPixelBuffer) {
+    func needsFrame(_ update: UInt64) -> Bool {
+        guard !retired else { return false }
+        guard let latest = pending?.number ?? lastEnqueued else { return true }
+        return update > latest
+    }
+
+    func feed(_ image: CVPixelBuffer, update: UInt64) {
+        guard needsFrame(update) else { return }
+        pending = (update, image)
+        if !requestingMedia { drainLatest() }
+    }
+
+    // Keep at most one pending complete frame. If the renderer is busy,
+    // resume from its readiness callback even if the Mac stops updating.
+    private func drainLatest() {
+        guard !retired, let frame = pending else { return }
         let background = UIApplication.shared.applicationState == .background
-        guard permitted, playing, !background || allowBackground else {
+        guard permitted, Self.optedIn, playing, !background || allowBackground else {
+            pending = nil
             if background { onClose?() }
             return
         }
-        let renderer = layer.sampleBufferRenderer
-        if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
-            renderer.flush()
+        guard renderer.status != .failed, !renderer.requiresFlushToResumeDecoding else {
+            onFailure?()
+            return
         }
-        guard renderer.isReadyForMoreMediaData else { return }
+        guard renderer.isReadyForMoreMediaData else {
+            requestingMedia = true
+            renderer.requestMediaDataWhenReady(on: .main) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.requestingMedia else { return }
+                    self.stopRequestingMedia()
+                    self.drainLatest()
+                }
+            }
+            return
+        }
+        guard let sample = Self.sample(frame.image) else { onFailure?(); return }
+        renderer.enqueue(sample)
+        lastEnqueued = frame.number
+        pending = nil
+#if DEBUG
+        if background { backgroundFrames += 1 }
+#endif
+    }
+
+    private func stopRequestingMedia() {
+        guard requestingMedia else { return }
+        requestingMedia = false
+        renderer.stopRequestingMediaData()
+    }
+
+    private static func sample(_ image: CVPixelBuffer) -> CMSampleBuffer? {
         var description: CMVideoFormatDescription?
         guard CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault,
-            imageBuffer: image, formatDescriptionOut: &description) == noErr, let description else { return }
+            imageBuffer: image, formatDescriptionOut: &description) == noErr, let description else { return nil }
         var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()),
                                         decodeTimeStamp: .invalid)
         var sample: CMSampleBuffer?
         guard CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault,
             imageBuffer: image, formatDescription: description, sampleTiming: &timing,
-            sampleBufferOut: &sample) == noErr, let sample else { return }
+            sampleBufferOut: &sample) == noErr, let sample else { return nil }
         guard let properties = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true)
-            as? [NSMutableDictionary], let first = properties.first else { return }
+            as? [NSMutableDictionary], let first = properties.first else { return nil }
         first[kCMSampleAttachmentKey_DisplayImmediately] = true
-        renderer.enqueue(sample)
-#if DEBUG
-        if background { backgroundFrames += 1 }
-#endif
+        return sample
     }
 
     func resumeInline() {
@@ -164,7 +231,11 @@ final class DesktopPictureInPicture: NSObject, @MainActor AVPictureInPictureCont
         guard !retired else { return }
         retired = true
         onClose = nil
-        layer.sampleBufferRenderer.flush(removingDisplayedImage: true)
+        onFailure = nil
+        rendererStatus = nil
+        stopRequestingMedia()
+        pending = nil
+        renderer.flush(removingDisplayedImage: true)
         pip?.canStartPictureInPictureAutomaticallyFromInline = false
         if active || changing { pip?.stopPictureInPicture() }
         pip?.delegate = nil

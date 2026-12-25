@@ -389,7 +389,7 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
 
         private func updatePlaybackPreference() {
             guard let owner = viewer?.session as? DesktopProtectedSession else { return }
-            owner.startup.video.preparePictureInPicture()
+            owner.startup.video.pictureInPicturePreferenceChanged()
             guard let player = owner.startup.video.pictureInPicture,
                   !player.permitted || !DesktopPictureInPicture.optedIn else { return }
             if floating === owner { pause() }
@@ -439,6 +439,9 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
 #endif
                     self.activity.setForeground(true)
                     if DirectAppLockV1.shared.canAccess { self.viewer?.foregrounded() }
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                    (self.viewer?.session as? DesktopProtectedSession)?.startup.video.retryPictureInPictureOnActivation()
+#endif
                 }
             }, NotificationCenter.default.addObserver(forName: DirectAppLockV1.unlocked, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.viewer?.foregrounded() }

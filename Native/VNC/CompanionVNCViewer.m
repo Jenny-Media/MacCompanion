@@ -1757,10 +1757,14 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (void)foregrounded {
     if (self.exited) return;
     if (self.foreground) {
+        BOOL returning = self.inputInactive;
         if (self.inputInactive) { self.inputInactive = NO; [self.session resumeInputAfterInterruption]; [self updateCursor]; [self updateTrackpadFeedback]; }
         [self revealPendingVideoIfReady];
         if (self.deferredDisplayFailure) { [self finishDeferredDisplayFailureAfterFiles]; return; }
         if (self.displayHandoff.active) [self updateDisplayModeRestoration];
+        // An unchanged desktop has no inline receipt or reconnect callback.
+        if (returning && self.textSendInterrupted && !self.inlineReturnPending && self.session.connected
+            && !self.displayHandoff.active && !self.checkingResume) [self showTextSendWarning];
         [self updateRemoteKeyAvailability]; [self revealDeferredTextReviewFailure]; return;
     }
     self.foreground = YES; self.inputInactive = NO;
@@ -4769,10 +4773,13 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 }
 - (void)showTextSendWarning {
     if (self.recoveryController) return;
+    // A connected trackpad has no framebuffer. Using the login panel here
+    // would hide its controls behind connection progress.
+    BOOL overlay = self.hasDesktopContent || (self.inputOnly && self.session.connected);
     __weak CompanionVNCViewer *weak = self;
     [self showRecoveryController:[DirectRecoveryBridgeV1 interruptedTextWithDone:^{
         [weak acknowledgeTextSendWarning];
-    }] overFrame:self.hasDesktopContent];
+    }] overFrame:overlay];
 }
 - (void)acknowledgeTextSendWarning {
     self.textSendInterrupted = NO;

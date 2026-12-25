@@ -136,6 +136,48 @@ import UIKit
         }
     }
 
+    func testForegroundOnlyReturnWarnsOnceUnlessWaitingForAPicture() throws {
+        for (inputOnly, waiting) in [(false, false), (false, true), (true, false)] {
+            let viewer = HostedVideoViewer()
+            let panel = DirectConnectionPanelHost()
+            viewer.connectionPanelHost = panel
+            viewer.inputOnly = inputOnly
+            viewer.preventsAutomaticConnection = true
+            viewer.loadViewIfNeeded()
+            defer { viewer.stop(); panel.close() }
+            let session = SurfaceSession()
+            viewer.session = session
+            session.inputOnly = inputOnly
+            if !inputOnly { viewer.setValue(UIImage(), forKey: "lastFramebuffer") }
+            panel.close()
+            let login = try XCTUnwrap(viewer.value(forKey: "login") as? UIView)
+            login.isHidden = true
+            viewer.setValue(true, forKey: "foreground")
+            viewer.becameInactive()
+            viewer.setValue(true, forKey: "textSendInterrupted")
+            if waiting { viewer.setInlineReturnPending(true, for: session) }
+            viewer.foregrounded()
+            if waiting {
+                XCTAssertNil(viewer.value(forKey: "recoveryController"))
+                viewer.setInlineReturnPending(false, for: session)
+            }
+            let warning = try XCTUnwrap(viewer.value(forKey: "recoveryController") as? UIViewController)
+            XCTAssertTrue(warning.parent === viewer)
+            XCTAssertTrue(warning.view.isDescendant(of: viewer.view))
+            XCTAssertTrue(login.isHidden)
+            XCTAssertFalse(panel.isVisible)
+            viewer.becameInactive()
+            viewer.foregrounded()
+            XCTAssertTrue(viewer.value(forKey: "recoveryController") as? UIViewController === warning)
+            viewer.perform(NSSelectorFromString("acknowledgeTextSendWarning"))
+            viewer.becameInactive()
+            viewer.foregrounded()
+            XCTAssertNil(viewer.value(forKey: "recoveryController"))
+            XCTAssertTrue(login.isHidden)
+            XCTAssertFalse(try XCTUnwrap(viewer.value(forKey: "controls") as? UIView).isHidden)
+        }
+    }
+
     func testInlineReturnWarnsOnInterruptedTextOnlyForCurrentOwner() throws {
         let viewer = CompanionVNCViewer()
         viewer.preventsAutomaticConnection = true
@@ -996,12 +1038,117 @@ import UIKit
 @MainActor private extension HighPerformanceRouteTests {
     typealias Video = HighPerformanceVideo
 
+#if targetEnvironment(simulator) && MACCOMPANION_PROTECTED_TRANSPORT_QA
+    private func checkPictureInPicture(_ scenario: String, video: Video, binding: Video.Binding,
+                                       surface: DesktopVideoSurface, buffer: CVPixelBuffer) async throws {
+        let key = DesktopPictureInPicture.key
+        let previous = UserDefaults.standard.object(forKey: key)
+        UserDefaults.standard.set(true, forKey: key)
+        defer {
+            video.stopPictureInPicture()
+            UserDefaults.standard.set(previous, forKey: key)
+        }
+        var attempts = 0
+        var created = 0
+        video.makePlayer = {
+            let player = DesktopPictureInPicture()
+            player.testRenderer = HostedPiPRenderer()
+            player.testActivation = {
+                attempts += 1
+                if scenario == "pipAudio" && attempts == 1 { throw POSIXError(.EIO) }
+            }
+            created += 1
+            return player
+        }
+        var second: CVPixelBuffer?
+        XCTAssertEqual(CVPixelBufferCreate(nil, Int(surface.pixelSize.width), Int(surface.pixelSize.height),
+            kCVPixelFormatType_32BGRA, nil, &second), kCVReturnSuccess)
+        let newer = try XCTUnwrap(second)
+        XCTAssertTrue(surface.enqueue([binding.band(buffer: newer, origin: .zero, update: 2)]))
+        surface.presented(1, time: 1)
+        let first = try XCTUnwrap(video.pictureInPicture)
+        let renderer = try XCTUnwrap(first.testRenderer as? HostedPiPRenderer)
+        XCTAssertTrue(renderer.received(buffer))
+        let staleFailure = try XCTUnwrap(first.onFailure)
+        if scenario == "pipBusy" { renderer.busy = true }
+        surface.presented(2, time: 2)
+        XCTAssertTrue(video.isVisible)
+        switch scenario {
+        case "pipStartup":
+            XCTAssertEqual(renderer.submissions, 2)
+            XCTAssertTrue(renderer.received(newer))
+            // A newer live frame reaches PiP before an older Metal receipt.
+            let frame = DesktopVideoUpdates.Complete(number: 3, timestamp: 3, buffers: [(.zero, buffer)])
+            _ = video.submit(frame, from: binding)
+            video.preparePictureInPicture()
+            XCTAssertTrue(renderer.received(buffer))
+            XCTAssertEqual(renderer.submissions, 3)
+        case "pipBusy":
+            XCTAssertTrue(renderer.waiting)
+            first.feed(buffer, update: 3)
+            first.feed(newer, update: 2)
+            renderer.becomeReady()
+            XCTAssertFalse(renderer.waiting)
+            XCTAssertTrue(renderer.received(buffer))
+            XCTAssertEqual(renderer.submissions, 2)
+            renderer.busy = true
+            first.feed(newer, update: 4)
+            video.stopPictureInPicture()
+            XCTAssertFalse(renderer.waiting)
+            renderer.becomeReady()
+            XCTAssertEqual(renderer.submissions, 2)
+        case "pipAudio", "pipRenderer":
+            var closes = 0
+            if scenario == "pipRenderer" {
+                first.onClose = { closes += 1 }
+                renderer.failPlayback() // No further decode or AVKit stop callback.
+            }
+            for _ in 0..<50 where video.pictureInPicture != nil { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertNil(video.pictureInPicture)
+            XCTAssertEqual(closes, scenario == "pipRenderer" ? 1 : 0)
+            for _ in 0..<3 {
+                video.preparePictureInPicture()
+                video.pictureInPicturePreferenceChanged()
+            }
+            XCTAssertEqual(created, 1)
+            if scenario == "pipAudio" {
+                XCTAssertEqual(attempts, 1)
+                video.retryPictureInPictureOnActivation()
+            } else {
+                UserDefaults.standard.set(false, forKey: key)
+                video.pictureInPicturePreferenceChanged()
+                UserDefaults.standard.set(true, forKey: key)
+                video.pictureInPicturePreferenceChanged()
+            }
+            let next = try XCTUnwrap(video.pictureInPicture)
+            XCTAssertFalse(next === first)
+            XCTAssertEqual(created, 2)
+            staleFailure()
+            XCTAssertTrue(video.pictureInPicture === next)
+            XCTAssertTrue((next.testRenderer as? HostedPiPRenderer)?.received(newer) == true)
+            if scenario == "pipAudio" {
+                for _ in 0..<50 where attempts < 2 { try await Task.sleep(for: .milliseconds(10)) }
+                XCTAssertEqual(attempts, 2)
+            }
+        default: XCTFail(scenario)
+        }
+    }
+#endif
+
     func hostedPresentation(_ scenario: String, key: DesktopPublicKey) async throws -> String {
         let trial = try Trial(key)
         let start = trial.start
         let video = start.video
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            .first { $0.activationState == .foregroundActive })
+        // Focused runs can reach this fixture before UIKit finishes launching the host.
+        func foregroundScene() -> UIWindowScene? {
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                .first { $0.activationState == .foregroundActive }
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while foregroundScene() == nil && .now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let scene = try XCTUnwrap(foregroundScene())
         let previous = scene.keyWindow
         let window = UIWindow(windowScene: scene)
         let viewer = HostedVideoViewer()
@@ -1113,6 +1260,13 @@ import UIKit
         XCTAssertFalse(start.admitsInput)
         XCTAssertFalse(video.frameReady)
         XCTAssertEqual(trial.saves, 0)
+#if targetEnvironment(simulator) && MACCOMPANION_PROTECTED_TRANSPORT_QA
+        if scenario.hasPrefix("pip") {
+            try await checkPictureInPicture(scenario, video: video, binding: binding, surface: surface, buffer: buffer)
+            XCTAssertEqual(trial.saves, 1)
+            return "commitOnce"
+        }
+#endif
         let alternate = CALayer()
         switch scenario {
         case "windowHidden", "hiddenThenRedrawn": window.isHidden = true
@@ -1217,6 +1371,19 @@ import UIKit
 
 extension HighPerformanceRouteTests {
 #if targetEnvironment(simulator) && MACCOMPANION_PROTECTED_TRANSPORT_QA
+    func testPiPCatchesUpAfterStartupWithoutRegressingLiveFrames() async throws {
+        _ = try await hostedPresentation("pipStartup", key: Self.publicKey())
+    }
+    func testPiPBackpressureKeepsOnlyNewestPendingFrame() async throws {
+        _ = try await hostedPresentation("pipBusy", key: Self.publicKey())
+    }
+    func testPiPActivationErrorWaitsForForegroundRetry() async throws {
+        _ = try await hostedPresentation("pipAudio", key: Self.publicKey())
+    }
+    func testPiPStaticRendererFailureClosesOnlyCurrentPlayer() async throws {
+        _ = try await hostedPresentation("pipRenderer", key: Self.publicKey())
+    }
+
     func testSimulatorPreviewNeverCommitsOrOutlivesItsOwner() async throws {
         let key = try Self.publicKey()
         for name in ["previewDelayed", "previewHidden", "previewReplaced", "previewRetired", "previewInactive"] {

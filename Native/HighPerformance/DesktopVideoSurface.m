@@ -56,6 +56,7 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
     CIImage *_deferredImage;
     uint64_t _deferredUpdate;
     uint64_t _drawEpoch;
+    NSUInteger _coveredRedraws;
     BOOL _renderingSuspended;
     CIImage *_shown;
     uint64_t _lastSubmitted, _lastPresented;
@@ -244,8 +245,9 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
     _drawEpoch++;
     // A stuck drawable pool can skip every submission, even after the GPU
     // has drained. Preserve the cover's position and the surface binding.
-    // The epoch also fences callbacks that are already on the main queue.
-    if (_drawEpoch == 3 && !_presentedCount) {
+    // Suspension invalidates callbacks too, but does not consume a redraw.
+    _coveredRedraws++;
+    if (_coveredRedraws == 3 && !_presentedCount) {
         CAMetalLayer *replacement = [self newVideoLayer];
         [CATransaction begin];
         [CATransaction setDisableActions:YES];

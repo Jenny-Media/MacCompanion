@@ -42,6 +42,10 @@ import UIKit
 #endif
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
     private(set) var pictureInPicture: DesktopPictureInPicture?
+    private var playbackFailed = false
+    var makePlayer: @MainActor () -> DesktopPictureInPicture? = {
+        DesktopPictureInPicture.supported ? DesktopPictureInPicture() : nil
+    }
     private(set) var skippedInlinePicture = false
     private var returnFence: UInt64?
     private var returnWatch: Task<Void, Never>?
@@ -50,6 +54,19 @@ import UIKit
     func stopPictureInPicture() {
         pictureInPicture?.retire()
         pictureInPicture = nil
+    }
+
+    func retryPictureInPictureOnActivation() {
+        guard playbackFailed else { return }
+        playbackFailed = false
+        preparePictureInPicture()
+    }
+
+    func pictureInPicturePreferenceChanged() {
+        // UserDefaults notifications also arrive for unrelated preferences.
+        // Only a new opt-in or foreground activation permits another attempt.
+        if !DesktopPictureInPicture.optedIn { playbackFailed = false }
+        else { preparePictureInPicture() }
     }
 
     func suspendInlineRendering() {
@@ -97,19 +114,20 @@ import UIKit
         }
     }
 
-    /// Settings may change while a static desktop sends no further updates.
-    /// Use the attached surface's actual presentation, never the last decode.
+    /// A second frame may already be queued when the first creates the player.
+    /// Catch up even on a static desktop, without regressing a newer live feed.
     func preparePictureInPicture() {
-        guard pictureInPicture == nil, DesktopPictureInPicture.optedIn,
+        guard let surface, pictureInPicture?.needsFrame(surface.lastPresentedUpdate) != false,
+              !playbackFailed, DesktopPictureInPicture.optedIn,
               UIApplication.shared.applicationState == .active,
               let viewer, viewer.connectionForegroundAvailable, let session, viewer.session === session,
               session.running, let startup, startup.phase == .active, startup.committed,
-              !waitingForInlineFrame, isVisible, let surface, session.videoSurface === surface,
+              !waitingForInlineFrame, isVisible, session.videoSurface === surface,
               !surface.isRenderingSuspended, let image = surface.presentedPixelBuffer else { return }
-        updatePlayer(image, viewer: viewer)
+        updatePlayer(image, update: surface.lastPresentedUpdate, viewer: viewer)
     }
 
-    private func updatePlayer(_ image: CVPixelBuffer?, viewer: CompanionVNCViewer) {
+    private func updatePlayer(_ image: CVPixelBuffer?, update: UInt64, viewer: CompanionVNCViewer) {
         guard DesktopPictureInPicture.optedIn, !DirectAppLockV1.shared.enabled,
               UIApplication.shared.isProtectedDataAvailable,
               let image else {
@@ -119,15 +137,24 @@ import UIKit
             return
         }
         if UIApplication.shared.applicationState == .active {
-            guard isVisible, DesktopPictureInPicture.supported else { return }
+            guard isVisible else { return }
             if pictureInPicture == nil {
-                let player = DesktopPictureInPicture()
+                guard !playbackFailed, let player = makePlayer() else { return }
                 pictureInPicture = player
+                player.onFailure = { [weak self, weak player] in
+                    guard let self, let player, self.pictureInPicture === player else { return }
+                    let close = player.onClose
+                    self.playbackFailed = true
+                    self.stopPictureInPicture()
+                    // Only a floating session installs this callback. Inline
+                    // playback failure must leave the Metal desktop intact.
+                    close?()
+                }
                 // Metal remains the only inline viewer and input surface.
                 player.configure(behind: viewer.playbackHost)
             }
         }
-        pictureInPicture?.feed(image)
+        pictureInPicture?.feed(image, update: update)
     }
 #endif
     private var updates: DesktopVideoUpdates?
@@ -334,7 +361,8 @@ import UIKit
            startup.receivedVideo, startup.acceptsVideo(binding.source), let viewer,
            let session, viewer.session === session, session.running, let surface, session.videoSurface === surface {
             if pictureInPicture != nil {
-                updatePlayer(DesktopPictureInPicture.wholeFrame(update, size: surface.pixelSize), viewer: viewer)
+                updatePlayer(DesktopPictureInPicture.wholeFrame(update, size: surface.pixelSize),
+                             update: update.number, viewer: viewer)
             }
             // iOS does not allow Metal presentation while in the background.
             if UIApplication.shared.applicationState != .active || !viewer.connectionForegroundAvailable {
@@ -499,6 +527,7 @@ import UIKit
         reservedRenderer = nil
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
         stopPictureInPicture()
+        playbackFailed = false
         returnWatch?.cancel()
         returnWatch = nil
         returnFence = nil

@@ -5,6 +5,38 @@
 #import "VideoPresentationQA.h"
 #import "CompanionVNCDesktopSize.h"
 
+@implementation HostedPiPRenderer {
+    dispatch_block_t _ready;
+    id _last;
+    BOOL _failed;
+}
+- (BOOL)isReadyForMoreMediaData { return !self.busy; }
+- (void)requestMediaDataWhenReadyOnQueue:(dispatch_queue_t)queue usingBlock:(dispatch_block_t)block {
+    NSAssert(queue == dispatch_get_main_queue() && !_ready, @"Expected a single main queue request");
+    _ready = [block copy];
+}
+- (void)stopRequestingMediaData { _ready = nil; }
+- (BOOL)waiting { return _ready != nil; }
+- (void)becomeReady {
+    self.busy = NO;
+    dispatch_block_t ready = _ready;
+    if (ready) ready();
+}
+- (void)enqueueSampleBuffer:(CMSampleBufferRef)sample {
+    _last = (__bridge id)CMSampleBufferGetImageBuffer(sample);
+    _submissions++;
+}
+- (BOOL)received:(CVPixelBufferRef)buffer { return _last == (__bridge id)buffer; }
+- (AVQueuedSampleBufferRenderingStatus)status {
+    return _failed ? AVQueuedSampleBufferRenderingStatusFailed : AVQueuedSampleBufferRenderingStatusRendering;
+}
+- (void)failPlayback {
+    [self willChangeValueForKey:@"status"];
+    _failed = YES;
+    [self didChangeValueForKey:@"status"];
+}
+@end
+
 @interface CompanionVNCViewer (ProtectedMenuTesting)
 - (NSInteger)devicePresetForSceneOrientation;
 - (CGSize)deviceDesktopViewportPixelsForPreset:(NSInteger)preset;
@@ -448,6 +480,33 @@
     [surface retire];
     XCTAssertFalse([surface retryCoveredUpdate]);
     XCTAssertEqual(surface.pendingCount, 0u);
+}
+- (void)testSuspensionsDoNotConsumeStartupRedraws {
+    CGRect full = CGRectMake(0, 0, 64, 48);
+    for (int interruptAfter = 0; interruptAfter <= 3; interruptAfter++) {
+        DesktopVideoSurface *surface = [[DesktopVideoSurface alloc] initWithPixelSize:full.size generation:self.generation];
+        CALayer *host = [CALayer layer], *original = surface.layer, *replacement = nil;
+        [host addSublayer:original];
+        XCTAssertTrue([surface enqueue:@[[self band:full red:YES update:1]]]);
+        for (int index = 0; index < 6; index++) {
+            [surface presented:1 time:0];
+            if (index == interruptAfter) {
+                [surface suspendCoveredRendering];
+                XCTAssertFalse([surface retryCoveredUpdate]);
+                surface.renderingSuspended = NO;
+            }
+            XCTAssertTrue([surface retryCoveredUpdate]);
+            if (index == 2) {
+                replacement = surface.layer;
+                XCTAssertNotEqual(replacement, original);
+            }
+            XCTAssertEqual(surface.layer, index < 2 ? original : replacement);
+            XCTAssertFalse(surface.presented);
+        }
+        [surface presented:1 time:1];
+        XCTAssertTrue(surface.presented);
+        [surface retire];
+    }
 }
 - (void)testMissingFirstPresentationReplacesOnlyTheCoveredLayerOnce {
     CGRect full = CGRectMake(0, 0, 64, 48);
