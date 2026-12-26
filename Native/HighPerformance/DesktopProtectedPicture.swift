@@ -82,6 +82,7 @@ final class DesktopProtectedPicture: Sendable {
     private final class Gate: @unchecked Sendable {
         private let lock = NSLock()
         private var live = true
+        private var releasing = false
         private var signalled = false
         @MainActor private var reported = false
         private let current: DesktopProtectedTransport.Current
@@ -93,11 +94,20 @@ final class DesktopProtectedPicture: Sendable {
         }
 
         var active: Bool { lock.withLock { live } }
+        var acceptsVideo: Bool { lock.withLock { live && !releasing } }
+        var releaseOnly: Bool { lock.withLock { releasing } }
+        func beginRelease() -> Bool {
+            lock.withLock {
+                guard live else { return false }
+                releasing = true
+                return true
+            }
+        }
         func revoke() { lock.withLock { live = false } }
 
         func accepted() {
             let notify = lock.withLock {
-                guard live, !signalled else { return false }
+                guard live, !releasing, !signalled else { return false }
                 signalled = true
                 return true
             }
@@ -107,12 +117,12 @@ final class DesktopProtectedPicture: Sendable {
         /// Decode may finish before the task for the first packet runs.
         /// Both paths publish the same one-time progress event.
         @MainActor func beginDelivery() -> Bool {
-            guard active, current() else { return false }
+            guard acceptsVideo, current() else { return false }
             if !reported {
                 reported = true
                 first()
             }
-            return active && current()
+            return acceptsVideo && current()
         }
     }
 
@@ -134,13 +144,23 @@ final class DesktopProtectedPicture: Sendable {
     }
 
     var active: Bool { gate.active }
-    var terminalFailure: Bool { decoder.terminalFailure }
+    var acceptsVideo: Bool { gate.acceptsVideo }
+    var terminalFailure: Bool { decoder.terminalFailure && !gate.releaseOnly }
+    var decoderFailedDuringRelease: Bool { gate.releaseOnly && decoder.terminalFailure }
+
+    /// A presented session can stop decoding before its last input releases
+    /// finish. A pre-existing failure still owns teardown. Once paused, only
+    /// the original control binding survives, and revocation still wins.
+    @MainActor func beginRelease() -> Bool {
+        guard !decoder.terminalFailure else { return false }
+        return gate.beginRelease()
+    }
     var videoProgress: DesktopVideoLossRecovery.Progress { decoder.videoProgress }
 
     func observeLoss(_ notify: @escaping @MainActor @Sendable () -> Void) {
         decoder.observeLoss { [gate] in
             Task { @MainActor in
-                guard gate.active else { return }
+                guard gate.acceptsVideo else { return }
                 notify()
             }
         }
@@ -150,7 +170,7 @@ final class DesktopProtectedPicture: Sendable {
         decoder.observeTerminalFailure { [gate] in
             Task { @MainActor in
                 // An error does not count as an authenticated packet.
-                guard gate.active else { return }
+                guard gate.acceptsVideo else { return }
                 await notify()
             }
         }
@@ -179,7 +199,7 @@ final class DesktopProtectedPicture: Sendable {
 
     func install(on session: TransportSession) async throws {
         try await session.installProtectedVideo(sources: decoder.sources, receive: { [self] batch in
-            if active, !terminalFailure, decoder.receive(batch), !terminalFailure { gate.accepted() }
+            if acceptsVideo, !terminalFailure, decoder.receive(batch), !terminalFailure { gate.accepted() }
         }, retire: { [self] in revoke() })
     }
 

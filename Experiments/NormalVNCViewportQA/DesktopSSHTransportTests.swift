@@ -3615,6 +3615,10 @@ extension DesktopSSHTransportTests {
                                 // letting the writer reach the transport first.
                                 XCTAssertTrue(video.tryClickX(1, y: 1, mask: 1))
                                 try signalDecoder(true)
+                                // A failure latched while live must not be
+                                // reclassified by a subsequent pause.
+                                video.startup.beginPause(video)
+                                XCTAssertEqual(video.startup.failedReleaseCheck, .terminalDecoder)
                                 try await verifyDecoderEnd()
                             } else if name == "decoderRetired" {
                                 try signalDecoder(true)
@@ -5017,6 +5021,16 @@ extension DesktopSSHTransportTests {
         XCTAssertTrue(original.ordinaryControlInputAvailable)
         XCTAssertEqual(tcp.accepted, 1)
         var replies = [Bool]()
+        if let status = expected.decoderStatusDuringPause {
+            // The receiver still owns held releases when the last in-flight
+            // decode completes. No callback here may close its display.
+            let picture = try XCTUnwrap(old.pictureForTesting)
+            old.video.observeRetirement = {
+                XCTAssertFalse(picture.acceptsVideo)
+                XCTAssertTrue(picture.active)
+                XCTAssertTrue(picture.simulateRuntimeFailure(status))
+            }
+        }
         if name == "resumeProtected" {
             // Accepting a device preset after a window resize need not change
             // the active pixels. Recovery must still adopt the new viewport.
@@ -5080,7 +5094,9 @@ extension DesktopSSHTransportTests {
         let drain = try XCTUnwrap(original.backgroundDrain)
         if name == "resumeBeforeCleanup" { viewer.foregrounded() }
         let clean = await drain.value
-        XCTAssertTrue(clean, name)
+        XCTAssertTrue(clean, "\(name) stage \(old.releaseFailureStage ?? -1) \(old.failedReleaseCheck?.rawValue ?? "-")")
+        guard clean else { return }
+        XCTAssertEqual(old.decoderFailedDuringRelease, expected.decoderStatusDuringPause != nil, name)
         XCTAssertFalse(old.acceptsVideo(source))
         XCTAssertTrue(old.video.drained)
         XCTAssertEqual(old.phase, .recovering)

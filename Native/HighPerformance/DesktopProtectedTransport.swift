@@ -49,13 +49,13 @@ import RFBTransport
     var completedPictures: UInt64 { picture?.videoProgress.complete ?? 0 }
 
     func refreshInlinePicture() async {
-        guard !Task.isCancelled, current(), retirement == nil, picture?.active == true,
+        guard !Task.isCancelled, current(), retirement == nil, picture?.acceptsVideo == true,
               !terminalFailure, lossRecovery?.allowsInlineRefresh != false else { return }
         await session.requestVideoKeyframe()
     }
 
     func presentedVideo(_ update: UInt64) {
-        guard videoInputBlocked, current(), retirement == nil, picture?.active == true else { return }
+        guard videoInputBlocked, current(), retirement == nil, picture?.acceptsVideo == true else { return }
         lossRecovery?.presented(update)
     }
     // Revoking a failed picture must not reopen input while its display
@@ -423,7 +423,7 @@ import RFBTransport
                 do { try await Task.sleep(for: .milliseconds(900)) }
                 catch { return }
                 guard let self, let picture, !Task.isCancelled, self.current(), self.picture === picture,
-                      self.retirement == nil, picture.active, !picture.terminalFailure,
+                      self.retirement == nil, picture.acceptsVideo, !picture.terminalFailure,
                       self.unavailableDecoder == nil else { return }
                 await self.session.requestVideoKeyframe()
             }
@@ -450,7 +450,7 @@ import RFBTransport
                 do { try await Task.sleep(for: DesktopVideoLossRecovery.interval) }
                 catch { return }
                 guard let self, let binding, !Task.isCancelled, self.current(), self.picture === binding,
-                      self.retirement == nil, binding.active, !binding.terminalFailure,
+                      self.retirement == nil, binding.acceptsVideo, !binding.terminalFailure,
                       self.unavailableDecoder == nil else { return }
                 // A gap can precede delivery of the first queued picture.
                 // Let startup own requests until then, but retain the signal.
@@ -463,7 +463,7 @@ import RFBTransport
                 case .refresh:
                     if !wasBlocked { stalled() }
                     guard !Task.isCancelled, self.current(), self.picture === binding,
-                          self.retirement == nil, binding.active, !binding.terminalFailure else { return }
+                          self.retirement == nil, binding.acceptsVideo, !binding.terminalFailure else { return }
                     await self.session.requestVideoKeyframe()
                 case .exhausted:
                     // Retirement joins this task, so relinquish its handle first.
@@ -542,27 +542,55 @@ import RFBTransport
         _ = await retire(check: nil, presented: owned ? display : nil)
     }
 
-    var releaseFailureStage: Int {
+    // Stage 131 can also be raised before the engine attempts a display
+    // release. Keep the first failing check without logging session data.
+    enum ReleaseCheck: String {
+        case owner, display, picture, configuration, coverage, retiring, terminalDecoder
+        case transportDisplay, noTransportResult
+    }
+    private var rejectedRelease: ReleaseCheck?
+    private(set) var decoderFailedDuringRelease = false
+
+    var releaseFailure: (stage: Int, check: ReleaseCheck?) {
         get async {
             switch await session.releaseIssue {
-            case .display, nil: 131
-            case .media: 132
-            case .control: 133
-            case .wake: 134
-            case .shutdown: 135
-            case .layoutReply: 136
-            case .mediaReply: 137
-            case .record: 138
-            case .partial: 139
-            case .closed: 140
-            case .changed: 141
+            case .display: (131, .transportDisplay)
+            case nil: (131, rejectedRelease ?? .noTransportResult)
+            case .media: (132, nil)
+            case .control: (133, nil)
+            case .wake: (134, nil)
+            case .shutdown: (135, nil)
+            case .layoutReply: (136, nil)
+            case .mediaReply: (137, nil)
+            case .record: (138, nil)
+            case .partial: (139, nil)
+            case .closed: (140, nil)
+            case .changed: (141, nil)
             }
         }
     }
 
+    private func releaseRejection(_ display: Display) -> ReleaseCheck? {
+        guard current() else { return .owner }
+        guard configuration.display == display else { return .display }
+        guard retirement == nil else { return .retiring }
+        guard picture?.active == true else { return .picture }
+        guard configuration.ready else { return .configuration }
+        guard configuration.covered else { return .coverage }
+        return nil
+    }
+
+    func beginPause(_ display: Display) -> ReleaseCheck? {
+        if let rejection = releaseRejection(display) { return rejection }
+        guard let picture, picture.beginRelease() else {
+            return terminalFailure ? .terminalDecoder : .picture
+        }
+        return nil
+    }
+
     func retirePresented(_ display: Display, resizing: Bool) async -> Bool {
-        guard current(), configuration.display == display, picture?.active == true,
-              configuration.ready, configuration.covered, retirement == nil else {
+        if let rejection = releaseRejection(display) {
+            rejectedRelease = rejection
             await close()
             return false
         }
@@ -586,6 +614,7 @@ import RFBTransport
         }
         monitor?.cancel()
         monitor = nil
+        decoderFailedDuringRelease = picture?.decoderFailedDuringRelease == true
         retiredFailedPicture = terminalFailure
         picture?.revoke()
         let recovery = cancelFirstPictureRecovery()

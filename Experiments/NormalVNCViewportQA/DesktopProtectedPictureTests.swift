@@ -205,6 +205,7 @@ struct PictureVectors: Decodable {
         let phoneReplacement: PhoneReplacement
         struct ViewerRecovery: Decodable {
             struct Trial: Decodable {
+                let decoderStatusDuringPause: Int32?
                 let queries, controls: Int
                 let presented, wakeOnReturn: Bool
             }

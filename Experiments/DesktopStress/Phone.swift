@@ -376,6 +376,10 @@
       else { throw POSIXError(.ETIMEDOUT) }
       step = "return"
       let clean = await s.backgroundDrain?.value
+      if s.startup.decoderFailedDuringRelease { log("decoderDuringRelease") }
+      if let check = s.startup.failedReleaseCheck {
+        log("releaseCheck", check.rawValue)
+      }
       log(
         "drained", clean == true ? 1 : 0, s.startup.releaseFailureStage ?? -1, parent.isActive ? 1 : 0
       )

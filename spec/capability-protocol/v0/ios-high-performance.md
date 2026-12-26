@@ -1092,6 +1092,13 @@ picture, cursor, decoder and media readers. Signal the background input
 completion independently of display cleanup. Never retain decoded frames
 to show on return. Entry before presentation cancels startup.
 
+At that boundary, stop submitting video and accepting decoder callbacks
+before detaching the surface or waiting for input release. A failure already
+latched by the live decoder still stops recovery. A later callback from an
+in-flight decode cannot start a second teardown. Keep the original receiver
+bound only for held input release and verified display cleanup. Revocation
+of that receiver still prevents a clean handoff.
+
 The protected profile uses the viewer's single replacement allowance
 on return. There is no retained media stream to probe. The nine-second
 deadline includes waiting for the old owner to finish. Require clean

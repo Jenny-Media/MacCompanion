@@ -472,7 +472,7 @@ import RFBTransport
         if let exitRelease {
             return releasing && exitRelease == display && verifiedParent?.isActive == true ? display : nil
         }
-        guard policyAllowsInput, releasing || !videoInputBlocked,
+        guard policyAllowsInput, releasing || (releaseOwner == nil && !videoInputBlocked),
               releasing ? (releaseOwner === session || video.ownsPresentedSurface(session)) : video.isVisible
         else { return nil }
         return display
@@ -480,11 +480,19 @@ import RFBTransport
 
     func beginPause(_ session: DesktopProtectedSession) {
         guard inputOwner === session, phase == .active, committed, receiverInstalled,
-              video.ownsPresentedSurface(session, enteringBackground: true) else { return }
+              video.ownsPresentedSurface(session, enteringBackground: true),
+              let display = confirmedDisplay, let transport else { return }
+        if let rejection = transport.beginPause(display) {
+            failedReleaseCheck = rejection
+            releaseFailureStage = 131
+            return
+        }
         releaseOwner = session
     }
 
     private(set) var releaseFailureStage: Int?
+    private(set) var failedReleaseCheck: DesktopProtectedTransport.ReleaseCheck?
+    private(set) var decoderFailedDuringRelease = false
 
     /// The control epoch and original viewer stay attached. A fresh layout
     /// identity fences old receipts even if a later change returns to the
@@ -549,7 +557,7 @@ import RFBTransport
             clean = await engine.retireResize(change.target)
         }
         guard liveResize === change else { return }
-        if !clean { releaseFailureStage = await engine.releaseFailureStage }
+        if !clean { (releaseFailureStage, failedReleaseCheck) = await engine.releaseFailure }
         guard liveResize === change, clean, change.current(), authorized, transport === engine
         else { return fail(.cancelled) }
         video.retire()
@@ -572,7 +580,8 @@ import RFBTransport
            let engine = transport, let display = confirmedDisplay {
             retireInput()
             clean = await engine.retirePresented(display, resizing: resizing)
-            if !clean { releaseFailureStage = await engine.releaseFailureStage }
+            decoderFailedDuringRelease = engine.decoderFailedDuringRelease
+            if !clean { (releaseFailureStage, failedReleaseCheck) = await engine.releaseFailure }
         }
         await joinControl()
         await video.join()
