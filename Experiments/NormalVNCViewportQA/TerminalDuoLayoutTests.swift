@@ -53,7 +53,7 @@ import UIKit
             try await Task.sleep(for: .milliseconds(100)); terminal.layoutIfNeeded()
             let cell = terminal.caretFrame.height
             XCTAssertGreaterThan(cell, 0)
-            let grid = terminal.getTerminal()
+            let grid = terminal.terminalDimensions
             XCTAssertEqual(grid.rows, Int(floor((terminal.bounds.height - terminal.contentInset.top) / cell)))
             let liveGridStart = terminal.contentSize.height - CGFloat(grid.rows) * cell
             XCTAssertEqual(terminal.convert(CGPoint(x: 0, y: liveGridStart), to: window).y, window.safeAreaInsets.top + 8, accuracy: 0.5, "Interactive rows must stay below status icons while following output")
@@ -77,7 +77,7 @@ import UIKit
         XCTAssertGreaterThanOrEqual(terminal.convert(CGPoint.zero, to: window).y, window.safeAreaInsets.top + 8 - 0.5)
         terminal.feed(text: "\u{1b}[?1049l")
         try await Task.sleep(for: .milliseconds(100))
-        XCTAssertTrue(String(decoding: terminal.getTerminal().getBufferAsData(), as: UTF8.self).contains("Synthetic scrollback row"))
+        XCTAssertTrue(String(decoding: terminal.getBufferAsData(), as: UTF8.self).contains("Synthetic scrollback row"))
     }
 
     func testHostedTerminalDockFollowsKeyboardAcrossPaletteChanges() async throws {
@@ -126,7 +126,7 @@ import UIKit
             XCTAssertTrue(controller.terminal.isFirstResponder)
             XCTAssertTrue(controllers(host).contains { $0 === controller }, "Changing colors must preserve the controller")
         }
-        XCTAssertTrue(String(decoding: controller.terminal.getTerminal().getBufferAsData(), as: UTF8.self).contains("changing terminal colors"))
+        XCTAssertTrue(String(decoding: controller.terminal.getBufferAsData(), as: UTF8.self).contains("changing terminal colors"))
     }
 
     func testDockAndSessionMenuStayClearOfTerminalAndSoftwareKeyboard() async throws {
@@ -174,7 +174,7 @@ import UIKit
                 controller.dismiss(animated: false) { completion.resume() }
             }
         }
-        XCTAssertTrue(String(decoding: controller.terminal.getTerminal().getBufferAsData(), as: UTF8.self).contains("rightmost columns"))
+        XCTAssertTrue(String(decoding: controller.terminal.getBufferAsData(), as: UTF8.self).contains("rightmost columns"))
     }
 
     func testPersistentBarTogglesKeyboardAndKeepsFixedControlsWithScrollableKeys() async throws {
@@ -191,19 +191,19 @@ import UIKit
         XCTAssertFalse(toolbar.isHidden)
         XCTAssertEqual(toolbar.keyboardButton.accessibilityLabel, "Show Keyboard")
         XCTAssertFalse(controller.controls.quickActions.contains { $0["kind"] as? String == "keyboard" })
-        let originalRows = controller.terminal.getTerminal().rows
+        let originalRows = controller.terminal.terminalDimensions.rows
         toolbar.keyboardButton.sendActions(for: .touchUpInside)
         try await Task.sleep(for: .milliseconds(550)); window.layoutIfNeeded()
         XCTAssertTrue(controller.terminal.isFirstResponder)
         XCTAssertEqual(toolbar.keyboardButton.accessibilityLabel, "Hide Keyboard")
-        XCTAssertLessThan(controller.terminal.getTerminal().rows, originalRows)
+        XCTAssertLessThan(controller.terminal.terminalDimensions.rows, originalRows)
         toolbar.keyboardButton.sendActions(for: .touchUpInside)
         try await Task.sleep(for: .milliseconds(550)); window.layoutIfNeeded()
         XCTAssertFalse(controller.terminal.isFirstResponder)
         XCTAssertEqual(toolbar.keyboardButton.accessibilityLabel, "Show Keyboard")
         XCTAssertFalse(toolbar.isHidden)
-        XCTAssertEqual(controller.terminal.getTerminal().rows, originalRows)
-        XCTAssertTrue(String(decoding: controller.terminal.getTerminal().getBufferAsData(), as: UTF8.self).contains("toggling the toolbar keyboard"))
+        XCTAssertEqual(controller.terminal.terminalDimensions.rows, originalRows)
+        XCTAssertTrue(String(decoding: controller.terminal.getBufferAsData(), as: UTF8.self).contains("toggling the toolbar keyboard"))
 
         // A narrow toolbar keeps both end controls reachable without shrinking
         // the terminal keys; the fixed controls remain reachable and the core keys scroll.
@@ -243,7 +243,7 @@ import UIKit
         try await Task.sleep(for: .milliseconds(350)); window.layoutIfNeeded()
         XCTAssertTrue(controller.terminal.becomeFirstResponder())
         try await Task.sleep(for: .milliseconds(550)); window.layoutIfNeeded()
-        let gridRows = controller.terminal.getTerminal().rows
+        let gridRows = controller.terminal.terminalDimensions.rows
         func visibility(_ value: TerminalKeyboardRow.Visibility) throws {
             var draft = try store.load(), rows = draft.resolvedRows
             let index = try XCTUnwrap(rows.firstIndex { $0.preset == .numbers })
@@ -253,7 +253,7 @@ import UIKit
         XCTAssertEqual(controller.keyboardBar.height, 99, accuracy: 1)
         try visibility(.hidden)
         XCTAssertEqual(controller.keyboardBar.height, 52, accuracy: 1)
-        XCTAssertGreaterThan(controller.terminal.getTerminal().rows, gridRows)
+        XCTAssertGreaterThan(controller.terminal.terminalDimensions.rows, gridRows)
         XCTAssertTrue(controller.terminal.isFirstResponder)
         XCTAssertNil(try store.load().numberRow)
         XCTAssertEqual(try store.load().resolvedRows.first { $0.preset == .numbers }?.visibility, .hidden)
@@ -296,7 +296,7 @@ import UIKit
         XCTAssertLessThanOrEqual(bottomPadding, 32, "A short menu must end near its final action")
         XCTAssertTrue(navigation.topViewController === menu)
         XCTAssertTrue(controller.session === session)
-        XCTAssertTrue(String(decoding: controller.terminal.getTerminal().getBufferAsData(), as: UTF8.self).contains("Preserved across menus"))
+        XCTAssertTrue(String(decoding: controller.terminal.getBufferAsData(), as: UTF8.self).contains("Preserved across menus"))
         menu.selectionHandler?(["kind": "files"])
         XCTAssertEqual(actions, ["files"])
         XCTAssertTrue(session.connected, "Opening Files must preserve the Terminal transport")
@@ -359,7 +359,7 @@ import UIKit
             XCTAssertLessThanOrEqual(controller.terminal.frame.maxY, min(465, ceiling))
             XCTAssertGreaterThan(controller.terminal.frame.height, 0)
             XCTAssertTrue(controller.session === session)
-            XCTAssertTrue(String(decoding: controller.terminal.getTerminal().getBufferAsData(), as: UTF8.self).contains("Preserved terminal contents"))
+            XCTAssertTrue(String(decoding: controller.terminal.getBufferAsData(), as: UTF8.self).contains("Preserved terminal contents"))
         }
         controller.simulatedKeyboardTop = nil
         controller.view.setNeedsLayout(); controller.view.layoutIfNeeded()
@@ -367,7 +367,7 @@ import UIKit
         controller.division = .null; controller.view.setNeedsLayout(); controller.view.layoutIfNeeded()
         XCTAssertEqual(controller.terminal.frame.height, normalHeight, accuracy: 1)
         XCTAssertTrue(controller.session === session); XCTAssertNotNil(session.received)
-        XCTAssertTrue(String(decoding: controller.terminal.getTerminal().getBufferAsData(), as: UTF8.self).contains("Preserved terminal contents"))
+        XCTAssertTrue(String(decoding: controller.terminal.getBufferAsData(), as: UTF8.self).contains("Preserved terminal contents"))
         session.stop()
     }
 
@@ -391,7 +391,7 @@ import UIKit
         session.connected = false; session.recovery = .make(.terminalEnded)
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertTrue(descendants(host.view).contains { $0 === terminal })
-        XCTAssertTrue(String(decoding: terminal.getTerminal().getBufferAsData(), as: UTF8.self).contains("Fullscreen buffer survives"))
+        XCTAssertTrue(String(decoding: terminal.getBufferAsData(), as: UTF8.self).contains("Fullscreen buffer survives"))
         XCTAssertTrue(navigation.isNavigationBarHidden)
         XCTAssertTrue(controls.isHidden)
         XCTAssertTrue(terminal.keyboardBar?.isHidden == true)
@@ -419,7 +419,7 @@ import UIKit
         for division in [split, .null, split] {
             controller.division = division; controller.view.setNeedsLayout(); controller.view.layoutIfNeeded()
             XCTAssertTrue(controller.terminal === terminal)
-            XCTAssertTrue(String(decoding: terminal.getTerminal().getBufferAsData(), as: UTF8.self).contains("Synthetic output retained"))
+            XCTAssertTrue(String(decoding: terminal.getBufferAsData(), as: UTF8.self).contains("Synthetic output retained"))
             if !division.isNull {
                 XCTAssertLessThanOrEqual(terminal.frame.maxX, division.minX)
                 XCTAssertGreaterThanOrEqual(controller.keyboardBar.frame.minX, division.maxX)

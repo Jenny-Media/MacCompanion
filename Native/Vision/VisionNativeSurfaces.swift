@@ -716,17 +716,17 @@ struct VisionDesktopKeyboard: UIViewRepresentable {
     static func dismantleUIView(_ view: VisionCommittedTextView, coordinator: ()) { view.discard() }
 }
 
-final class VisionTerminalView: TerminalView {
+final class VisionTerminalView: DirectTerminalFrontend {
     var lostFocus: @MainActor () -> Void = {}
     var layoutReady: @MainActor () -> Void = {}
     var hardwareAdmission: @MainActor () -> Bool = { false }
     var cancelledHardware: @MainActor () -> Void = {}
     private var hardwarePresses = Set<UIPress>()
-    override init(frame: CGRect) { super.init(frame: frame); getTerminal().semanticPromptClickBehavior = .disabled }
-    required init?(coder: NSCoder) { super.init(coder: coder); getTerminal().semanticPromptClickBehavior = .disabled }
+    override init(frame: CGRect) { super.init(frame: frame); semanticPromptClickBehavior = .disabled }
+    required init?(coder: NSCoder) { super.init(coder: coder); semanticPromptClickBehavior = .disabled }
     override func layoutSubviews() {
         super.layoutSubviews()
-        if window != nil, bounds.width > 0, bounds.height > 0, getTerminal().cols > 2, getTerminal().rows > 1 { layoutReady() }
+        if window != nil, bounds.width > 0, bounds.height > 0, terminalDimensions.cols > 2, terminalDimensions.rows > 1 { layoutReady() }
     }
     func discardComposition() { setMarkedText(nil, selectedRange: NSRange(location: 0, length: 0)); controlModifier = false; metaModifier = false }
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -751,9 +751,7 @@ final class VisionTerminalView: TerminalView {
     func retireHardwarePresses() {
         let retiring = hardwarePresses
         hardwarePresses.removeAll()
-        // SwiftTerm's public release endpoint owns its repeat timer and Kitty
-        // releases. Inherited UIKit cancellation does not balance either.
-        if !retiring.isEmpty { super.pressesEnded(retiring, with: nil) }
+        if !retiring.isEmpty { super.pressesCancelled(retiring, with: nil) }
     }
     override func becomeFirstResponder() -> Bool {
         if window?.windowScene?.activationState == .foregroundActive, DirectAppLockV1.shared.canAccess { window?.makeKey() }
@@ -781,7 +779,7 @@ struct VisionTerminalSurface: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(session: session, interaction: interaction) }
     func makeUIView(context: Context) -> VisionTerminalView {
         let view = VisionTerminalView(frame: .zero), coordinator = context.coordinator
-        if reduceMotion { view.getTerminal().setCursorStyle(.steadyBlock) }
+        if reduceMotion { view.setCursorStyle(.steadyBlock) }
         coordinator.view = view; coordinator.focus.view = view; view.terminalDelegate = coordinator
         view.accessibilityIdentifier = "vision-terminal-canvas"
         view.inputAccessoryView = nil; view.font = .monospacedSystemFont(ofSize: 18, weight: .regular)
@@ -817,12 +815,12 @@ struct VisionTerminalSurface: UIViewRepresentable {
         coordinator.focus.changed = { [weak coordinator] active in
             guard let coordinator else { return }
             if !active { coordinator.release() }
-            else if let view = coordinator.view { coordinator.session.resize(columns: view.getTerminal().cols, rows: view.getTerminal().rows) }
+            else if let view = coordinator.view { coordinator.session.resize(columns: view.terminalDimensions.cols, rows: view.terminalDimensions.rows) }
         }
         return view
     }
     func updateUIView(_ view: VisionTerminalView, context: Context) {
-        if reduceMotion { view.getTerminal().setCursorStyle(.steadyBlock) }
+        if reduceMotion { view.setCursorStyle(.steadyBlock) }
         let dark = appearance.terminal == .dark || (appearance.terminal == .app && view.traitCollection.userInterfaceStyle == .dark)
         view.nativeBackgroundColor = dark ? .black : .white; view.nativeForegroundColor = dark ? .white : .black
         let font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .monospacedSystemFont(ofSize: 18, weight: .regular))
@@ -859,17 +857,17 @@ struct VisionTerminalSurface: UIViewRepresentable {
             let modifiers: [UInt32] = (view.controlModifier ? [0xffe3] : []) + (view.metaModifier ? [0xffe9] : [])
             let action = VNCQuickAction(title: "Terminal Key", kind: .shortcut, key: symbol, modifiers: modifiers)
             guard action.valid else { return }
-            let bytes = action.terminalBytes(applicationCursor: view.getTerminal().applicationCursor)
+            let bytes = action.terminalBytes(applicationCursor: view.terminalInputStateSnapshot()?.applicationCursor == true)
             release(); view.send(data: bytes[...])
         }
         func feed(_ bytes: [UInt8]) {
             protocolDepth += 1; defer { protocolDepth -= 1 }
-            view?.feed(byteArray: bytes[...])
+            view?.feedRemoteOutput(bytes[...])
         }
         func send(source: TerminalView, data: ArraySlice<UInt8>) {
             if protocolDepth > 0 { session.send(Array(data), source: .emulatorReply); return }
             guard focus.available else { return }
-            guard held.observe(data, keyboardEvents: source.getTerminal().keyboardEnhancementFlags.contains(.reportEvents)) else { session.failNativeInputAdmission(); return }
+            guard held.observe(data, keyboardEvents: source.keyboardEnhancementFlags.contains(.reportEvents)) else { session.failNativeInputAdmission(); return }
             session.send(Array(data))
             Task { @MainActor [weak self] in self?.syncModifiers() }
         }
@@ -882,7 +880,7 @@ struct VisionTerminalSurface: UIViewRepresentable {
             case .escape: view.send(data: [27])
             case .tab: view.send(data: [9])
             case .returnKey: view.send(data: [13])
-            case .shortcut: view.send(data: action.terminalBytes(applicationCursor: view.getTerminal().applicationCursor)[...])
+            case .shortcut: view.send(data: action.terminalBytes(applicationCursor: view.terminalInputStateSnapshot()?.applicationCursor == true)[...])
             case .text: paste(action.text, view: view)
             case .paste: if let value = UIPasteboard.general.string { paste(value, view: view) }
             default: break
@@ -890,7 +888,7 @@ struct VisionTerminalSurface: UIViewRepresentable {
         }
         private func paste(_ value: String, view: TerminalView) {
             guard value.utf8.count <= 16_384 else { return }
-            let text = view.getTerminal().bracketedPasteMode ? "\u{1b}[200~" + value + "\u{1b}[201~" : value
+            let text = view.terminalInputStateSnapshot()?.bracketedPasteMode == true ? "\u{1b}[200~" + value + "\u{1b}[201~" : value
             view.send(data: Array(text.utf8)[...])
         }
         func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) { session.resize(columns: newCols, rows: newRows) }

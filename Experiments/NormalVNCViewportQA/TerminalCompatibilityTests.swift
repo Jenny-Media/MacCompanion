@@ -7,11 +7,10 @@ import NIOSSH
 import Citadel
 @testable import Mac_Companion
 
-/// The selection API resolves extended graphemes and skips wide-cell padding.
-/// getBufferAsData exports raw cells, including NUL continuations and atom IDs.
-@MainActor func terminalCompatibilityText(_ terminal: Terminal) -> String {
-    terminal.getText(start: .init(col: 0, row: 0),
-                     end: .init(col: terminal.cols, row: terminal.getTopVisibleRow() + terminal.rows - 1))
+/// Read decoded text from a single snapshot so wide-cell continuations
+/// and extended graphemes are handled by the same renderer as the view.
+@MainActor func terminalCompatibilityText(_ terminal: TerminalView) -> String {
+    terminal.terminalContentSnapshot(region: .all)?.rows.map(\.text).joined(separator: "\n") ?? ""
 }
 
 /// Golden protocol scenarios over real SSH and the production hosted surface.
@@ -58,7 +57,7 @@ import Citadel
                 XCTAssertTrue(rig.controller.terminal.keyboardState.active.isEmpty)
             }
             try await rig.record.emit(fixture.applicationArrow.enable)
-            try await terminalWait("application cursor mode") { rig.controller.terminal.getTerminal().applicationCursor }
+            try await terminalWait("application cursor mode") { rig.controller.terminal.terminalInputStateSnapshot()?.applicationCursor == true }
             rig.record.clearReceived()
             try rig.tap("↑")
             try await terminalWait("application Up reaches PTY") { !rig.record.received.isEmpty }
@@ -83,13 +82,13 @@ import Citadel
             try await terminalWait("normal buffer output") { rig.text.contains(fixture.screen.normalText) }
             try await rig.record.emit(fixture.screen.enter + fixture.screen.alternateText)
             try await terminalWait("alternate Unicode output") { rig.text.contains(fixture.screen.alternateText) }
-            XCTAssertTrue(rig.controller.terminal.getTerminal().isCurrentBufferAlternate)
+            XCTAssertTrue(rig.controller.terminal.terminalInputStateSnapshot()?.isAlternateBuffer == true)
             XCTAssertFalse(rig.text.contains(fixture.screen.normalText))
             rig.session.resize(columns: 96, rows: 28)
             try await terminalWait("PTY window change") { rig.record.size == [96, 28] }
             try await rig.record.emit(fixture.screen.leave)
             try await terminalWait("normal buffer restored") { rig.text.contains(fixture.screen.normalText) }
-            XCTAssertFalse(rig.controller.terminal.getTerminal().isCurrentBufferAlternate)
+            XCTAssertFalse(rig.controller.terminal.terminalInputStateSnapshot()?.isAlternateBuffer == true)
         }
     }
 
@@ -97,11 +96,11 @@ import Citadel
         let fixture = try vectors()
         try await withHarness { rig in
             try await rig.record.emit(fixture.paste.enable)
-            try await terminalWait("paste mode") { rig.controller.terminal.getTerminal().bracketedPasteMode }
+            try await terminalWait("paste mode") { rig.controller.terminal.terminalInputStateSnapshot()?.bracketedPasteMode == true }
             rig.record.clearReceived()
             let prepared = try DirectComposedText(fixture.paste.text, mode: .terminal)
             var completed = false
-            rig.session.sendComposedText(prepared.terminalBytes(bracketedPaste: rig.controller.terminal.getTerminal().bracketedPasteMode),
+            rig.session.sendComposedText(prepared.terminalBytes(bracketedPaste: rig.controller.terminal.terminalInputStateSnapshot()?.bracketedPasteMode == true),
                                          generation: rig.session.composeGeneration) { status, issue in
                 XCTAssertEqual(status, .written); XCTAssertNil(issue); completed = true
             }
@@ -110,11 +109,34 @@ import Citadel
         }
     }
 
+    func testViewportInsetResizeKeepsNegotiatedInputModes() async throws {
+        let seed = try vectors().modeSeed
+        try await withHarness { rig in
+            try await rig.record.emit(seed)
+            let view = rig.controller.terminal
+            try await terminalWait("multiplexer modes") { view.keyboardEnhancementFlags.rawValue == 1 }
+            let initial = try XCTUnwrap(view.terminalInputStateSnapshot())
+            XCTAssertTrue(initial.applicationCursor)
+            XCTAssertTrue(initial.bracketedPasteMode)
+            let cellHeight = view.caretFrame.height
+            XCTAssertGreaterThan(cellHeight, 0)
+            view.contentInset.top += 2 * cellHeight
+            rig.controller.sizeChanged(source: view, newCols: initial.dimensions.cols, newRows: initial.dimensions.rows)
+            let resized = try XCTUnwrap(view.terminalInputStateSnapshot())
+            XCTAssertLessThan(resized.dimensions.rows, initial.dimensions.rows)
+            XCTAssertEqual(resized.applicationCursor, initial.applicationCursor)
+            XCTAssertEqual(resized.bracketedPasteMode, initial.bracketedPasteMode)
+            XCTAssertEqual(resized.isAlternateBuffer, initial.isAlternateBuffer)
+            XCTAssertEqual(resized.keyboardEnhancementFlags, initial.keyboardEnhancementFlags)
+            XCTAssertEqual(resized.mouseMode, initial.mouseMode)
+        }
+    }
+
     func testSamePTYBackgroundResumePreservesModesAndNeverReplaysInput() async throws {
         let fixture = try vectors()
         try await withHarness { rig in
             try await rig.record.emit(fixture.modeSeed)
-            try await terminalWait("multiplexer modes") { rig.controller.terminal.getTerminal().keyboardEnhancementFlags.rawValue == 1 }
+            try await terminalWait("multiplexer modes") { rig.controller.terminal.keyboardEnhancementFlags.rawValue == 1 }
             let generation = rig.session.outputGeneration
             let surface = rig.controller.terminal
             rig.controller.applyAppearance(.dark); rig.controller.applyAppearance(.light)
@@ -135,9 +157,9 @@ import Citadel
             XCTAssertEqual(rig.session.outputGeneration, generation)
             XCTAssertEqual(rig.controller.preparedGeneration, generation)
             XCTAssertTrue(surface === rig.controller.terminal)
-            XCTAssertTrue(rig.controller.terminal.getTerminal().isCurrentBufferAlternate)
-            XCTAssertTrue(rig.controller.terminal.getTerminal().bracketedPasteMode)
-            XCTAssertEqual(rig.controller.terminal.getTerminal().keyboardEnhancementFlags.rawValue, 1)
+            XCTAssertTrue(rig.controller.terminal.terminalInputStateSnapshot()?.isAlternateBuffer == true)
+            XCTAssertTrue(rig.controller.terminal.terminalInputStateSnapshot()?.bracketedPasteMode == true)
+            XCTAssertEqual(rig.controller.terminal.keyboardEnhancementFlags.rawValue, 1)
             XCTAssertTrue(rig.record.received.isEmpty, "Unexpected synthetic PTY bytes: " + self.hex(rig.record.received))
         }
     }
@@ -166,7 +188,7 @@ import Citadel
         let fixture = try vectors()
         try await withHarness { rig in
             try await rig.record.emit(fixture.modeSeed)
-            try await terminalWait("old PTY modes") { rig.controller.terminal.getTerminal().keyboardEnhancementFlags.rawValue == 1 }
+            try await terminalWait("old PTY modes") { rig.controller.terminal.keyboardEnhancementFlags.rawValue == 1 }
             let prepare = rig.session.prepareTerminal
             rig.session.prepareTerminal = { [weak rig] generation in
                 prepare?(generation)
@@ -181,8 +203,8 @@ import Citadel
             try await terminalWait("grid changed during PTY preparation reaches writer") {
                 rig.record.sizes.dropFirst(oldSizeCount).contains([fixture.replacementGrid.columns, fixture.replacementGrid.rows])
             }
-            let grid = rig.controller.terminal.getTerminal()
-            XCTAssertFalse(grid.isCurrentBufferAlternate)
+            let grid = try XCTUnwrap(rig.controller.terminal.terminalInputStateSnapshot())
+            XCTAssertFalse(grid.isAlternateBuffer)
             XCTAssertFalse(grid.applicationCursor)
             XCTAssertFalse(grid.bracketedPasteMode)
             XCTAssertEqual(grid.mouseMode, .off)
@@ -198,7 +220,7 @@ import Citadel
         let value = try vectors().enhancedEscape
         try await withHarness { rig in
             try await rig.record.emit(value.enable)
-            try await terminalWait("enhanced keyboard") { !rig.controller.terminal.getTerminal().keyboardEnhancementFlags.isEmpty }
+            try await terminalWait("enhanced keyboard") { !rig.controller.terminal.keyboardEnhancementFlags.isEmpty }
             rig.record.clearReceived(); try rig.tap("Esc")
             try await terminalWait("toolbar Escape write") { !rig.record.received.isEmpty }
             XCTAssertEqual(self.hex(rig.record.received), value.expectedHex)
@@ -209,7 +231,7 @@ import Citadel
         let value = try vectors().enhancedQuickAction
         try await withHarness { rig in
             try await rig.record.emit(value.enable)
-            try await terminalWait("enhanced keyboard") { !rig.controller.terminal.getTerminal().keyboardEnhancementFlags.isEmpty }
+            try await terminalWait("enhanced keyboard") { !rig.controller.terminal.keyboardEnhancementFlags.isEmpty }
             rig.record.clearReceived()
             let action = VNCQuickAction(title: "Synthetic prefix", kind: .shortcut, key: 98, modifiers: [0xffe3])
             rig.controller.terminal.sendShortcut(action)
@@ -227,7 +249,7 @@ import Citadel
             for value in cases {
                 try await rig.record.emit("\u{1b}[=\(value.flags)u")
                 try await terminalWait(value.name + " negotiation") {
-                    rig.controller.terminal.getTerminal().keyboardEnhancementFlags.rawValue == value.flags
+                    rig.controller.terminal.keyboardEnhancementFlags.rawValue == value.flags
                 }
                 let scalar = try XCTUnwrap(value.text?.unicodeScalars.first)
                 let modifiers: [UInt32] = [(1, UInt32(0xffe1)), (2, 0xffe9), (4, 0xffe3)]
@@ -270,8 +292,8 @@ import Citadel
                 let applicationCursor = value.applicationCursor == true
                 try await rig.record.emit("\u{1b}[?1" + (applicationCursor ? "h" : "l") + "\u{1b}[=\(value.flags)u")
                 try await terminalWait(value.name + " negotiation") {
-                    rig.controller.terminal.getTerminal().keyboardEnhancementFlags.rawValue == value.flags &&
-                    rig.controller.terminal.getTerminal().applicationCursor == applicationCursor
+                    rig.controller.terminal.keyboardEnhancementFlags.rawValue == value.flags &&
+                    rig.controller.terminal.terminalInputStateSnapshot()?.applicationCursor == applicationCursor
                 }
                 let key: TerminalKeyInput
                 switch value.key {
@@ -301,7 +323,7 @@ import Citadel
         try await withHarness { rig in
             let terminal = rig.controller.terminal
             try await rig.record.emit(fixture.enhancedEscape.enable)
-            try await terminalWait("enhanced keyboard") { terminal.getTerminal().keyboardEnhancementFlags.rawValue == 1 }
+            try await terminalWait("enhanced keyboard") { terminal.keyboardEnhancementFlags.rawValue == 1 }
             terminal.keyboardState.toggle(.shift); terminal.keyboardState.toggle(.ctrl)
             rig.record.clearReceived(); terminal.insertText("b")
             let expected = try XCTUnwrap(fixture.encodingCases.first { $0.name == "ctrl-shift-b" }).expectedHex
@@ -368,7 +390,7 @@ import Citadel
         try await withHarness { rig in
             let terminal = rig.controller.terminal
             try await rig.record.emit("\u{1b}[=\(value.flags)u")
-            try await terminalWait("native event mode") { terminal.getTerminal().keyboardEnhancementFlags.rawValue == value.flags }
+            try await terminalWait("native event mode") { terminal.keyboardEnhancementFlags.rawValue == value.flags }
             for modifier: TerminalModifiers in [.ctrl, .alt, .shift] {
                 terminal.keyboardState.toggle(modifier, lock: true)
                 rig.record.clearReceived()
@@ -389,7 +411,7 @@ import Citadel
         try await withHarness { rig in
             let terminal = rig.controller.terminal
             try await rig.record.emit("\u{1b}[=\(values.composition.flags)u")
-            try await terminalWait("native commit mode") { terminal.getTerminal().keyboardEnhancementFlags.rawValue == values.composition.flags }
+            try await terminalWait("native commit mode") { terminal.keyboardEnhancementFlags.rawValue == values.composition.flags }
             for modifier: TerminalModifiers in [.ctrl, .alt, .shift] {
                 for marked in [true, false] {
                     let value = marked ? values.composition : values.multiCharacter
@@ -468,7 +490,7 @@ private final class CompatibilityPress: UIPress {
     var controller: TerminalController { host }
     private var observingSession = true
     var renderedBytes = [UInt8]()
-    var text: String { terminalCompatibilityText(controller.terminal.getTerminal()) }
+    var text: String { terminalCompatibilityText(controller.terminal) }
     private init(record: SSHTestRecord, server: Channel, mac: DirectMacRecordV1, scene: UIWindowScene) {
         self.record = record; self.server = server
         session = DirectTerminalSession(mac: mac)

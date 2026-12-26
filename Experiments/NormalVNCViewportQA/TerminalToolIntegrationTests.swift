@@ -34,7 +34,7 @@ import SwiftTerm
             session.stop(); window.isHidden = true; window.rootViewController = nil; previous?.makeKeyAndVisible()
             try? TerminalSecretStore.remove(mac.id)
         }
-        func text() -> String { terminalCompatibilityText(controller.terminal.getTerminal()) }
+        func text() -> String { terminalCompatibilityText(controller.terminal) }
         func connect() { session.connect(username: tool, password: config.password, remember: false) }
         func focusReadyPane() async throws {
             try await wait("ready pane shell", diagnostics: text) { text().contains("MCQA>") }
@@ -49,14 +49,14 @@ import SwiftTerm
         var commandIndex = 0
         func command(_ value: String) async throws {
             commandIndex += 1
-            let paste = controller.terminal.getTerminal().bracketedPasteMode ? "\u{1b}[200~" + value + "\u{1b}[201~" : value
+            let paste = controller.terminal.terminalInputStateSnapshot()?.bracketedPasteMode == true ? "\u{1b}[200~" + value + "\u{1b}[201~" : value
             session.send(Array(paste.utf8))
             // Model pasting and then pressing Return as separate user actions.
             // Zellij 0.44.3 can drop legacy Enter when its stdin parser receives
             // Paste and Enter in one read. Echo proves the paste was handled;
             // normalize whitespace because phone-sized panes wrap commands.
             let expected = value.filter { !$0.isWhitespace }
-            try await wait(tool + " command \(commandIndex) echo before native Return (frontend \(controller.terminal.getTerminal().cols)x\(controller.terminal.getTerminal().rows))", diagnostics: text) {
+            try await wait(tool + " command \(commandIndex) echo before native Return (frontend \(controller.terminal.terminalDimensions.cols)x\(controller.terminal.terminalDimensions.rows))", diagnostics: text) {
                 text().filter { !$0.isWhitespace }.contains(expected)
             }
             controller.terminal.insertText("\n")
@@ -73,10 +73,10 @@ import SwiftTerm
         // Resize the real hosted viewport so the frontend and remote PTY
         // agree. A transport-only 100x30 request left a phone renderer using
         // its old grid and could erase a full-screen tool's visible output.
-        let columns = controller.terminal.getTerminal().cols
+        let columns = controller.terminal.terminalDimensions.cols
         window.frame = window.frame.insetBy(dx: 20, dy: 20)
         window.layoutIfNeeded(); controller.view.layoutIfNeeded()
-        try await wait("frontend resize", diagnostics: text) { controller.terminal.getTerminal().cols != columns }
+        try await wait("frontend resize", diagnostics: text) { controller.terminal.terminalDimensions.cols != columns }
         try await wait("resized tool output settles", diagnostics: text) { Date().timeIntervalSince(lastOutputAt) >= 0.25 }
         try await command("printf '%s%s\\n' 'MCQA_' 'RESIZED'")
         try await wait("output after PTY resize", diagnostics: text) { text().contains("MCQA_RESIZED") }

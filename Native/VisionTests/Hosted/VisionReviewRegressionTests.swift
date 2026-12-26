@@ -172,7 +172,7 @@ import SwiftTerm
             if kitty {
                 let mode = try XCTUnwrap(row["kittyMode"] as? [UInt8])
                 try await server.record.emit(String(decoding: mode, as: UTF8.self))
-                try await wait("Kitty reporting negotiated", { view.getTerminal().keyboardEnhancementFlags.contains(.reportEvents) })
+                try await wait("Kitty reporting negotiated", { view.keyboardEnhancementFlags.contains(.reportEvents) })
             }
             let usage = try XCTUnwrap(UIKeyboardHIDUsage(rawValue: try XCTUnwrap(row["usage"] as? Int)))
             let original = CancellationPress(CancellationKey(usage: usage, text: try XCTUnwrap(row["characters"] as? String), flags: []))
@@ -248,8 +248,8 @@ import SwiftTerm
             window.rootViewController = host; host.view.layoutIfNeeded()
             try await wait("Terminal attaches", { !self.descendants(host.view, VisionTerminalView.self).isEmpty })
             let view = try XCTUnwrap(descendants(host.view, VisionTerminalView.self).first)
-            try await wait("Terminal completes native layout", { view.window != nil && view.getTerminal().cols >= 40 && view.getTerminal().rows >= 4 })
-            let text = String(decoding: view.getTerminal().getBufferAsData(), as: UTF8.self)
+            try await wait("Terminal completes native layout", { view.window != nil && view.terminalDimensions.cols >= 40 && view.terminalDimensions.rows >= 4 })
+            let text = String(decoding: view.getBufferAsData(), as: UTF8.self)
             XCTAssertTrue(text.contains("synthetic-ready")); XCTAssertTrue(text.contains("synthetic-before-render"))
             XCTAssertEqual(output.pendingByteCount, 0)
             // The pinned SwiftTerm schedules its display cache refresh on a

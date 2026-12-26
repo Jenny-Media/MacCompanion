@@ -424,7 +424,7 @@ private final class HeldParentWrite: ChannelOutboundHandler, Sendable {
         try await wait("successful composer dismisses") { controller.presentedViewController == nil }
         XCTAssertEqual(draft.text, ""); XCTAssertEqual(record.passwordRequests, 1)
         try await record.emit("\u{1b}[?2004h")
-        try await wait("remote bracketed paste mode") { controller.terminal.getTerminal().bracketedPasteMode }
+        try await wait("remote bracketed paste mode") { controller.terminal.terminalInputStateSnapshot()?.bracketedPasteMode == true }
         controller.showTextComposer()
         try await wait("second composer sheet") { controller.presentedViewController != nil }
         draft.edit("one\r\n  two\r\n"); draft.requestSend()
@@ -1231,7 +1231,7 @@ private final class HeldParentWrite: ChannelOutboundHandler, Sendable {
             let beforeRelease = record.received.count
             terminal.pressesEnded([rejected], with: nil)
             try await Task.sleep(for: .milliseconds(650))
-            XCTAssertGreaterThan(record.received.count, beforeRelease, "An ignored key-up must not reach SwiftTerm's global repeat cancellation")
+            XCTAssertGreaterThan(record.received.count, beforeRelease, "An ignored key-up must not cancel an accepted key's repeat")
             terminal.pressesEnded([accepted], with: nil)
         }
     }
@@ -1267,7 +1267,7 @@ private final class HeldParentWrite: ChannelOutboundHandler, Sendable {
         try await record.emit("Intermediate output is visible\r\n\u{1b}[5n\u{1b}[6n\u{1b}[?u")
         try await wait { String(decoding: record.received, as: UTF8.self).contains("\u{1b}[0n") && String(decoding: record.received, as: UTF8.self).contains("R") && String(decoding: record.received, as: UTF8.self).contains("u") }
         XCTAssertTrue(session.isSendingCustomSequence)
-        XCTAssertTrue(terminalCompatibilityText(controller.terminal.getTerminal()).contains("Intermediate output is visible"))
+        XCTAssertTrue(terminalCompatibilityText(controller.terminal).contains("Intermediate output is visible"))
         XCTAssertFalse(String(decoding: record.received, as: UTF8.self).contains("should-not-interleave"))
         try await wait { finished }
         XCTAssertEqual(record.received.last, 49)

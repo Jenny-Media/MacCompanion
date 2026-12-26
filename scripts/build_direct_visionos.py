@@ -205,7 +205,7 @@ def configure_client(spec, name, args):
     shared_vnc = ['DirectMacLibraryV1', 'DirectMacIdentityV1', 'DirectMacDiscoveryV1', 'DirectCloudSyncV1',
         'DirectClientPlatformV1', 'DirectAppearanceV1', 'DirectProAccess', 'DirectRecoveryV1',
         'DirectSettingsComponents', 'VNCSessionPreferences', 'DirectQuickActionsEditor', 'DirectDesktopSSHTunnel']
-    shared_terminal = ['DirectTerminalSession', 'TerminalSecretStore', 'TerminalSSHKey', 'TerminalKeyLibrary',
+    shared_terminal = ['DirectTerminalSession', 'DirectTerminalView', 'TerminalSecretStore', 'TerminalSSHKey', 'TerminalKeyLibrary',
         'TerminalKeyInstallation', 'TerminalKeyboard', 'TerminalLoginSelection', 'TerminalIdentityGuide',
         'TerminalKeySettings', 'TerminalKeyInstallView', 'TerminalKeyboardSettings']
     target = spec['targets'][name]

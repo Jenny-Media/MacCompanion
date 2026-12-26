@@ -19,5 +19,5 @@ def prepare(derived_data: Path, *, transforms=None):
     destination = derived_data / 'Build/Products/Debug/SwiftTermBuildInfoGenerator'
     destination.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(['xcrun', '--sdk', 'macosx', 'swiftc', '-parse-as-library',
-                    str(package / 'Sources/SwiftTermBuildInfoGenerator/BuildInfoGenerator.swift'),
+                    *sorted(map(str, (package / 'Sources/SwiftTermBuildInfoGenerator').glob('*.swift'))),
                     '-o', str(destination)], check=True)

@@ -379,14 +379,14 @@ The requested Xcode 27.1 RC checks and stable Xcode 27.0 checks use separate
 SDK build and validation scratch directories. Both lanes must pass on the
 same source state; RC results alone remain provisional.
 
-SwiftTerm's pinned UIKit `pressesEnded` is public but not open. Native visionOS
-development builds admit exactly a public-to-open declaration change using
-original and adapted full-file hashes in the dependency policy. The complete
-Git/pin/origin/source tree is verified before writing, the original file mode is
-preserved, and actual adapted provenance is checked before and after compilation.
-Other platform builders retain default strict clean-checkout verification. No
-frontend implementation, package revision, authentication or wire protocol is
-changed. Distribution and actual hardware acceptance remain separate gates.
+SwiftTerm 1.99.6 exposes copied grid dimensions and terminal input state.
+The iOS and visionOS builders open the UIKit key release and cancellation
+overrides so the client can filter events by ownership. They also expose the
+existing layout method for inset changes without resetting the current PTY's
+terminal modes. The dependency policy pins both files before and after the
+access changes. The builders verify the Git tree and package origin before
+writing, preserve file modes, and verify the adapted source after compilation.
+The macOS client uses the unmodified package.
 
 ## Final physical acceptance
 
