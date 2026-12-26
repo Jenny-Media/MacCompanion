@@ -425,9 +425,11 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
             }, NotificationCenter.default.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil, queue: .main) { [weak self] _ in
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
                 MainActor.assumeIsolated {
-                    guard let self, let owner = self.viewer?.session as? DesktopProtectedSession,
-                          owner.startup.video.pictureInPicture != nil else { return }
-                    self.pause()
+                    guard let self else { return }
+                    let owner = self.viewer?.session as? DesktopProtectedSession
+                    if self.viewer?.reopeningPausedDesktop == true || owner?.startup.video.pictureInPicture != nil {
+                        self.pause()
+                    }
                 }
 #endif
             }, NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -582,6 +584,27 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
             }
         }
 
+        // A transient overlay can interrupt the opener before or after SSH
+        // authentication. Only a still-owned, unlocked return may wait. End
+        // and background entry cancel work and close the registered socket.
+        private func awaitReturnActivation(_ viewer: CompanionVNCViewer, parent: DesktopSSHSession?,
+                                           budget: Duration) async throws {
+            let deadline = ContinuousClock.now + budget
+            while true {
+                try Task.checkCancellation()
+                guard self.viewer === viewer, viewer.videoStartupCheck?() == true,
+                      parent?.isActive != false, ContinuousClock.now < deadline else { throw CancellationError() }
+                if viewer.connectionForegroundAvailable && DirectClientPlatformV1.sessionAvailable { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            if let parent {
+                guard parent.macID == mac.id, let pin = verifiedHostKey,
+                      try TerminalSecretStore.matchesTrustedHostKey(pin, id: mac.id) else {
+                    throw TerminalSecretStore.Failure.rejectedKey
+                }
+            }
+        }
+
         private func offerModeSwitch() -> ModeSwitch? {
             guard let viewer, viewer.switchingProtectedDisplayMode, viewer.connectionForegroundAvailable,
                   let video = viewer.session as? DesktopProtectedSession,
@@ -672,15 +695,25 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
             }
             let standard = CompanionVNCSession()
             viewer?.prepareConnection(with: standard)
+            let beforeForward: DirectDesktopSSHTunnel.BeforeForward?
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
 #if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA || MACCOMPANION_APP_STORE_HP
             let policy = trial?.policy
 #else
             let policy = videoPolicy
 #endif
-            if returning, let viewer {
-                DesktopProtectedLaunch.guardAutomaticReturn(standard, viewer: viewer, policy: policy)
-            }
+            if returning, let viewer, let policy {
+                DesktopProtectedLaunch.guardAutomaticReturn(standard, viewer: viewer, policy: policy) { [weak self] in
+                    guard let self, self.generation == token, !self.removed, let lease = self.accessLease,
+                          DirectMacConnections.shared.owns(lease, macID: self.mac.id) else { return false }
+                    return DirectAppLockV1.shared.canAccess && UIApplication.shared.isProtectedDataAvailable &&
+                        UIApplication.shared.applicationState != .background
+                }
+                beforeForward = { [weak self, weak viewer] parent in
+                    guard let self, let viewer else { throw CancellationError() }
+                    try await self.awaitReturnActivation(viewer, parent: parent, budget: policy.setup)
+                }
+            } else { beforeForward = nil }
             let request = DesktopProtectedLaunch.Request(viewer: viewer, policy: policy)
             let handoff = request?.policy.replacement.stagesReplacement == true ? offer : nil
             if let handoff {
@@ -689,6 +722,8 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
                 verifiedHostKey = handoff.pin
                 viewer?.finishMirrorCleanup()
             }
+#else
+            beforeForward = nil
 #endif
             work = Task { [weak self] in
                 guard let self, let viewer else {
@@ -754,6 +789,11 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
                               request.policy.eligibility() == request.selection else { throw CancellationError() }
                     }
 #endif
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                    if returning, let policy {
+                        try await awaitReturnActivation(viewer, parent: nil, budget: policy.setup)
+                    }
+#endif
                     try Task.checkCancellation()
                     guard generation == token, viewer.session === standard, previous?.running != true, viewer.connectionForegroundAvailable, DirectAppLockV1.shared.canAccess,
                           DirectClientPlatformV1.sessionAvailable else { throw CancellationError() }
@@ -781,6 +821,7 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
                         opened = try await DirectDesktopSSHTunnel.open(addresses: mac.addresses,
                             sshPort: mac.sshPort, screenSharingPort: mac.port, username: user, password: password,
                             coordinatorOwnsParent: true, macID: mac.id,
+                            beforeForward: beforeForward,
                             validateHost: { [weak self] key in
                                 guard let self else { throw CancellationError() }
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
@@ -801,6 +842,13 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
                                 self.viewer?.showConnectionProgress(message)
                             })
                     }
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                    if returning, let policy {
+                        // Inactivity can also begin while the forward is opening.
+                        do { try await awaitReturnActivation(viewer, parent: opened.session, budget: policy.setup) }
+                        catch { await opened.close(); throw error }
+                    }
+#endif
                     guard generation == token, !Task.isCancelled, viewer.connectionForegroundAvailable,
                           DirectAppLockV1.shared.canAccess, DirectClientPlatformV1.sessionAvailable else {
                         if generation == token, !Task.isCancelled, !viewer.connectionForegroundAvailable {
@@ -851,8 +899,9 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
 #else
                     let admitted = true
 #endif
-                    if let request, admitted {
-                        let candidate = DesktopProtectedLaunch(request: request, viewer: viewer, initial: standard, metrics: measurement,
+                    let selected = returning ? request?.selectingVerifiedReturn() : request
+                    if let selected, admitted {
+                        let candidate = DesktopProtectedLaunch(request: selected, viewer: viewer, initial: standard, metrics: measurement,
                             ownsConnection: { [weak self, weak viewer, weak parent = opened.session] in
                                 guard let self, let viewer, let parent else { return false }
                                 return self.generation == token && !self.removed && self.viewer === viewer &&

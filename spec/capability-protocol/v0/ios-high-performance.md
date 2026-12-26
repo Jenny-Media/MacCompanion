@@ -43,7 +43,9 @@ distributing it internally does not approve it for customer distribution.
   Use separate desktop attempt, media generation, layout and input epochs.
   Revalidate foreground, access, active owner and attempt at every delayed
   completion and just before any credential, output, input or save action.
-  Late callbacks from a retired generation have no effect.
+  The only foreground exception for a new login is an already initiated,
+  pinned SSH return during brief inactivity as defined below. Late callbacks
+  from a retired generation have no effect.
 - Preserve the ordered address, trust, approval and login rules and deadlines
   of the direct profile. Record the actual connected numeric peer while the
   socket is owned. Preserve address bytes, family and scope. Associate that
@@ -63,7 +65,8 @@ distributing it internally does not approve it for customer distribution.
   identifiers or persist it. A class label alone cannot authorize video.
 - Bind an attempt to the route class and generation. If eligibility has
   changed before the key query and access is still authorized, use the
-  untouched Standard channel. Once the query starts, stop on path change
+  untouched Standard channel. For an automatic fresh SSH return, select
+  the route after verification as described below. Once the query starts, stop on path change
   through first presentation, including during cleanup and fallback.
   Access revocation always stops. Do not redial, move the media sockets
   or start another login on a stale path. The Standard worker must
@@ -1101,11 +1104,23 @@ Only when SSH is definitively closed before reserving the new forwarded
 channel may the staged viewer use its single replacement for a fresh
 verified connection. A path change before this handoff, including during
 cleanup, is permitted. Require the original trusted host key. Hand off
-within the nine-second budget. Reevaluate eligibility on the new path
-and apply normal startup limits. Allow eligible Standard fallback on that
-same path. If the path changes again during this automatic attempt, from
-the fresh dial through first presentation, stop and require explicit retry.
-This overrides the ordinary pre-query fallback on path change.
+within the nine-second budget and apply normal startup limits. Keep the
+confirmed display intent while SSH connects. Network observations during
+the dial do not cancel it. Select the engine using the authenticated socket,
+current Wi-Fi observation and local subnet when ready to start the desktop.
+Use High Performance only with a confirmed eligible route. Otherwise use
+the untouched Standard channel over that same verified SSH parent. Standard
+does not require Wi-Fi continuity. Do not change routes or repeat login once
+the protected key query begins. Keep the existing startup checks from then on.
+
+A foreground-initiated automatic SSH return may finish authentication
+through brief inactivity, such as Control Center, while access, protected
+data and the original pin remain valid. Wait for activation before opening
+the desktop forward and again before starting Screen Sharing if interrupted
+during forwarding. Bound each wait by the startup budget. Recheck ownership,
+access, the trusted key and the same live parent on return. Do not accept
+input while inactive. Cancel on background entry during this attempt, End,
+loss of access or timeout. Never make a second SSH attempt automatically.
 Never redial on ambiguous open or close,
 after reservation, or on a login or trust failure. Preserve Main for
 Mirror and the confirmed viewport for device sizing. A second background
@@ -1337,7 +1352,8 @@ interface, the on-link prefix and a matching zone for link-local IPv6.
 Carry the original socket address including scope through control and
 media. Keep unsupported routes and ineligible requests on
 Standard. Recheck path continuity before consuming the forwarded child.
-Treat repeated equal path observations as a single observation. An actual
+Treat repeated equal path observations as a single observation. A fresh
+automatic return uses the latest observation at selection. A subsequent
 change before the key query leaves the original verified Standard channel
 available. Revoke a selected startup when its path changes. Once presented,
 a route observation alone cannot close a healthy authenticated session or

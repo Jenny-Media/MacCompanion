@@ -11,8 +11,10 @@ import Darwin
 
 @MainActor private final class DesktopOpeningInterruptionViewer: CompanionVNCViewer {
     var openingHook: (() -> Void)?
+    var verificationHook: (() -> Void)?
     override func showConnectionProgress(_ message: String) {
         super.showConnectionProgress(message)
+        if message == "Verifying SSH server…", let hook = verificationHook { verificationHook = nil; hook() }
         if message == "Opening encrypted connection…", let hook = openingHook { openingHook = nil; hook() }
     }
 }
@@ -835,6 +837,7 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
         let preActivationDecode, freshInlineReceipt, releaseStillPending: String
         let idleSSHClosedBeforeReservation, forwardAlreadyReserved, secondInterruption: String
         let changedPathBeforeIdleRedial, changedPathDuringIdleRedial, changedHostKeyDuringIdleRedial: String
+        let inactiveDuringIdleRedial, backgroundDuringIdleRedial, revokedDuringIdleRedial: String
         let silentPiPAudioSession: String
         let freshLoginSaveCount: Int
     }
@@ -874,27 +877,45 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
 
     func testIdleRedialAcceptsEarlierPathChangeAndRechecksTrust() async throws {
         let rules = try returnRules()
+        XCTAssertEqual(rules.changedPathBeforeIdleRedial, "oneVerifiedDial")
+        XCTAssertEqual(rules.changedPathDuringIdleRedial, "reevaluateRoute")
+        XCTAssertEqual(rules.changedHostKeyDuringIdleRedial, "reject")
+        for scenario in [IdleReturn.normal, .newRoute, .wrongKey] { try await checkIdleRedial(scenario) }
+    }
+
+    func testIdleRedialHoldsSSHUntilActiveAndCancelsOnRevocation() async throws {
+        let rules = try returnRules()
+        XCTAssertEqual(rules.inactiveDuringIdleRedial, "holdVerifiedSSH")
+        XCTAssertEqual(rules.backgroundDuringIdleRedial, "explicitRetry")
+        XCTAssertEqual(rules.revokedDuringIdleRedial, "cancel")
+        for scenario in [IdleReturn.inactive, .background, .revoked, .end] { try await checkIdleRedial(scenario) }
+    }
+
+    private enum IdleReturn: String {
+        case normal, newRoute, wrongKey, inactive, background, revoked, end
+        var interrupts: Bool { [.inactive, .background, .revoked, .end].contains(self) }
+        var recovers: Bool { [.normal, .newRoute, .inactive].contains(self) }
+    }
+
+    private func checkIdleRedial(_ scenario: IdleReturn) async throws {
         let server = DesktopSSHServer(.rfb)
         try await server.start()
-        do {
-            for scenario in [rules.changedPathBeforeIdleRedial, rules.changedPathDuringIdleRedial,
-                             rules.changedHostKeyDuringIdleRedial] {
-                try await checkIdleRedial(server, expected: scenario)
-            }
-        } catch { try? await server.close(); throw error }
+        do { try await checkIdleRedial(server, scenario: scenario) }
+        catch { try? await server.close(); throw error }
         try await server.close()
     }
 
-    private func checkIdleRedial(_ server: DesktopSSHServer, expected: String) async throws {
+    private func checkIdleRedial(_ server: DesktopSSHServer, scenario: IdleReturn) async throws {
         let mac = try DirectMacRecordV1.normalized(name: "Synthetic return", addresses: ["127.0.0.1"],
                                                    port: server.screenPort, sshPort: server.port)
-        let pin = expected == "reject" ? String(openSSHPublicKey: NIOSSHPrivateKey(ed25519Key: .init()).publicKey)
+        let pin = scenario == .wrongKey ? String(openSSHPublicKey: NIOSSHPrivateKey(ed25519Key: .init()).publicKey)
             : server.hostKey
         try TerminalSecretStore.approveHostKey(pin, id: mac.id)
         defer { try? TerminalSecretStore.remove(mac.id) }
         let state = LaunchState()
         let policy = DesktopProtectedLaunch.Policy.phoneTrial {
-            .init(enabled: true, desktop: .mirror, network: state.network, testedDevice: true,
+            guard state.allowed else { return nil }
+            return .init(enabled: true, desktop: .mirror, network: state.network, testedDevice: true,
                   decoderAvailable: true, pathGeneration: state.pathGeneration)
         }
         let peer = try SocketAddress(ipAddress: "192.168.1.20", port: 22)
@@ -905,7 +926,7 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
         let owner = HighPerformanceStartup.Owner(parent: UUID(), mac: mac.id, attempt: UUID(), account: "synthetic")
         let old = DesktopProtectedSession(startup: HighPerformanceStartup(owner: owner, route: route,
                                                                         currentOwner: { owner }))
-        let viewer = HostedVideoViewer(), coordinator = VNCRemoteDesktopView.Coordinator(mac: mac)
+        let viewer = DesktopOpeningInterruptionViewer(), coordinator = VNCRemoteDesktopView.Coordinator(mac: mac)
         defer { viewer.stop(); coordinator.disconnect(); coordinator.stopObserving() }
         viewer.preventsAutomaticConnection = true
         viewer.savedUsername = owner.account
@@ -920,18 +941,35 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
         viewer.setValue(CompanionVNCRecoveryPhase.replacing.rawValue, forKey: "recoveryPhase")
         coordinator.viewer = viewer
         coordinator.videoPolicy = policy
-        let logins = server.record.count("auth"), forwards = server.record.count("forward")
+        if scenario.interrupts {
+            // Real loopback SSH, with the same viewer event that Control Center
+            // sends before the authentication challenge can complete.
+            viewer.verificationHook = { [weak viewer] in viewer?.becameInactive() }
+        }
+        viewer.openingHook = { state.ready += 1 }
         viewer.disconnectHandler = { MainActor.assumeIsolated { coordinator.disconnect() } }
         viewer.connectHandler = { [weak viewer] user, password, remember in
             MainActor.assumeIsolated {
                 state.starts += 1
+                if scenario == .newRoute {
+                    state.network = .untested
+                    state.pathGeneration = nil
+                }
                 coordinator.connect(user: user, password: password, remember: remember)
                 let pending = viewer?.session as? CompanionVNCSession
                 XCTAssertEqual(pending?.authorizeFallbackLogin?(), true)
-                if expected == "explicitRetry" {
+                if scenario == .newRoute {
+                    let intent = DesktopProtectedLaunch.Request(viewer: viewer, policy: policy)
+                    XCTAssertNotNil(intent)
+                    XCTAssertNil(intent?.selectingVerifiedReturn())
+                    state.network = .validatedLAN
                     state.pathGeneration = UUID()
-                    XCTAssertEqual(pending?.authorizeFallbackLogin?(), false)
-                    XCTAssertEqual(viewer?.validateVideoStartup(), false)
+                    XCTAssertEqual(intent?.selectingVerifiedReturn()?.selection.pathGeneration, state.pathGeneration)
+                    XCTAssertEqual(viewer?.validateVideoStartup(), true)
+                    state.network = .untested
+                    state.pathGeneration = nil
+                    XCTAssertNil(intent?.selectingVerifiedReturn())
+                    XCTAssertEqual(viewer?.validateVideoStartup(), true)
                 }
             }
         }
@@ -942,21 +980,46 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
         old.pendingReturn = recovery
         recovery.begin(after: Task { @MainActor in state.pathGeneration = UUID(); return true }, password: "synthetic-only")
         try await wait("Change during cleanup permits one fresh dial") { state.starts == 1 }
-        switch expected {
-        case "oneVerifiedDial":
+        if scenario.interrupts {
+            try await wait("SSH finished while inactive") { state.ready == 1 }
+            try await Task.sleep(for: .milliseconds(140))
+            let clients = try await server.activeClients()
+            XCTAssertEqual(clients, 1)
+            XCTAssertFalse(viewer.connectionForegroundAvailable)
+            XCTAssertEqual(server.record.count("auth"), 1)
+            XCTAssertEqual(server.record.count("forward"), 0)
+            XCTAssertFalse(viewer.session.desktopFrameReady)
+            switch scenario {
+            case .inactive:
+                state.pathGeneration = UUID()
+                viewer.foregrounded()
+            case .background: await viewer.background()
+            case .revoked: state.allowed = false
+            case .end: coordinator.endSession()
+            default: XCTFail("Unexpected interruption")
+            }
+            if !scenario.recovers {
+                for _ in 0..<100 {
+                    if try await server.activeClients() == 0 { break }
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                let remaining = try await server.activeClients()
+                XCTAssertEqual(remaining, 0, scenario.rawValue)
+                viewer.foregrounded()
+                try await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        if scenario == .wrongKey {
+            try await wait("Reject a changed key before authentication") { viewer.identityVerificationGuide != nil }
+        } else if scenario.recovers {
             try await wait("Fresh Standard picture over verified loopback SSH") { viewer.session.desktopFrameReady }
             XCTAssertNil(viewer.videoStartupCheck)
-        case "reject":
-            try await wait("Reject a changed key before authentication") { viewer.identityVerificationGuide != nil }
-        case "explicitRetry":
-            XCTAssertFalse(viewer.reopeningPausedDesktop)
-            XCTAssertNil(viewer.videoStartupCheck)
-        default: XCTFail("Unknown return decision")
         }
         XCTAssertEqual(state.starts, 1)
         XCTAssertEqual(try TerminalSecretStore.hostKey(mac.id), pin)
-        XCTAssertEqual(server.record.count("auth") - logins, expected == "oneVerifiedDial" ? 1 : 0)
-        XCTAssertEqual(server.record.count("forward") - forwards, expected == "oneVerifiedDial" ? 1 : 0)
+        XCTAssertEqual(server.record.count("tcp"), 1)
+        XCTAssertEqual(server.record.count("auth"), scenario == .wrongKey ? 0 : 1)
+        XCTAssertEqual(server.record.count("forward"), scenario.recovers ? 1 : 0)
     }
 
     func testReturnClassifiesOnlyCurrentIdleLossBeforeForward() async throws {

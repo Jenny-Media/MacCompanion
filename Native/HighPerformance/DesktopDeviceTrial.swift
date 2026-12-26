@@ -3,13 +3,30 @@ import Foundation
 
 /// Scoped to this attempt. An observation is not necessarily a replacement.
 struct DesktopTrialPath<Path: Equatable> {
-    private var initial: Path?
+    private var latest: Path?
+    private var selectingReturn: Bool
+    private(set) var generation: UUID?
     private(set) var changed = false
 
+    init(automaticReturn: Bool = false) {
+        selectingReturn = automaticReturn
+        generation = automaticReturn ? nil : UUID()
+    }
+
     mutating func observe(_ path: Path) {
-        if let initial {
-            if initial != path { changed = true }
-        } else { initial = path }
+        guard latest != path else { return }
+        if selectingReturn {
+            // No media route has been chosen for the fresh SSH connection.
+            generation = UUID()
+        } else if latest != nil {
+            changed = true
+            generation = nil
+        }
+        latest = path
+    }
+
+    mutating func freezeForSelection() {
+        selectingReturn = false
     }
 }
 
@@ -81,11 +98,11 @@ import Network
     // A second monitor would have no baseline while the child opens.
     @MainActor final class PathObservation {
         private let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
-        let generation = UUID()
         private(set) var wifi: Bool?
-        private(set) var observedPath = DesktopTrialPath<NWPath>()
+        private(set) var observedPath: DesktopTrialPath<NWPath>
 
         init(viewer: CompanionVNCViewer) {
+            observedPath = .init(automaticReturn: viewer.reopeningPausedDesktop)
             monitor.pathUpdateHandler = { [weak self, weak viewer] path in
                 MainActor.assumeIsolated {
                     guard let self else { return }
@@ -99,6 +116,8 @@ import Network
             }
             monitor.start(queue: .main)
         }
+
+        func freezeForSelection() { observedPath.freezeForSelection() }
 
         deinit { monitor.cancel() }
     }
@@ -136,11 +155,12 @@ import Network
     func didVerifyHost(for mac: UUID) { rule.didVerifyHost(for: mac) }
 
     func admit(_ parent: DesktopSSHSession) throws -> Bool {
+        path.freezeForSelection()
         let wifi = path.wifi, observedPath = path.observedPath
         let source = parent.trialLocalAddress
         let ports = parent.screenSharingPort == 5900 && parent.peer.port == 22
         let local = source.map { Self.onSubnet(peer: parent.peer, source: $0) } ?? false
-        switch rule.select(owner: parent.macID, active: parent.isActive, wifi: wifi == true,
+        switch rule.select(owner: parent.macID, active: parent.isActive, wifi: wifi == true && observedPath.generation != nil,
                            local: ports && local, changed: observedPath.changed) {
         case .stop: throw CancellationError()
         case .standard:
@@ -195,9 +215,9 @@ import Network
         .phoneTrial { [self] in
             // nil revokes access even on a presented connection. A changed
             // route excludes new work but leaves a healthy bound stream intact.
-            let changed = path.observedPath.changed
-            return .init(enabled: true, desktop: desktop, network: changed ? .untested : .validatedLAN,
-                         testedDevice: true, decoderAvailable: true, pathGeneration: changed ? nil : path.generation)
+            let generation = path.observedPath.generation
+            return .init(enabled: true, desktop: desktop, network: generation == nil ? .untested : .validatedLAN,
+                         testedDevice: true, decoderAvailable: true, pathGeneration: generation)
         }
     }
 

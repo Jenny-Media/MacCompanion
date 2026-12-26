@@ -38,12 +38,13 @@ import UIKit
         let preset: Int
         let layout: HighPerformanceLayout
         let policy: Policy
-        let selection: HighPerformanceRoute.Eligibility
+        private(set) var selection: HighPerformanceRoute.Eligibility
         let resizingVirtual: Bool
 
         init?(viewer: CompanionVNCViewer?, policy: Policy?) {
             guard let policy, let viewer, !viewer.inputOnly,
-                  let conditions = policy.eligibility(), conditions.admitsVideo else { return nil }
+                  let conditions = policy.eligibility(),
+                  conditions.admitsVideo || viewer.reopeningPausedDesktop else { return nil }
             preset = viewer.freshVideoPreset
             resizingVirtual = viewer.restartingProtectedVirtualDisplay
             let session = viewer.session
@@ -60,6 +61,16 @@ import UIKit
             }
             self.policy = policy
             selection = conditions
+        }
+
+        // The viewer exposes the confirmed preset and viewport only during
+        // connectHandler. Keep those frozen while SSH resolves the actual peer.
+        func selectingVerifiedReturn() -> Self? {
+            guard let current = policy.eligibility(), current.desktop == selection.desktop,
+                  current.admitsVideo else { return nil }
+            var updated = self
+            updated.selection = current
+            return updated
         }
     }
 
@@ -225,15 +236,15 @@ import UIKit
         return request.layout.matchesTarget(size) && request.layout.matchesTarget(session.startup.layout)
     }
 
-    /// An idle SSH loss permits a fresh path, even when the previous one
-    /// changed during cleanup. Keep this observation until first presentation,
-    /// including when the new path qualifies only for Standard.
+    /// Until the key query, the return belongs to the verified SSH attempt.
+    /// A Standard connection over that tunnel does not require Wi-Fi.
     static func guardAutomaticReturn(_ standard: CompanionVNCSession, viewer: CompanionVNCViewer,
-                                     policy: Policy?) {
-        let selection = policy?.eligibility()
+                                     policy: Policy?, authorized: @escaping @MainActor () -> Bool) {
+        let desktop = policy?.eligibility()?.desktop
         viewer.videoStartupCheck = { [weak viewer, weak standard] in
-            guard let viewer, let standard, viewer.session === standard, let selection else { return false }
-            return policy?.eligibility() == selection
+            guard let viewer, let standard, viewer.session === standard, viewer.reopeningPausedDesktop,
+                  let desktop, policy?.eligibility()?.desktop == desktop else { return false }
+            return authorized()
         }
         guardStandardLogin(standard, viewer: viewer)
     }

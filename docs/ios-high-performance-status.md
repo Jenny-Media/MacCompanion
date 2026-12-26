@@ -116,7 +116,7 @@ the local speakers keep working, input aligns at different scales and
 switching back releases the previous desktop.
 
 The [trial rule tests](../Experiments/HighPerformanceRouteProbe/Tests/DeviceTrialRules.swift)
-cover 55 indexed decisions including both device families, all presets,
+cover 59 indexed decisions including both device families, all presets,
 scoped IPv6, changed addresses, mismatched interfaces and per-attempt proof. The device
 builder rejected ten malformed configurations. Run the checks with a
 scratch directory in `$W` and stable Xcode.
@@ -1692,9 +1692,16 @@ If SSH has closed before that query, the coordinator can start one fresh
 connection using the original trusted host key and the current session login.
 It checks access, ownership, account, protected data and foreground state
 before handing off. The normal opener applies its own time limits, resolves
-addresses again and takes a fresh path snapshot. This allows a network
-change during cleanup. Another path change before the first picture
-requires explicit retry, including when opening Standard. A
+addresses again and selects the engine on the route SSH actually reached.
+Network changes during cleanup or the fresh SSH dial are allowed. High
+Performance requires current on-link Wi-Fi evidence. Otherwise Standard
+uses the verified tunnel. After the protected key query starts, the
+normal continuity rules apply.
+
+During a brief interruption such as Control Center, the fresh SSH login
+may finish. Keep the verified parent while waiting for activation before
+starting Screen Sharing. End, access loss, background entry during the
+new dial or expiry of the startup budget cancels the attempt. A
 rejected key or login, interrupted release or changed owner cannot trigger
 this handoff. Only an idle parent lost before channel reservation permits
 a new dial. A fresh SSH connection does not restore pending file reads.

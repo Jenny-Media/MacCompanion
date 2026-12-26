@@ -10,6 +10,7 @@ import Foundation
         let device: Rule.Device?
         let decoder, verified, active, wifi, pathChanged, mirror: Bool?
         let pathUpdates: [Int]?
+        let automaticReturn: Bool?
         let preset, ssh, screen, prefix: Int?
         let scope, interface: UInt32?
         let source, peer, interfaceAddress, owner: String?
@@ -47,9 +48,10 @@ import Foundation
         for bit in 0..<prefix { mask[bit / 8] |= 0x80 >> (bit % 8) }
         let local = Rule.onLink(peer: peer, source: source, address: address, mask: mask,
                                 zone: item.scope ?? 0, interface: item.interface ?? 5)
-        var path = DesktopTrialPath<Int>()
+        var path = DesktopTrialPath<Int>(automaticReturn: item.automaticReturn == true)
         for update in item.pathUpdates ?? [] { path.observe(update) }
-        return rule.select(owner: owner, active: item.active ?? true, wifi: item.wifi ?? true,
+        path.freezeForSelection()
+        return rule.select(owner: owner, active: item.active ?? true, wifi: (item.wifi ?? true) && path.generation != nil,
                            local: local, changed: path.changed || item.pathChanged == true)
     }
 
@@ -66,8 +68,19 @@ import Foundation
         precondition(entries.count == 1)
         let profile = try decoder.decode(Profile.self, from: Data(contentsOf: folder.appendingPathComponent(entries[0].path)))
         let cases = profile.deviceTrial
-        precondition(profile.defaultAdmission.isEmpty && cases.count == 55 && Set(cases.map(\.name)).count == cases.count)
+        precondition(profile.defaultAdmission.isEmpty && cases.count == 59 && Set(cases.map(\.name)).count == cases.count)
         for item in cases { precondition(check(item).rawValue == item.expected, item.name) }
+        var path = DesktopTrialPath<Int>(automaticReturn: true)
+        precondition(path.generation == nil)
+        path.observe(1)
+        let first = path.generation
+        path.observe(1)
+        precondition(first != nil && path.generation == first)
+        path.observe(2)
+        precondition(path.generation != nil && path.generation != first && !path.changed)
+        path.freezeForSelection()
+        path.observe(1)
+        precondition(path.changed && path.generation == nil)
         // A proof cannot move between two launches of the very same saved Mac.
         let id = UUID()
         var verified = Rule(selectedMac: id)
