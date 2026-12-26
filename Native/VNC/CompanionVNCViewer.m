@@ -889,7 +889,15 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     }
     [self start];
 }
+- (BOOL)resumingDesktop {
+    // Explicit display changes also use Replacing. Only a background return
+    // can replace the desktop without a handoff or reopen it on fresh SSH.
+    return !self.inputOnly && (self.checkingResume ||
+        (self.recoveryPhase == CompanionVNCRecoveryPhaseReplacing &&
+         (!self.displayHandoff.active || self.displayHandoff.automaticReturn)));
+}
 - (NSString *)connectionProgressMessage {
+    if (self.resumingDesktop) return @"Resuming desktop…";
     if (self.displayHandoff.active && self.displayHandoff.fallbackFromPreset) return @"Connecting with a supported desktop size…";
     if (self.displayHandoff.active && self.displayHandoff.fullRestart) return @"Switching display mode…";
     return self.inputOnly ? @"Connecting to Trackpad & Keyboard…" : @"Connecting to Screen Sharing…";
@@ -1169,7 +1177,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
                 }
                 [strong finishDisplayModeAttemptWithFailure:failure]; return;
             } else {
-                strong.status.text = [strong connectionProgressMessage]; strong.status.hidden = NO;
+                strong.status.text = [strong connectionProgressMessage];
+                if (!strong.resumingDesktop) strong.status.hidden = NO;
                 [strong updateConnectionChrome];
             }
             [strong reportDiagnostics:stats]; return;
@@ -1223,7 +1232,10 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
             [strong.credentialState authenticated]; [strong renderCredentialForm];
         }
         if (connected || !running) { strong.connect.enabled = YES; strong.starting = NO; }
-        strong.login.hidden = connected || (running && strong.login.hidden);
+        // A disconnect during the refresh can still recover automatically.
+        // Keep the viewer in place until login or failure UI is needed.
+        if (connected) strong.login.hidden = YES;
+        else if (!running && !strong.resumingDesktop) strong.login.hidden = NO;
         [strong.connect setTitle:@"Connect" forState:UIControlStateNormal];
         UIApplication.sharedApplication.idleTimerDisabled = running;
         if (!running) {
@@ -1340,14 +1352,19 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 #endif
     if (!sameParent) [self.connectionProgress beginWaitingForDisplays:self.mirrorRetirementDelay > 0];
     self.connectionProgress.submittedUsername = self.attemptUsername;
-    if (self.hasDesktopContent) [self scheduleResumeIndicator:self.displayHandoff.active && self.displayHandoff.fullRestart
-        ? [self connectionProgressMessage] : @"Reconnecting…"];
+    // The foreground transition owns one delayed indicator. Replacing the
+    // connection must not restart its timer or hide an already visible pill.
+    BOOL returning = self.resumingDesktop;
+    if (!returning && (self.hasDesktopContent || sameParent))
+        [self scheduleResumeIndicator:self.displayHandoff.active && self.displayHandoff.fullRestart
+            ? [self connectionProgressMessage] : @"Reconnecting…"];
     if (self.sessionPhaseHandler) self.sessionPhaseHandler(@"reconnecting");
     [self.view endEditing:YES]; [self.loginScroll endEditing:YES]; self.status.text = [self connectionProgressMessage];
-    self.connect.enabled = NO; self.progressLabel.text = @"Contacting Mac…"; self.status.hidden = YES; [self updateConnectionChrome];
+    self.connect.enabled = NO; self.progressLabel.text = returning ? self.status.text : @"Contacting Mac…";
+    if (!returning) self.status.hidden = YES;
+    [self updateConnectionChrome];
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
     if (sameParent) {
-        [self scheduleResumeIndicator:@"Reconnecting…"];
         [(id<CompanionDesktopVideoRecovery>)self.session replaceInViewer:self
             username:login[@"username"] password:login[@"password"]];
         return;
@@ -1521,7 +1538,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         [self.loginNotice addArrangedSubview:controller.view];
         self.loginNotice.hidden = NO;
     }
-    [controller didMoveToParentViewController:parent]; self.progressLabel.text = @""; self.status.hidden = YES;
+    [controller didMoveToParentViewController:parent]; self.progressLabel.text = @"";
+    self.statusGeneration++; self.status.hidden = YES;
     [self updateConnectionChrome];
 }
 - (void)editRecoveryLogin { [self finishCredentialSession]; [self clearRecovery]; self.login.hidden = NO; self.starting = NO; [self updateConnectionChrome]; [self.username becomeFirstResponder]; }
@@ -1581,9 +1599,11 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (void)showConnectionProgress:(NSString *)message {
     if (!self.starting || self.exited) return;
     [self.connectionProgress recordTransportMessage:message];
-    if (self.displayHandoff.active && self.displayHandoff.fullRestart) message = [self connectionProgressMessage];
-    self.progressLabel.text = self.displayHandoff.active && self.displayHandoff.fullRestart ? message : @"Connecting…";
-    if (self.displayHandoff.active) { self.statusGeneration++; self.status.text = message; self.status.hidden = NO; }
+    BOOL returning = self.resumingDesktop;
+    BOOL displayRestart = self.displayHandoff.active && self.displayHandoff.fullRestart;
+    if (returning || displayRestart) message = [self connectionProgressMessage];
+    self.progressLabel.text = returning || displayRestart ? message : @"Connecting…";
+    if (self.displayHandoff.active && !returning) { self.statusGeneration++; self.status.text = message; self.status.hidden = NO; }
     [self updateConnectionChrome];
 }
 - (void)showConnectionFailure { [self showConnectionFailureStage:0]; }
@@ -1790,7 +1810,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     }
     if (self.recoveryPhase != CompanionVNCRecoveryPhaseBackgroundResumable) { [self updateRemoteKeyAvailability]; return; }
     [self advanceRecoveryTo:CompanionVNCRecoveryPhaseProbing];
-    self.status.hidden = YES; [self scheduleResumeIndicator:self.inputOnly ? @"Resuming Trackpad & Keyboard…" : @"Updating desktop…"]; self.image.alpha = 1;
+    [self scheduleResumeIndicator:self.inputOnly ? @"Resuming Trackpad & Keyboard…" : [self connectionProgressMessage]];
+    self.image.alpha = 1;
     if (self.backgroundRetiredVirtualSource == self.session || !self.session.running) {
         [self reconnectAfterFailedResume]; return;
     }
@@ -3295,7 +3316,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
             __weak typeof(self) weak = self;
             UIViewController *content = self.loginPanelContent;
             if (progress) {
-                self.loginProgressContent = [DirectConnectionBridge updateProgress:self.loginProgressContent name:self.macName ?: @"Mac" inputOnly:self.inputOnly desktopSize:self.displayHandoff.active ? self.displayHandoff.targetPreset : self.restoredDesktopSizePreset message:self.displayHandoff.fullRestart ? @"Switching display mode…" : @"Connecting…" progress:self.connectionProgress addresses:self.connectionAddresses ?: @[] sshPort:self.sshPort ?: 22 screenSharingPort:self.servicePort ?: 5900 cancel:^{ [weak showMacs]; } heightChanged:^(CGFloat height) {
+                NSString *message = self.resumingDesktop ? [self connectionProgressMessage] :
+                    (self.displayHandoff.fullRestart ? @"Switching display mode…" : @"Connecting…");
+                self.loginProgressContent = [DirectConnectionBridge updateProgress:self.loginProgressContent name:self.macName ?: @"Mac" inputOnly:self.inputOnly desktopSize:self.displayHandoff.active ? self.displayHandoff.targetPreset : self.restoredDesktopSizePreset message:message progress:self.connectionProgress addresses:self.connectionAddresses ?: @[] sshPort:self.sshPort ?: 22 screenSharingPort:self.servicePort ?: 5900 cancel:^{ [weak showMacs]; } heightChanged:^(CGFloat height) {
                     if (weak.starting || (weak.session.running && !weak.hasDesktopContent)) {
                         weak.loginProgressHeight = height;
                         [weak.connectionPanelHost setContentHeight:height owner:weak.loginPanelOwner];

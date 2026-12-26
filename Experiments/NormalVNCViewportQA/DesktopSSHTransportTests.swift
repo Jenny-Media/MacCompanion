@@ -5110,6 +5110,12 @@ extension DesktopSSHTransportTests {
         }
         if name != "resumeBeforeCleanup" { viewer.foregrounded() }
         viewer.foregrounded()
+        if name == "resumeProtected" {
+            let status = try XCTUnwrap(viewer.value(forKey: "status") as? UILabel)
+            XCTAssertEqual(status.text, "Resuming desktop…")
+            XCTAssertTrue(status.isHidden)
+            XCTAssertFalse(viewer.controlsInputAvailable())
+        }
         if !restoration.ready {
             try await wait("Wait for independent display restoration") { checks == 1 || ends > 0 }
             XCTAssertEqual(checks, 1, name)

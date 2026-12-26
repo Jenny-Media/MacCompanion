@@ -117,8 +117,17 @@ import UIKit
             }
             XCTAssertTrue(viewer.restartPausedDesktop(session, retire: {}))
             XCTAssertTrue(viewer.reopeningPausedDesktop)
+            let status = try XCTUnwrap(viewer.value(forKey: "status") as? UILabel)
+            viewer.showConnectionProgress("Opening encrypted connection…")
+            XCTAssertEqual(status.text, "Resuming desktop…")
+            XCTAssertTrue(status.isHidden, "A fresh SSH dial must not bypass the resume indicator delay")
             XCTAssertEqual(viewer.requestedVirtualDesktopSizePreset, pending)
-            XCTAssertEqual(viewer.value(forKeyPath: "displayHandoff.targetPreset") as? Int, preset)
+            // Device Portrait is iPhone-only. A restored portrait request on
+            // iPad falls back to Balanced when no verified size is available.
+            let portraitFallback = preset == Int(CompanionVNCDesktopPortrait) && UIDevice.current.userInterfaceIdiom != .phone
+            XCTAssertEqual(viewer.value(forKeyPath: "displayHandoff.targetPreset") as? Int,
+                           portraitFallback ? Int(CompanionVNCDesktopBalanced) : preset)
+            XCTAssertEqual(viewer.value(forKeyPath: "displayHandoff.fallbackFromPreset") as? Int, portraitFallback ? preset : 0)
             if preset == 0 {
                 XCTAssertNil(viewer.restoredDisplayID)
                 let target = viewer.value(forKeyPath: "displayHandoff.monitorTarget") as? [String: Bool]

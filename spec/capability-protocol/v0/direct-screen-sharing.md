@@ -265,8 +265,12 @@ old relative zoom/center apply only to matching selected-crop pixel dimensions,
 including when the overall framebuffer is unchanged. Moving a same-sized crop
 to a new origin preserves relative zoom and normalized center. Restoration feedback is a
 compact indeterminate indicator delayed 1000 ms, cancelled on readiness or exit.
+During automatic desktop return, show “Resuming desktop…” after that delay.
+Keep the same feedback and delay across a refresh, a replacement desktop and
+a fresh SSH dial. Explicit display changes keep their own progress messages.
 A retained-owner refresh keeps cached pixels at full opacity and remains paused
-until fresh readiness evidence; only a replacement dial announces Reconnecting.
+until fresh readiness evidence. Only a replacement dial publishes the
+Reconnecting phase to the Live Activity.
 A manual retry remains available after the automatic attempt fails.
 Returning to My Macs permanently retires that viewer. Late native frame, cursor
 and status callbacks cannot revive a stopped or replaced connection.
