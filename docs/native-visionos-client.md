@@ -68,7 +68,7 @@ entitlement delivery and distribution remain separate acceptance checks.
 The provisional deployment floor is visionOS 26.0; current automated runtime
 checks use visionOS 27 with stable Xcode 27.0 (27A266a). The supported floor must
 be exercised before release. Dependencies retain the existing exact source pins:
-LibVNCClient 0.9.15, OpenSSL 3.5.8, the recorded Citadel patch set and SwiftTerm.
+LibVNCClient 0.9.15, OpenSSL 3.5.10, the recorded Citadel patch set and SwiftTerm.
 No dependency source was changed to obtain visionOS support. Existing GPL and
 Apple distribution/corresponding-source gates remain open.
 
@@ -78,7 +78,7 @@ OpenSSL archive, with output outside the repository:
 ```sh
 python3 scripts/build_direct_visionos.py \
   --source /path/to/pinned-libvncserver \
-  --openssl-archive /path/to/openssl-3.5.8.tar.gz \
+  --openssl-archive /path/to/openssl-3.5.10.tar.gz \
   --output /private/tmp/maccompanion-visionos-sim \
   --sdk xrsimulator
 ```

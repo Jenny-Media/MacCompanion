@@ -11,7 +11,7 @@ development dependency policy:
 ```sh
 python3 scripts/build_direct_visionos.py --probe --sdk xrsimulator \
   --source /absolute/path/to/clean/pinned/libvncserver \
-  --openssl-archive /absolute/path/to/openssl-3.5.8.tar.gz \
+  --openssl-archive /absolute/path/to/openssl-3.5.10.tar.gz \
   --output /private/tmp/maccompanion-visionos-probe-sim
 ```
 
