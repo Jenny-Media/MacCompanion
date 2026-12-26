@@ -11,7 +11,6 @@ import shutil
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-BETA = 'ce98a221bf210287121cfff36dde0fba1a613a75'
 BASELINE = 'e0254635377d8941411294b0329527d9056825a8'
 parser = argparse.ArgumentParser()
 parser.add_argument('--output', type=Path, required=True)
@@ -153,11 +152,15 @@ if args.compile_only:
         del settings[key]
     settings['CODE_SIGNING_ALLOWED'] = 'NO'
     settings['SWIFT_ACTIVE_COMPILATION_CONDITIONS'] += ' HP_ROUTE_COMPILE_ONLY'
+from prepare_candidate import lockfile
+engine_pins = json.loads(lockfile((engine / 'Package.swift').read_bytes()))['pins']
+client_pins = json.loads((native / 'Terminal/Package.resolved').read_bytes())['pins']
+versions = {pin['identity']: pin['state'].get('version') for pin in client_pins}
 spec = dict(name='HPRoute',packages={
     'Engine':{'path':'Engine'},
     'Citadel':{'path':str(native / 'Dependencies/Citadel')},
-    'swift-nio':{'url':'https://github.com/apple/swift-nio.git','exactVersion':'2.103.0'},
-    'swift-nio-ssh':{'url':'https://github.com/Wellz26/swift-nio-ssh.git','exactVersion':'0.3.7'}
+    'swift-nio':{'url':'https://github.com/apple/swift-nio.git','exactVersion':versions['swift-nio']},
+    'swift-nio-ssh':{'url':'https://github.com/Wellz26/swift-nio-ssh.git','exactVersion':versions['swift-nio-ssh']}
 },targets={'HPRoute':{
     'type':'application','platform':'iOS','deploymentTarget':'18.0',
     'sources':[{'path':'App'}] + [{'path':str(p)} for p in sorted((HERE / 'Sources').glob('*.swift'))],
@@ -170,7 +173,9 @@ spec = dict(name='HPRoute',packages={
 subprocess.run(['xcodegen','generate','--spec','project.json'],cwd=out,check=True)
 lock = out / 'HPRoute.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved'
 lock.parent.mkdir(exist_ok=True, parents=True)
-pins = json.loads(subprocess.check_output(['git','show',BETA +
-    ':Native/iOSCloud/MacCompanionCloud.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved'],cwd=ROOT))
-pins['pins'] = [p for p in pins['pins'] if p['identity'] != 'swiftterm']
-lock.write_text(json.dumps(pins,indent=2))
+# Keep the probe on the same SSH and BigInt revisions as the direct client.
+pins = {pin['identity']: pin for pin in engine_pins}
+for pin in client_pins:
+    if pin['identity'] in {'swift-asn1', 'swift-crypto', 'swift-log', 'swift-nio-ssh'}:
+        pins[pin['identity']] = pin
+lock.write_text(json.dumps({'pins': [pins[key] for key in sorted(pins)], 'version': 2}, indent=2))

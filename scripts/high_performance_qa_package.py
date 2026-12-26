@@ -23,7 +23,7 @@ let package = Package(
         .library(name: "RFBTransport", targets: ["RFBTransport"]),
         .library(name: "RFBRendering", targets: ["RFBRendering"])
     ],
-    dependencies: [.package(url: "https://github.com/attaswift/BigInt.git", exact: "5.7.0")],
+    dependencies: [.package(url: "https://github.com/attaswift/BigInt.git", exact: "6.0.1")],
     targets: [
         .target(name: "RFBProtocol", linkerSettings: [.linkedLibrary("z")]),
         .target(name: "RFBTransport", dependencies: ["RFBProtocol", "BigInt"],

@@ -1,8 +1,385 @@
+diff --git a/Sources/RFBRendering/Video/HEVCDecoder.swift b/Sources/RFBRendering/Video/HEVCDecoder.swift
+index 61b5783..4813c37 100644
+--- a/Sources/RFBRendering/Video/HEVCDecoder.swift
++++ b/Sources/RFBRendering/Video/HEVCDecoder.swift
+@@ -35,6 +35,11 @@ public enum HEVCDecoderError: Error, Sendable, LocalizedError {
+     }
+ }
+
++public enum InitialSessionFailure: Error, Sendable {
++    case unavailable(width: Int32, height: Int32)
++    case other
++}
++
+ /// Decodes HEVC (H.265) NAL units using the public VideoToolbox API.
+ public final class HEVCDecoder: @unchecked Sendable {
+
+@@ -61,6 +66,14 @@ public final class HEVCDecoder: @unchecked Sendable {
+     private let lock = NSLock()
+     private var callbackStorage: UnsafeMutablePointer<CallbackBundle>?
+     private let convertOutputToBGRA: Bool
++    private var attemptedFormat = false
++    private var creationFailed = false
++#if targetEnvironment(simulator)
++    private var injectedStatus: OSStatus?
++    func simulateFirstCreationFailure(_ status: OSStatus) {
++        lock.withLock { if !attemptedFormat { injectedStatus = status } }
++    }
++#endif
+
+     // MARK: - Init
+
+@@ -103,6 +116,8 @@ public final class HEVCDecoder: @unchecked Sendable {
+     }
+
+     private func _updateFormatDescription(sps: Data, pps: Data, vps: Data?) throws {
++        guard !creationFailed else { throw HEVCDecoderError.noFormatDescription }
++        defer { attemptedFormat = true }
+         let desc = try Self.makeFormatDescription(sps: sps, pps: pps, vps: vps)
+
+         // Check if format changed; if so, recreate the decompression session
+@@ -112,7 +127,7 @@ public final class HEVCDecoder: @unchecked Sendable {
+         formatDescription = desc
+
+         if formatChanged {
+-            try _createDecompressionSession()
++            try _createDecompressionSession(first: !attemptedFormat && vps != nil)
+         }
+     }
+
+@@ -175,7 +190,7 @@ public final class HEVCDecoder: @unchecked Sendable {
+         }
+     }
+
+-    private func _createDecompressionSession() throws {
++    private func _createDecompressionSession(first: Bool) throws {
+         guard let formatDesc = formatDescription else {
+             throw HEVCDecoderError.noFormatDescription
+         }
+@@ -255,15 +270,28 @@ public final class HEVCDecoder: @unchecked Sendable {
+             ? nil
+             : decoderSpecification as CFDictionary
+         var session: VTDecompressionSession?
+-        let status = VTDecompressionSessionCreate(
+-            allocator: kCFAllocatorDefault,
+-            formatDescription: formatDesc,
+-            decoderSpecification: decoderSpecificationDictionary,
+-            imageBufferAttributes: pixelBufferAttributes as CFDictionary,
+-            outputCallback: &outputCallback,
+-            decompressionSessionOut: &session)
++        func create() -> OSStatus {
++#if targetEnvironment(simulator)
++            if first, let injectedStatus { return injectedStatus }
++#endif
++            return VTDecompressionSessionCreate(
++                allocator: kCFAllocatorDefault,
++                formatDescription: formatDesc,
++                decoderSpecification: decoderSpecificationDictionary,
++                imageBufferAttributes: pixelBufferAttributes as CFDictionary,
++                outputCallback: &outputCallback,
++                decompressionSessionOut: &session)
++        }
++        let status = create()
+
+         guard status == noErr, let newSession = session else {
++            if first {
++                creationFailed = true
++                guard status == kVTVideoDecoderNotAvailableNowErr || status == kVTCouldNotFindVideoDecoderErr
++                else { throw InitialSessionFailure.other }
++                let size = CMVideoFormatDescriptionGetDimensions(formatDesc)
++                throw InitialSessionFailure.unavailable(width: size.width, height: size.height)
++            }
+             throw HEVCDecoderError.sessionCreationFailed(status)
+         }
+
+diff --git a/Sources/RFBRendering/Video/VideoStreamManager.swift b/Sources/RFBRendering/Video/VideoStreamManager.swift
+index 2c2c361..1eefe08 100644
+--- a/Sources/RFBRendering/Video/VideoStreamManager.swift
++++ b/Sources/RFBRendering/Video/VideoStreamManager.swift
+@@ -284,6 +284,16 @@ public final class VideoStreamManager: @unchecked Sendable {
+     /// the session owner schedules an in-session public-VideoToolbox rebuild.
+     public var onDecoderFailure: (@Sendable (VideoDecoderFailure) -> Void)?
+
++    // Configured once before the first feed. Never call the owner under
++    // a decoder lock or while a batch is changing the stream.
++    public var onInitialSessionFailure: (@Sendable (InitialSessionFailure) -> Void)?
++#if targetEnvironment(simulator)
++    public func simulateFirstCreationFailure(_ status: OSStatus) {
++        let current = lock.withLock { decoder }
++        current?.simulateFirstCreationFailure(status)
++    }
++#endif
++
+     /// Fired when a one-tile HEVC format reports new full-frame dimensions.
+     /// The callback runs off-lock on the serial media path.
+     public var onFrameGeometryChange: (@Sendable (VideoFrameGeometry) -> Void)?
+@@ -1504,6 +1514,9 @@ public final class VideoStreamManager: @unchecked Sendable {
+             do {
+                 try decoderRef.updateFormatDescription(sps: sps, pps: pps, vps: vps)
+                 codedDimensions = decoderRef.formatDimensions
++            } catch let reason as InitialSessionFailure {
++                if let notify = onInitialSessionFailure { callbacks.add { notify(reason) } }
++                return
+             } catch {
+                 log.warning("Failed to configure HEVC format: \(error.localizedDescription)")
+             }
+diff --git a/Sources/RFBTransport/Connection/PosixUDPChannel.swift b/Sources/RFBTransport/Connection/PosixUDPChannel.swift
+index 12c8fff..5256aaf 100644
+--- a/Sources/RFBTransport/Connection/PosixUDPChannel.swift
++++ b/Sources/RFBTransport/Connection/PosixUDPChannel.swift
+@@ -178,7 +178,7 @@ public actor PosixUDPChannel {
+     private nonisolated(unsafe) var publishedSinceBacklogLog = 0
+     private nonisolated(unsafe) var droppedSinceBacklogLog = 0
+     private nonisolated(unsafe) var lockedClosed = false
+-    private nonisolated(unsafe) var lockedReceivedDatagram = false
++    private nonisolated(unsafe) var lockedReceivedCount: UInt64 = 0
+     private var lastSendNanos: UInt64?
+     /// Soft cap so a stalled consumer degrades like a kernel buffer overflow
+     /// (bounded memory, oldest dropped) instead of growing without bound.
+@@ -422,7 +422,7 @@ public actor PosixUDPChannel {
+
+     /// Whether the peer has delivered anything on this channel yet.
+     public var hasReceivedDatagram: Bool {
+-        stateLock.withLock { lockedReceivedDatagram }
++        stateLock.withLock { lockedReceivedCount != 0 || uncertainRead }
+     }
+
+     /// Test hook: receivers currently parked waiting for a datagram, so a test
+@@ -436,6 +436,15 @@ public actor PosixUDPChannel {
+         lastSendNanos.map { DispatchTime.now().uptimeNanoseconds &- $0 }
+     }
+
++    // A queue emptied by the reader is not proof of silence. Require
++    // both the read history and a final check after the source has stopped.
++    private var verifiedEmptyClose = false
++    public func closedAfterReceiving(_ count: UInt64) -> Bool {
++        closed && !closingSource && verifiedEmptyClose &&
++            stateLock.withLock { lockedReceivedCount == count && !uncertainRead }
++    }
++
++    private nonisolated(unsafe) var uncertainRead = false
+     private var closingSource = false
+     private var closeWaiters: [CheckedContinuation<Void, Never>] = []
+
+@@ -451,10 +460,13 @@ public actor PosixUDPChannel {
+         let owned = fd
+         fd = -1
+         closingSource = true
+-        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
++        verifiedEmptyClose = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
+             source.setCancelHandler {
+-                Darwin.close(owned)
+-                done.resume()
++                var byte: UInt8 = 0
++                let n = Darwin.recv(owned, &byte, 1, MSG_PEEK | MSG_DONTWAIT)
++                let empty = n == -1 && (errno == EAGAIN || errno == EWOULDBLOCK)
++                let released = Darwin.close(owned) == 0
++                done.resume(returning: empty && released)
+             }
+             source.cancel()
+         }
+@@ -537,6 +549,12 @@ public actor PosixUDPChannel {
+                         data: Data(bytes: scratch.pointer, count: n),
+                         arrivalNanos: arrivalNanos))
+                 } else {
++                    // UDP permits a zero-byte datagram. Discard its
++                    // content, but never classify that path as silent.
++                    let code = errno
++                    if let self, n == 0 || (code != EAGAIN && code != EWOULDBLOCK) {
++                        self.stateLock.withLock { self.uncertainRead = true }
++                    }
+                     break
+                 }
+             }
+@@ -562,7 +580,9 @@ public actor PosixUDPChannel {
+         }
+
+         stateLock.lock()
+-        lockedReceivedDatagram = true
++        let (total, overflow) = lockedReceivedCount.addingReportingOverflow(UInt64(batch.count))
++        if overflow { uncertainRead = true }
++        lockedReceivedCount = total
+
+         // Zero-copy fast path: when no datagrams are queued and the oldest
+         // waiter is a batch waiter large enough for the entire burst, hand off
+diff --git a/Sources/RFBTransport/Crypto/DesktopReplayWindow.swift b/Sources/RFBTransport/Crypto/DesktopReplayWindow.swift
+index d6d24ed..281fdc9 100644
+--- a/Sources/RFBTransport/Crypto/DesktopReplayWindow.swift
++++ b/Sources/RFBTransport/Crypto/DesktopReplayWindow.swift
+@@ -19,18 +19,23 @@ struct DesktopReplayWindow {
+
+     init(context: Context) { self.context = context }
+
++    func expired(_ index: UInt64) -> Bool {
++        guard let newest, index <= newest else { return false }
++        return newest - index >= UInt64.bitWidth
++    }
++
+     mutating func accept(_ index: UInt64, from origin: Context, protection: Protection) -> Bool {
+         guard origin == context, protection == .authenticated,
+               index < (UInt64(1) << (context.kind == .video ? 48 : 31)) else { return false }
+         if let newest, index <= newest {
+             let offset = newest - index
+-            guard offset < 64 else { return false }
++            guard !expired(index) else { return false }
+             let bit = UInt64(1) << offset
+             guard occupied & bit == 0 else { return false }
+             occupied |= bit
+         } else {
+             let distance = index - (newest ?? index)
+-            occupied = (distance >= 64 ? 0 : occupied << distance) | 1
++            occupied = (distance >= UInt64.bitWidth ? 0 : occupied << distance) | 1
+             newest = index
+         }
+         return true
+diff --git a/Sources/RFBTransport/Crypto/MacAuthenticator.swift b/Sources/RFBTransport/Crypto/MacAuthenticator.swift
+index aaf296b..48f380a 100644
+--- a/Sources/RFBTransport/Crypto/MacAuthenticator.swift
++++ b/Sources/RFBTransport/Crypto/MacAuthenticator.swift
+@@ -41,6 +41,9 @@ public struct MacAuthenticator: Authenticator, Sendable {
+         self.password = password
+     }
+
++    /// Reject the key envelope separately from a submitted login.
++    public struct InvalidKeyResponse: Error {}
++
+     /// Whether the security type byte has already been sent by the caller.
+     /// If false, MacAuthenticator will prepend it to the first message.
+     public var securityTypeAlreadySent = false
+@@ -214,13 +217,12 @@ public struct MacAuthenticator: Authenticator, Sendable {
+         log.info("Server RSA response length: \(responseLen)")
+
+         guard (7...8192).contains(responseLen) else {
+-            throw VNCProtocolError.protocolViolation("Unexpected RSA key response length")
++            throw InvalidKeyResponse()
+         }
+         let responseBody = try await connection.read(exactly: Int(responseLen))
+
+         guard responseBody.count >= 7 else {
+-            throw VNCProtocolError.authenticationFailed(
+-                "Mac Auth: server RSA response too short (\(responseBody.count) bytes)")
++            throw InvalidKeyResponse()
+         }
+
+         let versionHigh = UInt16(responseBody[0]) << 8
+@@ -236,14 +238,13 @@ public struct MacAuthenticator: Authenticator, Sendable {
+         log.debug("Server version: \(version), RSA key length: \(keyLen)")
+
+         guard keyLen > 0, 7 + keyLen == responseBody.count, responseBody.last == 0 else {
+-            throw VNCProtocolError.authenticationFailed(
+-                "Mac Auth: invalid RSA key length \(keyLen)")
++            throw InvalidKeyResponse()
+         }
+
+         let derKeyData = responseBody[6..<6 + keyLen]
+-        let rsaKey = try RSAPublicKey(derData: Data(derKeyData))
+-        guard DesktopRSAEnvelope.matches(Data(derKeyData), version: version, key: rsaKey.secKey) else {
+-            throw VNCProtocolError.protocolViolation("Unexpected RSA key size")
++        guard let rsaKey = try? RSAPublicKey(derData: Data(derKeyData)),
++              DesktopRSAEnvelope.matches(Data(derKeyData), version: version, key: rsaKey.secKey) else {
++            throw InvalidKeyResponse()
+         }
+         return (rsaKey, Data(derKeyData))
+     }
+diff --git a/Sources/RFBTransport/Crypto/ProtectedTransport.swift b/Sources/RFBTransport/Crypto/ProtectedTransport.swift
+index 83bf83d..bef9cac 100644
+--- a/Sources/RFBTransport/Crypto/ProtectedTransport.swift
++++ b/Sources/RFBTransport/Crypto/ProtectedTransport.swift
+@@ -83,6 +83,7 @@ struct ProtectedControlEpoch {
+ /// The owning SRTP or SRTCP context holds its lock throughout authentication,
+ /// decryption and acceptance. A failed packet never allocates a source slot.
+ struct ProtectedMediaHistory {
++    struct ExpiredVideo: Error {}
+     static let maximumSources = 32
+     private let generation = UUID()
+     private var windows: [UInt32: DesktopReplayWindow] = [:]
+@@ -94,6 +95,7 @@ struct ProtectedMediaHistory {
+         }
+         var window = windows[source] ?? DesktopReplayWindow(context: origin)
+         guard window.accept(index, from: origin, protection: .authenticated) else {
++            if kind == .video, window.expired(index) { throw ExpiredVideo() }
+             throw VNCProtocolError.protocolViolation("Stale media index")
+         }
+         windows[source] = window
+diff --git a/Sources/RFBTransport/Session/AppleMediaRTPIngress.swift b/Sources/RFBTransport/Session/AppleMediaRTPIngress.swift
+index 9c6f5af..1761983 100644
+--- a/Sources/RFBTransport/Session/AppleMediaRTPIngress.swift
++++ b/Sources/RFBTransport/Session/AppleMediaRTPIngress.swift
+@@ -83,14 +83,30 @@ final class AppleMediaSRTPDecryptor: @unchecked Sendable {
+     }
+
+     private let lock = NSLock()
++    // Snapshot the negotiated route with its keys. A packet arriving
++    // on another socket must never consume the correct route's index.
++    struct Route: Sendable {
++        let channel: ObjectIdentifier
++        let payload: UInt8
++        let context: AppleSRTPContext
++
++        func allows(_ data: Data, on socket: PosixUDPChannel, using key: AppleSRTPContext) -> Bool {
++            guard channel == ObjectIdentifier(socket), context === key, data.count >= 12 else { return false }
++            let base = data.startIndex
++            return (data[base] == 0x80 || data[base] == 0x90) && data[base + 1] & 0x7f == payload
++        }
++    }
++
++    private var routes: [Route] = []
+     private var contexts: [AppleSRTPContext] = []
+     private var contextBySSRC: [UInt32: AppleSRTPContext] = [:]
+     private var expectsSRTP = false
+     private var generation: UInt64 = 0
+
+     @discardableResult
+-    func configure(contexts newContexts: [AppleSRTPContext], expectsSRTP: Bool) -> UInt64 {
++    func configure(contexts newContexts: [AppleSRTPContext], expectsSRTP: Bool, routes: [Route] = []) -> UInt64 {
+         lock.lock()
++        self.routes = routes
+         contexts = newContexts
+         contextBySSRC.removeAll(keepingCapacity: true)
+         self.expectsSRTP = expectsSRTP
+@@ -109,6 +125,7 @@ final class AppleMediaSRTPDecryptor: @unchecked Sendable {
+     @discardableResult
+     func clear() -> UInt64 {
+         lock.lock()
++        routes.removeAll()
+         contexts.removeAll(keepingCapacity: false)
+         contextBySSRC.removeAll(keepingCapacity: false)
+         expectsSRTP = false
+@@ -118,8 +135,9 @@ final class AppleMediaSRTPDecryptor: @unchecked Sendable {
+         return activeGeneration
+     }
+
+-    func decryptBatch(_ datagrams: [PosixUDPDatagram]) -> DecryptedBatch {
++    func decryptBatch(_ datagrams: [PosixUDPDatagram], from channel: PosixUDPChannel) -> DecryptedBatch {
+         lock.lock()
++        let activeRoutes = routes
+         let activeContexts = contexts
+         let activeGeneration = generation
+         var localBySSRC = contextBySSRC
+@@ -160,6 +178,7 @@ final class AppleMediaSRTPDecryptor: @unchecked Sendable {
+                 | UInt32(data[base + 11])
+
+             if let cached = localBySSRC[ssrc],
++               activeRoutes.contains(where: { $0.allows(data, on: channel, using: cached) }),
+                let packet = try? cached.unprotect(data) {
+                 items.append(.decrypted(
+                     rtp: packet,
+@@ -171,7 +190,7 @@ final class AppleMediaSRTPDecryptor: @unchecked Sendable {
+             }
+
+             var matched = false
+-            for context in activeContexts {
++            for context in activeContexts where activeRoutes.contains(where: { $0.allows(data, on: channel, using: context) }) {
+                 if let packet = try? context.unprotect(data) {
+                     localBySSRC[ssrc] = context
+                     newlyBound.append((ssrc, context))
+diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTransport/Session/TransportSession.swift
+index 7aa27d9..62d741c 100644
 --- a/Sources/RFBTransport/Session/TransportSession.swift
 +++ b/Sources/RFBTransport/Session/TransportSession.swift
-@@ -296,6 +296,13 @@
-     /// The Apple media UDP receive socket was opened.
-     case appleMediaUDPStarted(localPort: UInt16)
+@@ -304,6 +304,13 @@ public enum SessionEvent: Sendable {
+     /// cannot free the slot, so the viewer should use Standard directly.
+     case appleMediaInUse
 
 +    /// Exclusive local bind failed while adopting the first protected pair.
 +    /// The owner must still confirm retirement before opening anything else.
@@ -14,12 +391,10 @@
      /// High Performance media is failing on this path; the control channel
      /// is still healthy. Sustained loss repeats every two lossy windows.
      case appleMediaUnavailable(reason: String)
-@@ -389,6 +396,20 @@
- public enum ClientInputEvent: Sendable, Equatable {
-     case key(downFlag: Bool, key: UInt32)
+@@ -399,6 +406,20 @@ public enum ClientInputEvent: Sendable, Equatable {
      case pointer(buttonMask: UInt8, x: UInt16, y: UInt16)
-+}
-+
+ }
+
 +/// The protected parser alone can identify a wait between complete messages.
 +public protocol ProtectedRecordConnection: RFBConnection {
 +    func readServerInitHeader(exactly count: Int) async throws -> Data
@@ -32,10 +407,12 @@
 +    case key(downFlag: Bool, key: UInt32)
 +    case pointer(buttonMask: UInt8, x: UInt16, y: UInt16)
 +    case scroll(Phase, dx: Double, dy: Double, x: UInt16, y: UInt16)
- }
-
++}
++
  /// An actor that manages the full lifecycle of a VNC connection.
-@@ -409,6 +430,17 @@
+ ///
+ /// `TransportSession` owns an ``RFBConnection`` for network I/O (a direct
+@@ -417,6 +438,17 @@ public actor TransportSession {
 
      // MARK: - Properties
 
@@ -53,7 +430,7 @@
      private let tcp: any RFBConnection
      /// Whether the connection was injected by the host instead of the default
      /// direct TCP path. Apple's High Performance media mode needs UDP
-@@ -637,6 +669,10 @@
+@@ -672,6 +704,10 @@ public actor TransportSession {
      private var knownAppleDisplayLayout: [AppleDisplayInfo] = []
      /// Set from a FramebufferUpdate header until the update is handed on.
      private var readingFramebufferUpdate = false
@@ -64,7 +441,7 @@
      /// The answer timeout passed while an update was being read: adopt the
      /// switch once that update is handed on, so it keeps the old geometry.
      private var unansweredAppleDisplaySwitchDue = false
-@@ -684,6 +720,25 @@
+@@ -725,6 +761,25 @@ public actor TransportSession {
      private let requiresProtectedHighPerformance: Bool
      private var probeVideoRTP: UInt64 = 0
      private var probeDatagrams: UInt64 = 0
@@ -90,14 +467,14 @@
      public var probeCounts: (Bool, Bool, UInt64, UInt64, UInt64) {
          (verifiedMediaControl, sentAppleMediaServerConfiguration && sentProtectedMediaKeys,
           probeDatagrams, probeVideoRTP, UInt64(appleMediaUnprotectFailures))
-@@ -694,8 +749,73 @@
+@@ -735,9 +790,74 @@ public actor TransportSession {
      private var sentProtectedMediaKeys = false
 
      private func requireProtectedInput() throws {
 -        // There is no viewer or current presentation owner in this offline package.
 +        // Generic engine input has no current presentation owner.
          guard !requiresProtectedHighPerformance else { throw ProtectedControlEpoch.invalid }
-+    }
+     }
 +
 +    /// Only the QA viewer can provide a live, current presentation check.
 +    /// Revalidate after waiting behind any in-flight protected control write.
@@ -162,10 +539,11 @@
 +            guard validEpoch(), !Task.isCancelled else { throw CancellationError() }
 +            return payload
 +        }
-     }
++    }
      private var appleEncryptedControlChannel: AESCBCChannel?
      private var appleMediaComCryptionChannel: AppleComCryptionChannel?
-@@ -1053,43 +1173,33 @@
+     private var applePreviousMediaComCryptionChannel: AppleComCryptionChannel?
+@@ -1099,44 +1219,33 @@ public actor TransportSession {
 
      // MARK: - Init
 
@@ -192,6 +570,7 @@
 -        targetFrameRate: Int = 60,
 -        displayCount: Int = 1,
 -        requestsVirtualDisplays: Bool = false,
+-        streamResolution: AppleStreamResolution = .original,
 -        appleMediaTilesPerFrameOverride: UInt64? = nil,
 -        appleMediaBandwidthProfile: AppleMediaBandwidthProfile = .full,
 -        serverRendersCursor: Bool = false,
@@ -233,7 +612,7 @@
          self.runtimeEnvironment = environment
          self.probeSecurityPolicy = securityPolicy
          self.directKeyCheck = directKeyCheck
-@@ -1118,9 +1228,9 @@
+@@ -1165,9 +1274,9 @@ public actor TransportSession {
          self.rctlEnabled = environment["ROOTSHELL_VNC_DISABLE_RCTL"] != "1"
          self.rateControlEnabled = !preferFullQualityVideo
              && environment["ROOTSHELL_VNC_DISABLE_RATE_CONTROL"] != "1"
@@ -245,7 +624,16 @@
          // Suppress the cursor shape encodings once, here, before anything is
          // derived from the list. `preferredEncodings` is caller-supplied and
          // the default list carries the portable shapes, so a host that builds
-@@ -1185,7 +1295,183 @@
+@@ -1206,7 +1315,7 @@ public actor TransportSession {
+         self.requestedDisplayCount = min(2, max(1, displayCount))
+         self.requestedFrameRate = max(1, min(120, targetFrameRate))
+         self.requestsVirtualDisplays = requestsVirtualDisplays
+-        self.requestedStreamResolution = streamResolution
++        self.requestedStreamResolution = .original
+         self.requestedAppleMediaStream = configuredEncodings.contains(.appleH264)
+         self.appleDCTRequested = shouldUseAppleDCT
+         self.appleClassicAutoUpdateRequested = shouldUseAppleClassicAutoUpdate
+@@ -1233,7 +1342,183 @@ public actor TransportSession {
          let receive: @Sendable (borrowing ProtectedVideoBatch) -> Void
          let retire: @Sendable () -> Void
      }
@@ -429,7 +817,7 @@
      private var boundVideoOffer = false
 
      public func installProtectedVideo(
-@@ -1193,22 +1479,374 @@
+@@ -1241,24 +1526,376 @@ public actor TransportSession {
          receive: @escaping @Sendable (borrowing ProtectedVideoBatch) -> Void,
          retire: @escaping @Sendable () -> Void
      ) throws {
@@ -458,8 +846,8 @@
          let old = videoReceiver
          videoReceiver = nil
          old?.retire()
-+    }
-+
+     }
+
 +    // Called only after route, authentication and replay checks. This
 +    // is capture liveness, never a layout or a source-to-region mapping.
 +    private func observeCoveredSource(_ source: UInt32) {
@@ -786,14 +1174,14 @@
 +            return trailer + 32
 +        }
 +        return nil
-     }
-
++    }
++
      private var protectedMediaReady: Bool {
          !disconnectRequested && !isDisconnecting && !terminalDisconnectHandled &&
          verifiedMediaControl && protectedEpoch.confirmed && sentProtectedMediaKeys &&
          sentAppleMediaServerConfiguration && udpChannels.count == 2 && pendingAdoptions == 0
-+    }
-+
+     }
+
 +    private var negotiatedRoutes: [AppleMediaSRTPDecryptor.Route] {
 +        guard udpChannels.count == 2, appleMediaFeedbackRoutes.count == 1,
 +              let video = appleMediaFeedbackRoutes.first, video.streamIndex == 1 else { return [] }
@@ -803,10 +1191,12 @@
 +            routes.append(.init(channel: ObjectIdentifier(udpChannels[0]), payload: 101, context: audio.receiveContext))
 +        }
 +        return routes
-     }
-
++    }
++
      private func acceptsMediaRoute(_ packet: Data, _ context: AppleSRTPContext, _ channel: PosixUDPChannel) -> Bool {
-@@ -1219,8 +1857,26 @@
+         guard requiresProtectedHighPerformance else { return true }
+         guard protectedMediaReady, let header = parseAppleMediaRTPHeader(packet) else { return false }
+@@ -1267,8 +1904,26 @@ public actor TransportSession {
              guard udpChannels[1] === channel, appleMediaFeedbackRoutes.count == 1,
                    appleMediaFeedbackRoutes[0].streamIndex == 1,
                    appleMediaFeedbackRoutes[0].receiveContext === context else { return false }
@@ -835,7 +1225,7 @@
          case 101:
              return udpChannels[0] === channel && appleMediaAudioFeedbackRoute?.receiveContext === context
          default:
-@@ -1363,6 +2019,9 @@
+@@ -1411,6 +2066,9 @@ public actor TransportSession {
 
          // Perform handshake
          try await performHandshake()
@@ -845,7 +1235,7 @@
          handshakeComplete = true
          milestones?.add("RFB handshake complete")
          connectionEstablishedNanos = DispatchTime.now().uptimeNanoseconds
-@@ -2221,14 +2880,162 @@
+@@ -2315,15 +2973,163 @@ public actor TransportSession {
      }
 
      /// Disconnect from the server.
@@ -975,6 +1365,7 @@
          // First: a key arriving during the display release must not let a
          // pending connect() succeed. The read loop stays up for that reply.
          disconnectRequested = true
+         streamScaleTimeout?.cancel()
 +        selectionTimer?.cancel()
          retireVideoReceiver()
          abandonStreamKeyNegotiation(throwing: CancellationError())
@@ -1009,7 +1400,7 @@
          // A second disconnect must not leave the first one waiting.
          finishVirtualDisplayRelease(confirmed: false)
          isDisconnecting = true
-@@ -2596,7 +3403,13 @@
+@@ -2693,7 +3499,13 @@ public actor TransportSession {
      private func readServerInit() async throws {
          // Read the fixed-size portion: width(2) + height(2) + pixelFormat(16) + nameLength(4) = 24
          log.info("Reading ServerInit (\(ServerInit.minWireSize) bytes)...")
@@ -1024,7 +1415,7 @@
          milestones?.add("ServerInit header received")
          log.debug("ServerInit raw header: \(headerData.map { String(format: "%02x", $0) }.joined(separator: " "))")
          var reader = MessageReader(data: headerData)
-@@ -2639,6 +3452,10 @@
+@@ -2737,6 +3549,10 @@ public actor TransportSession {
              name: name
          )
 
@@ -1035,7 +1426,7 @@
          self.fbWidth = width
          self.fbHeight = height
          usesDeferredAppleDisplayLayout = width == 0 || height == 0
-@@ -2652,7 +3469,11 @@
+@@ -2750,7 +3566,11 @@ public actor TransportSession {
 
          // High Performance answers the Mac's session question after
          // an account login too. Unread, the question was taken for screen data.
@@ -1048,7 +1439,7 @@
          if appleSessionPreference == .separateSession, !announcesSessionChoice {
              log.info("Separate session wanted, but the Mac asks no session question; connecting to the screen")
          }
-@@ -2807,6 +3628,7 @@
+@@ -2913,6 +3733,7 @@ public actor TransportSession {
              do {
                  if acceptedAppleMediaStream, hasEncryptedAppleMediaControl {
                      try await drainAppleMediaControlRecord()
@@ -1056,7 +1447,7 @@
                      continue
                  }
 
-@@ -2996,7 +3818,11 @@
+@@ -3110,7 +3931,11 @@ public actor TransportSession {
          guard count >= 0 else {
              throw VNCProtocolError.protocolViolation("Negative read length")
          }
@@ -1069,7 +1460,7 @@
              throw VNCProtocolError.protocolViolation(
                  "Server demanded a \(count)-byte read; refusing "
                      + "(stream desynchronized or hostile)")
-@@ -3030,7 +3856,13 @@
+@@ -3144,7 +3969,13 @@ public actor TransportSession {
              try await fillDecryptedControlBuffer(channel: channel)
              return consumeControlBuffer(min(controlBufferedCount, maxCount))
          }
@@ -1084,7 +1475,7 @@
          noteControlChannelActivity(byteCount: data.count)
          return data
      }
-@@ -3055,20 +3887,20 @@
+@@ -3169,20 +4000,20 @@ public actor TransportSession {
      /// Framebuffer payloads scale with the negotiated screen, so the limit
      /// does too: twice the current full-screen raw size, floored generously
      /// for the pre-ServerInit window and mid-negotiation format changes, and
@@ -1109,7 +1500,7 @@
      }
 
      /// Cursors, cursor caches, and cut text are small auxiliary payloads.
-@@ -3089,7 +3921,8 @@
+@@ -3203,7 +4034,8 @@ public actor TransportSession {
      /// its turn comes: a stateful cipher's records must reach the wire in the
      /// order they were encrypted, even across actor reentrancy or a
      /// transport that suspends before writing.
@@ -1119,7 +1510,7 @@
          if controlSendInFlight {
              await withCheckedContinuation { controlSendWaiters.append($0) }
          }
-@@ -3103,6 +3936,9 @@
+@@ -3217,6 +4049,9 @@ public actor TransportSession {
          }
          if let encryptedWriteFailure { throw encryptedWriteFailure }
 
@@ -1129,7 +1520,7 @@
          var wire = try build()
          if let channel = standardStreamChannel {
              // The plaintext switch command leads the first encrypted write.
-@@ -3117,6 +3953,11 @@
+@@ -3231,6 +4066,11 @@ public actor TransportSession {
          guard !wire.isEmpty else { return }
          let chainsCipherState = standardStreamChannel != nil || appleMediaComCryptionChannel != nil
          do {
@@ -1141,9 +1532,9 @@
              try await tcp.send(wire)
          } catch {
              if chainsCipherState {
-@@ -3223,20 +4064,22 @@
-
-     private func handleFramebufferUpdate() async throws {
+@@ -3357,21 +4197,23 @@ public actor TransportSession {
+         let requestGeneration = displayRequestGeneration
+         let transferStart = DispatchTime.now().uptimeNanoseconds
          readingFramebufferUpdate = true
 -        defer { readingFramebufferUpdate = false }
 +        if requiresProtectedHighPerformance { setupUpdateRemaining = 16 * 1024 * 1024 - 1 }
@@ -1159,6 +1550,7 @@
          var pendingResize: FramebufferRect?
          var classicAppleDisplayLayout: [AppleDisplayInfo] = []
          var completeAppleDisplayLayout: [AppleDisplayInfo]?
+         let previousLayout = knownAppleDisplayLayout
          var emittedLayoutEvent = false
 
 -        for _ in 0..<rectCount {
@@ -1166,8 +1558,8 @@
 +            if requiresProtectedHighPerformance && index >= 4096 { throw ProtectedControlEpoch.invalid }
              let rectData = try await readControlChannel(exactly: FramebufferRect.wireSize)
              var reader = MessageReader(data: rectData)
-             let rect = try FramebufferRect(reader: &reader)
-@@ -3319,9 +4162,11 @@
+             let rect = try readFramebufferRect(from: &reader, requestGeneration: requestGeneration)
+@@ -3454,9 +4296,11 @@ public actor TransportSession {
                  pixelData = try await readControlChannel(exactly: 4)
 
              case .desktopSize:
@@ -1179,7 +1571,7 @@
                  // ExtendedDesktopSize is not payload-free: one count byte and
                  // three padding bytes are followed by 16 bytes per screen.
                  // Consume it in full or the next RFB message begins mid-layout.
-@@ -4098,6 +4943,16 @@
+@@ -4264,6 +5108,16 @@ public actor TransportSession {
                      pending.append(ClientMessage.setEncodings(encodings).serialize())
                      noteAdvertisedEncodings(encodings)
                      log.debug("Queued SetEncodings (\(encodings.count) encodings)")
@@ -1196,7 +1588,7 @@
                      if !pending.isEmpty {
                          try await sendClientPayload(pending)
                          pending = Data()
-@@ -4365,7 +5220,8 @@
+@@ -4532,7 +5386,8 @@ public actor TransportSession {
                  "Apple AVC message 2 accepted offer lengths "
                      + "audio=\(lengths[0]) video=\(lengths[1]) video2=\(lengths[2])")
          }
@@ -1206,7 +1598,7 @@
          guard !sentAppleMediaPostAnswerViewerInfo else { return }
          let viewerInfo = appleMediaStreamConfiguration(localPort: appleMediaConfigurationUDPPort())
          try await sendAppleMediaControlPayload(viewerInfo)
-@@ -4374,17 +5230,24 @@
+@@ -4541,17 +5396,24 @@ public actor TransportSession {
 
      }
 
@@ -1223,9 +1615,9 @@
              return
          }
 -        guard !isDisconnecting,
--              appleDisplayReconfigurationGeneration == nil,
+-              !changingVirtualDisplay,
 -              let pendingRemoteDisplaySize,
-+        guard !Task.isCancelled, protectedMediaReady, protectedEpoch.cipher === key,
++        guard !Task.isCancelled, !isDisconnecting, !changingVirtualDisplay, protectedMediaReady, protectedEpoch.cipher === key,
 +              key === appleMediaComCryptionChannel, appleMediaGenerationTracker.generation == generation,
 +              appleDisplayReconfigurationGeneration == nil, appleMediaDisplayCount == 1,
 +              activeAppleMediaTilesPerFrame == count, usesAppleVirtualDisplays,
@@ -1236,7 +1628,7 @@
          do {
              log.info(
                  "Initial Apple video source live; applying coalesced staged virtual display "
-@@ -4392,9 +5255,7 @@
+@@ -4559,9 +5421,7 @@ public actor TransportSession {
                      + "\(pendingRemoteDisplaySize.pixelHeight)")
              try await sendAppleVirtualDisplaySize(pendingRemoteDisplaySize)
          } catch {
@@ -1247,7 +1639,7 @@
          }
      }
 
-@@ -4512,6 +5373,8 @@
+@@ -4679,6 +5539,8 @@ public actor TransportSession {
      }
 
      private func handleAppleMediaDisplayInfo2(_ payload: Data) async throws {
@@ -1256,28 +1648,24 @@
          emitAppleRemoteSessionState(
              from: payload,
              source: "High Performance 0x451")
-@@ -5148,6 +6011,7 @@
+@@ -5404,6 +6266,7 @@ public actor TransportSession {
      /// resend that same understood control message with the new dimensions;
      /// this keeps the existing media session and decoder timeline intact.
      private func acceptFramebufferResize(width: UInt16, height: UInt16) async throws {
 +        guard !requiresProtectedHighPerformance else { throw rejected(.displayState) }
          guard width > 0, height > 0 else { return }
-         guard width != fbWidth || height != fbHeight else { return }
-
-@@ -5397,7 +6261,11 @@
-         pendingRemoteDisplaySize = nil
-         let controlPrefix = holdAbsoluteControlForDisplayChange()
+         // Display selection and deferred Apple layouts can synthesize a
+         // resize without passing through the wire rectangle parser.
+@@ -5700,6 +6563,8 @@ public actor TransportSession {
+         )?
          do {
--            try await sendClientPayload(controlPrefix + message.serialize())
-+            try await sendClientPayload { [self] in
+             try await sendClientPayload { [self] in
 +                guard !Task.isCancelled, protectedMediaReady, !virtualDisplayReleaseRequested,
-+                      lastSentRemoteDisplaySize == requested else { throw CancellationError() }
-+                return controlPrefix + message.serialize()
-+            }
-         } catch {
-             fbWidth = previousWidth
-             fbHeight = previousHeight
-@@ -5446,7 +6314,7 @@
++                      queuedVirtualDisplay == requested else { throw CancellationError() }
+                 // Called after earlier writes finish, before tcp.send can
+                 // suspend. The Mac may reply before that send returns.
+                 previous = (
+@@ -5785,7 +6650,7 @@ public actor TransportSession {
      /// Get the Mac ready to remove this viewer's virtual display the moment
      /// the connection closes, with its display awake. A Mac that removes one
      /// while its display sleeps can fail to bring the physical display back.
@@ -1286,7 +1674,7 @@
          guard sentAppleVirtualDisplay, handshakeComplete,
                !isDisconnecting, !terminalDisconnectHandled,
                !virtualDisplayReleaseRequested else { return }
-@@ -5463,8 +6331,20 @@
+@@ -5802,8 +6667,20 @@ public actor TransportSession {
              // itself, and SetEncodings wakes its display.
              let encodings = ClientMessage.setEncodings(
                  appleMediaPostAcceptEncodings()).serialize()
@@ -1309,29 +1697,24 @@
              return
          }
 
-@@ -5749,10 +6629,11 @@
+@@ -6088,13 +6965,14 @@ public actor TransportSession {
      }
 
      private func sendAppleMediaControlPayload(
 +        authorize: (@MainActor @Sendable () -> Bool)? = nil,
          building build: () throws -> Data
      ) async throws {
-         if let channel = appleMediaComCryptionChannel {
--            try await sendControlChannel { [self] in
-+            try await sendControlChannel(authorize: authorize) { [self] in
-                 if requiresProtectedHighPerformance {
-                     guard verifiedMediaControl, protectedEpoch.confirmed, protectedEpoch.cipher === channel,
-                           appleMediaClientPacketID < UInt32.max - 1 else { throw ProtectedControlEpoch.invalid }
-@@ -5772,7 +6653,7 @@
-             }
-             return
-         }
--        guard !requiresProtectedHighPerformance else { throw ProtectedControlEpoch.invalid }
-+        guard authorize == nil, !requiresProtectedHighPerformance else { throw ProtectedControlEpoch.invalid }
-         let payload = try build()
-         dumpAppleMediaClientRecordIfRequested(payload)
-
-@@ -5838,33 +6719,198 @@
+         // Even plain media control must build at the serialized write
+         // boundary. Some builders activate a new display request generation.
+         let epoch = appleMediaComCryptionChannel
+-        try await sendControlChannel { [self] in
+-            if requiresProtectedHighPerformance {
++        try await sendControlChannel(authorize: authorize) { [self] in
++            if requiresProtectedHighPerformance || authorize != nil {
+                 guard let epoch, epoch === appleMediaComCryptionChannel,
+                       verifiedMediaControl, protectedEpoch.confirmed, protectedEpoch.cipher === epoch,
+                       appleMediaClientPacketID < UInt32.max - 1 else { throw ProtectedControlEpoch.invalid }
+@@ -6178,33 +7056,198 @@ public actor TransportSession {
          appleEncryptedControlChannel = try AESCBCChannel(sendKey: key, recvKey: key)
      }
 
@@ -1531,7 +1914,7 @@
              protectedEpoch.invalidate()
              revokeProtectedMedia()
              throw error
-@@ -6025,7 +7071,7 @@
+@@ -6344,7 +7387,7 @@ public actor TransportSession {
               AppleFileTransferProtocol.uploadRequestMessageType,
               AppleFileTransferProtocol.dragMessageType,
               AppleFileTransferProtocol.fileCopyMessageType:
@@ -1540,7 +1923,7 @@
          default:
              return
          }
-@@ -6219,8 +7265,10 @@
+@@ -6541,8 +7584,10 @@ public actor TransportSession {
              case .copyRect:
                  pixelDataLength = 4
              case .desktopSize:
@@ -1551,7 +1934,7 @@
                  guard offset + ExtendedDesktopSizePayload.headerWireSize
                          <= appleDecryptedRFBBuffer.endIndex else { return false }
                  pixelDataLength = ExtendedDesktopSizePayload.wireSize(
-@@ -6368,7 +7416,15 @@
+@@ -6691,7 +7736,15 @@ public actor TransportSession {
          if requiresProtectedHighPerformance {
              guard let session = appleSessionKey else { throw ProtectedControlEpoch.invalid }
              revokeProtectedMedia()
@@ -1568,7 +1951,7 @@
              boundVideoOffer = true
              appleInputEncryptionKey = inputKey
              appleMediaComCryptionChannel = protectedEpoch.cipher
-@@ -7246,6 +8302,15 @@
+@@ -7569,6 +8622,15 @@ public actor TransportSession {
              sentProtectedMediaKeys = true
          }
          sentAppleMediaServerConfiguration = true
@@ -1584,7 +1967,7 @@
          milestones?.add("Media configuration sent")
          log.debug("Sent Apple media server configuration message length=\(configuration.count)")
      }
-@@ -7418,6 +8483,8 @@
+@@ -7741,6 +8803,8 @@ public actor TransportSession {
          pixelWidth: Int,
          pixelHeight: Int
      ) -> Int {
@@ -1593,7 +1976,7 @@
          // A Mac encodes one picture in mode 5 whatever the offer asks for.
          if effectiveAppleMediaBandwidthProfile == .constrained {
              return 1
-@@ -7490,6 +8557,7 @@
+@@ -7827,6 +8891,7 @@ public actor TransportSession {
          let entersThroughMessageOne = !acceptedAppleMediaStream
          if requiresProtectedHighPerformance,
             entersThroughMessageOne || !verifiedMediaControl || !protectedEpoch.confirmed {
@@ -1601,7 +1984,7 @@
              milestones?.add("Media setup without protected offer")
              throw VNCProtocolError.protocolViolation("The Mac did not negotiate protected media control")
          }
-@@ -7533,6 +8601,9 @@
+@@ -7870,6 +8935,9 @@ public actor TransportSession {
          log.debug("Opening symmetric media sockets")
          if requiresProtectedHighPerformance {
              try await startAppleMediaStreamUDPIfNeeded(bindings: bindings)
@@ -1611,7 +1994,7 @@
          } else {
              await openAppleMediaUDPOrReportUnavailable(bindings: bindings)
          }
-@@ -7825,6 +8896,9 @@
+@@ -8170,6 +9238,9 @@ public actor TransportSession {
          }
          let channel: PosixUDPChannel
          if let datagramProvider {
@@ -1621,7 +2004,7 @@
              milestones?.add("Opening direct UDP")
              let fd = try await datagramProvider(
                  appleMediaRemoteHost,
-@@ -7876,7 +8950,7 @@
+@@ -8221,7 +9292,7 @@ public actor TransportSession {
                              datagrams,
                              from: channel)
                      } else {
@@ -1630,7 +2013,7 @@
                          await self?.handleAppleMediaDecryptedBatch(
                              decryptedBatch,
                              from: channel)
-@@ -7929,7 +9003,7 @@
+@@ -8274,7 +9345,7 @@ public actor TransportSession {
          _ datagrams: [PosixUDPDatagram],
          from channel: PosixUDPChannel
      ) {
@@ -1639,7 +2022,7 @@
          let processingStart = DispatchTime.now().uptimeNanoseconds
          for datagram in datagrams {
              handleAppleMediaUDPDatagram(
-@@ -7952,7 +9026,7 @@
+@@ -8297,7 +9368,7 @@ public actor TransportSession {
          _ batch: AppleMediaSRTPDecryptor.DecryptedBatch,
          from channel: PosixUDPChannel
      ) {
@@ -1648,7 +2031,7 @@
          let items = batch.items
          guard !items.isEmpty else { return }
          let generationMatches = batch.generation == appleMediaSRTPDecryptorGeneration
-@@ -8232,7 +9306,7 @@
+@@ -8577,7 +9648,7 @@ public actor TransportSession {
          }
          appleMediaSRTPDecryptorGeneration = appleMediaSRTPDecryptor.configure(
              contexts: appleMediaSRTPContexts,
@@ -1657,7 +2040,7 @@
          log.debug(
              "Configured \(appleMediaSRTPContexts.count) Apple media SRTP receive contexts, "
                  + "videoFeedbackRoutes=\(appleMediaFeedbackRoutes.count)")
-@@ -8387,7 +9461,20 @@
+@@ -8732,7 +9803,20 @@ public actor TransportSession {
      private func emitAppleMediaRTPBatch(_ packets: [(data: Data, displayIndex: Int?)]) {
          guard !packets.isEmpty else { return }
          if requiresProtectedHighPerformance {
@@ -1679,7 +2062,7 @@
              let video = packets.compactMap { packet -> Data? in
                  guard packet.displayIndex == 0, let header = parseAppleMediaRTPHeader(packet.data),
                        header.payloadType == 100, receiver.sources.contains(header.ssrc) else { return nil }
-@@ -8456,7 +9543,7 @@
+@@ -8801,7 +9885,7 @@ public actor TransportSession {
 
          if isAppleMediaRTCPPacket(datagram) {
              handleAppleMediaServerSenderReport(
@@ -1688,7 +2071,7 @@
                  arrivalNanos: arrivalNanos)
              if !requiresProtectedHighPerformance { continuation?.yield(.udpDatagram(datagram)) }
              return
-@@ -8484,7 +9571,9 @@
+@@ -8829,7 +9913,9 @@ public actor TransportSession {
          }
 
          // Fast path: SSRC already bound to a context.
@@ -1698,7 +2081,7 @@
             let packet = try? context.unprotect(datagram) {
              guard acceptsMediaRoute(packet, context, channel) else { return }
              bindAppleMediaFeedbackRouteIfAvailable(
-@@ -8499,8 +9588,9 @@
+@@ -8844,8 +9930,9 @@ public actor TransportSession {
          }
 
          // Otherwise find the context whose key authenticates this SSRC.
@@ -1710,7 +2093,7 @@
                  guard acceptsMediaRoute(packet, context, channel) else { return }
                  appleMediaSRTPContextBySSRC[ssrc] = context
                  bindAppleMediaFeedbackRouteIfAvailable(
-@@ -8512,7 +9602,17 @@
+@@ -8857,7 +9944,17 @@ public actor TransportSession {
                      arrivalNanos: arrivalNanos,
                      from: channel)
                  return
@@ -1729,7 +2112,7 @@
          }
 
          // SRTP is configured but no key authenticates this packet: it is
-@@ -8628,6 +9728,20 @@
+@@ -8973,6 +10070,20 @@ public actor TransportSession {
              if updateAppleMediaReceptionStats(
                  ssrc: header.ssrc,
                  sequence: header.sequenceNumber) {
@@ -1750,7 +2133,7 @@
                  appleRCTLAudioPacketsReceived &+= 1
                  appleRCTLTotalBytesReceived &+= UInt64(max(0, wireByteCount))
                  startAppleMediaAudioRTCPFeedbackLoop()
-@@ -8662,10 +9776,7 @@
+@@ -9007,10 +10118,7 @@ public actor TransportSession {
              * appleMediaDisplayCount
          if !completedInitialAppleMediaNegotiation,
             appleMediaVideoSSRCChannels.count >= requiredInitialSources {
@@ -1762,7 +2145,7 @@
          }
          if let awaitedGeneration = appleDisplayReconfigurationGeneration,
             appleMediaGenerationTracker.generation >= awaitedGeneration,
-@@ -9124,7 +10235,7 @@
+@@ -9496,7 +10604,7 @@ public actor TransportSession {
      /// Parse the server's SRTCP Sender Report to capture the LSR/DLSR round-trip
      /// timestamp the server needs to estimate RTT.
      private func handleAppleMediaServerSenderReport(
@@ -1771,7 +2154,7 @@
          arrivalNanos: UInt64
      ) {
          var decoded: Data?
-@@ -9132,7 +10243,10 @@
+@@ -9504,7 +10612,10 @@ public actor TransportSession {
          if let appleMediaAudioFeedbackRoute {
              routes.append(appleMediaAudioFeedbackRoute)
          }
@@ -1783,364 +2166,3 @@
              if let rtcp = try? route.receiveRTCPContext.unprotect(datagram) {
                  decoded = rtcp
                  break
---- a/Sources/RFBTransport/Connection/PosixUDPChannel.swift
-+++ b/Sources/RFBTransport/Connection/PosixUDPChannel.swift
-@@ -178,7 +178,7 @@
-     private nonisolated(unsafe) var publishedSinceBacklogLog = 0
-     private nonisolated(unsafe) var droppedSinceBacklogLog = 0
-     private nonisolated(unsafe) var lockedClosed = false
--    private nonisolated(unsafe) var lockedReceivedDatagram = false
-+    private nonisolated(unsafe) var lockedReceivedCount: UInt64 = 0
-     private var lastSendNanos: UInt64?
-     /// Soft cap so a stalled consumer degrades like a kernel buffer overflow
-     /// (bounded memory, oldest dropped) instead of growing without bound.
-@@ -422,7 +422,7 @@
- 
-     /// Whether the peer has delivered anything on this channel yet.
-     public var hasReceivedDatagram: Bool {
--        stateLock.withLock { lockedReceivedDatagram }
-+        stateLock.withLock { lockedReceivedCount != 0 || uncertainRead }
-     }
- 
-     /// Test hook: receivers currently parked waiting for a datagram, so a test
-@@ -436,6 +436,15 @@
-         lastSendNanos.map { DispatchTime.now().uptimeNanoseconds &- $0 }
-     }
- 
-+    // A queue emptied by the reader is not proof of silence. Require
-+    // both the read history and a final check after the source has stopped.
-+    private var verifiedEmptyClose = false
-+    public func closedAfterReceiving(_ count: UInt64) -> Bool {
-+        closed && !closingSource && verifiedEmptyClose &&
-+            stateLock.withLock { lockedReceivedCount == count && !uncertainRead }
-+    }
-+
-+    private nonisolated(unsafe) var uncertainRead = false
-     private var closingSource = false
-     private var closeWaiters: [CheckedContinuation<Void, Never>] = []
- 
-@@ -451,10 +460,13 @@
-         let owned = fd
-         fd = -1
-         closingSource = true
--        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-+        verifiedEmptyClose = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
-             source.setCancelHandler {
--                Darwin.close(owned)
--                done.resume()
-+                var byte: UInt8 = 0
-+                let n = Darwin.recv(owned, &byte, 1, MSG_PEEK | MSG_DONTWAIT)
-+                let empty = n == -1 && (errno == EAGAIN || errno == EWOULDBLOCK)
-+                let released = Darwin.close(owned) == 0
-+                done.resume(returning: empty && released)
-             }
-             source.cancel()
-         }
-@@ -537,6 +549,12 @@
-                         data: Data(bytes: scratch.pointer, count: n),
-                         arrivalNanos: arrivalNanos))
-                 } else {
-+                    // UDP permits a zero-byte datagram. Discard its
-+                    // content, but never classify that path as silent.
-+                    let code = errno
-+                    if let self, n == 0 || (code != EAGAIN && code != EWOULDBLOCK) {
-+                        self.stateLock.withLock { self.uncertainRead = true }
-+                    }
-                     break
-                 }
-             }
-@@ -562,7 +580,9 @@
-         }
- 
-         stateLock.lock()
--        lockedReceivedDatagram = true
-+        let (total, overflow) = lockedReceivedCount.addingReportingOverflow(UInt64(batch.count))
-+        if overflow { uncertainRead = true }
-+        lockedReceivedCount = total
- 
-         // Zero-copy fast path: when no datagrams are queued and the oldest
-         // waiter is a batch waiter large enough for the entire burst, hand off
---- a/Sources/RFBRendering/Video/HEVCDecoder.swift
-+++ b/Sources/RFBRendering/Video/HEVCDecoder.swift
-@@ -35,6 +35,11 @@
-     }
- }
- 
-+public enum InitialSessionFailure: Error, Sendable {
-+    case unavailable(width: Int32, height: Int32)
-+    case other
-+}
-+
- /// Decodes HEVC (H.265) NAL units using the public VideoToolbox API.
- public final class HEVCDecoder: @unchecked Sendable {
- 
-@@ -61,6 +66,14 @@
-     private let lock = NSLock()
-     private var callbackStorage: UnsafeMutablePointer<CallbackBundle>?
-     private let convertOutputToBGRA: Bool
-+    private var attemptedFormat = false
-+    private var creationFailed = false
-+#if targetEnvironment(simulator)
-+    private var injectedStatus: OSStatus?
-+    func simulateFirstCreationFailure(_ status: OSStatus) {
-+        lock.withLock { if !attemptedFormat { injectedStatus = status } }
-+    }
-+#endif
- 
-     // MARK: - Init
- 
-@@ -103,6 +116,8 @@
-     }
- 
-     private func _updateFormatDescription(sps: Data, pps: Data, vps: Data?) throws {
-+        guard !creationFailed else { throw HEVCDecoderError.noFormatDescription }
-+        defer { attemptedFormat = true }
-         let desc = try Self.makeFormatDescription(sps: sps, pps: pps, vps: vps)
- 
-         // Check if format changed; if so, recreate the decompression session
-@@ -112,7 +127,7 @@
-         formatDescription = desc
- 
-         if formatChanged {
--            try _createDecompressionSession()
-+            try _createDecompressionSession(first: !attemptedFormat && vps != nil)
-         }
-     }
- 
-@@ -175,7 +190,7 @@
-         }
-     }
- 
--    private func _createDecompressionSession() throws {
-+    private func _createDecompressionSession(first: Bool) throws {
-         guard let formatDesc = formatDescription else {
-             throw HEVCDecoderError.noFormatDescription
-         }
-@@ -255,15 +270,28 @@
-             ? nil
-             : decoderSpecification as CFDictionary
-         var session: VTDecompressionSession?
--        let status = VTDecompressionSessionCreate(
--            allocator: kCFAllocatorDefault,
--            formatDescription: formatDesc,
--            decoderSpecification: decoderSpecificationDictionary,
--            imageBufferAttributes: pixelBufferAttributes as CFDictionary,
--            outputCallback: &outputCallback,
--            decompressionSessionOut: &session)
-+        func create() -> OSStatus {
-+#if targetEnvironment(simulator)
-+            if first, let injectedStatus { return injectedStatus }
-+#endif
-+            return VTDecompressionSessionCreate(
-+                allocator: kCFAllocatorDefault,
-+                formatDescription: formatDesc,
-+                decoderSpecification: decoderSpecificationDictionary,
-+                imageBufferAttributes: pixelBufferAttributes as CFDictionary,
-+                outputCallback: &outputCallback,
-+                decompressionSessionOut: &session)
-+        }
-+        let status = create()
- 
-         guard status == noErr, let newSession = session else {
-+            if first {
-+                creationFailed = true
-+                guard status == kVTVideoDecoderNotAvailableNowErr || status == kVTCouldNotFindVideoDecoderErr
-+                else { throw InitialSessionFailure.other }
-+                let size = CMVideoFormatDescriptionGetDimensions(formatDesc)
-+                throw InitialSessionFailure.unavailable(width: size.width, height: size.height)
-+            }
-             throw HEVCDecoderError.sessionCreationFailed(status)
-         }
- 
---- a/Sources/RFBRendering/Video/VideoStreamManager.swift
-+++ b/Sources/RFBRendering/Video/VideoStreamManager.swift
-@@ -277,6 +277,16 @@
-     /// A missing reference leaves Apple's hardware decoder waiting for an IDR;
-     /// the session owner schedules an in-session public-VideoToolbox rebuild.
-     public var onDecoderFailure: (@Sendable (VideoDecoderFailure) -> Void)?
-+
-+    // Configured once before the first feed. Never call the owner under
-+    // a decoder lock or while a batch is changing the stream.
-+    public var onInitialSessionFailure: (@Sendable (InitialSessionFailure) -> Void)?
-+#if targetEnvironment(simulator)
-+    public func simulateFirstCreationFailure(_ status: OSStatus) {
-+        let current = lock.withLock { decoder }
-+        current?.simulateFirstCreationFailure(status)
-+    }
-+#endif
- 
-     /// Fired when a one-tile HEVC format reports new full-frame dimensions.
-     /// The callback runs off-lock on the serial media path.
-@@ -1415,6 +1425,9 @@
-             do {
-                 try decoderRef.updateFormatDescription(sps: sps, pps: pps, vps: vps)
-                 codedDimensions = decoderRef.formatDimensions
-+            } catch let reason as InitialSessionFailure {
-+                if let notify = onInitialSessionFailure { callbacks.add { notify(reason) } }
-+                return
-             } catch {
-                 log.warning("Failed to configure HEVC format: \(error.localizedDescription)")
-             }
---- a/Sources/RFBTransport/Crypto/MacAuthenticator.swift
-+++ b/Sources/RFBTransport/Crypto/MacAuthenticator.swift
-@@ -41,6 +41,9 @@
-         self.password = password
-     }
-
-+    /// Reject the key envelope separately from a submitted login.
-+    public struct InvalidKeyResponse: Error {}
-+
-     /// Whether the security type byte has already been sent by the caller.
-     /// If false, MacAuthenticator will prepend it to the first message.
-     public var securityTypeAlreadySent = false
-@@ -214,13 +217,12 @@
-         log.info("Server RSA response length: \(responseLen)")
-
-         guard (7...8192).contains(responseLen) else {
--            throw VNCProtocolError.protocolViolation("Unexpected RSA key response length")
-+            throw InvalidKeyResponse()
-         }
-         let responseBody = try await connection.read(exactly: Int(responseLen))
-
-         guard responseBody.count >= 7 else {
--            throw VNCProtocolError.authenticationFailed(
--                "Mac Auth: server RSA response too short (\(responseBody.count) bytes)")
-+            throw InvalidKeyResponse()
-         }
-
-         let versionHigh = UInt16(responseBody[0]) << 8
-@@ -236,14 +238,13 @@
-         log.debug("Server version: \(version), RSA key length: \(keyLen)")
-
-         guard keyLen > 0, 7 + keyLen == responseBody.count, responseBody.last == 0 else {
--            throw VNCProtocolError.authenticationFailed(
--                "Mac Auth: invalid RSA key length \(keyLen)")
-+            throw InvalidKeyResponse()
-         }
-
-         let derKeyData = responseBody[6..<6 + keyLen]
--        let rsaKey = try RSAPublicKey(derData: Data(derKeyData))
--        guard DesktopRSAEnvelope.matches(Data(derKeyData), version: version, key: rsaKey.secKey) else {
--            throw VNCProtocolError.protocolViolation("Unexpected RSA key size")
-+        guard let rsaKey = try? RSAPublicKey(derData: Data(derKeyData)),
-+              DesktopRSAEnvelope.matches(Data(derKeyData), version: version, key: rsaKey.secKey) else {
-+            throw InvalidKeyResponse()
-         }
-         return (rsaKey, Data(derKeyData))
-     }
---- a/Sources/RFBTransport/Session/AppleMediaRTPIngress.swift
-+++ b/Sources/RFBTransport/Session/AppleMediaRTPIngress.swift
-@@ -83,14 +83,30 @@
-     }
-
-     private let lock = NSLock()
-+    // Snapshot the negotiated route with its keys. A packet arriving
-+    // on another socket must never consume the correct route's index.
-+    struct Route: Sendable {
-+        let channel: ObjectIdentifier
-+        let payload: UInt8
-+        let context: AppleSRTPContext
-+
-+        func allows(_ data: Data, on socket: PosixUDPChannel, using key: AppleSRTPContext) -> Bool {
-+            guard channel == ObjectIdentifier(socket), context === key, data.count >= 12 else { return false }
-+            let base = data.startIndex
-+            return (data[base] == 0x80 || data[base] == 0x90) && data[base + 1] & 0x7f == payload
-+        }
-+    }
-+
-+    private var routes: [Route] = []
-     private var contexts: [AppleSRTPContext] = []
-     private var contextBySSRC: [UInt32: AppleSRTPContext] = [:]
-     private var expectsSRTP = false
-     private var generation: UInt64 = 0
-
-     @discardableResult
--    func configure(contexts newContexts: [AppleSRTPContext], expectsSRTP: Bool) -> UInt64 {
-+    func configure(contexts newContexts: [AppleSRTPContext], expectsSRTP: Bool, routes: [Route] = []) -> UInt64 {
-         lock.lock()
-+        self.routes = routes
-         contexts = newContexts
-         contextBySSRC.removeAll(keepingCapacity: true)
-         self.expectsSRTP = expectsSRTP
-@@ -109,6 +125,7 @@
-     @discardableResult
-     func clear() -> UInt64 {
-         lock.lock()
-+        routes.removeAll()
-         contexts.removeAll(keepingCapacity: false)
-         contextBySSRC.removeAll(keepingCapacity: false)
-         expectsSRTP = false
-@@ -118,8 +135,9 @@
-         return activeGeneration
-     }
-
--    func decryptBatch(_ datagrams: [PosixUDPDatagram]) -> DecryptedBatch {
-+    func decryptBatch(_ datagrams: [PosixUDPDatagram], from channel: PosixUDPChannel) -> DecryptedBatch {
-         lock.lock()
-+        let activeRoutes = routes
-         let activeContexts = contexts
-         let activeGeneration = generation
-         var localBySSRC = contextBySSRC
-@@ -160,6 +178,7 @@
-                 | UInt32(data[base + 11])
-
-             if let cached = localBySSRC[ssrc],
-+               activeRoutes.contains(where: { $0.allows(data, on: channel, using: cached) }),
-                let packet = try? cached.unprotect(data) {
-                 items.append(.decrypted(
-                     rtp: packet,
-@@ -171,7 +190,7 @@
-             }
-
-             var matched = false
--            for context in activeContexts {
-+            for context in activeContexts where activeRoutes.contains(where: { $0.allows(data, on: channel, using: context) }) {
-                 if let packet = try? context.unprotect(data) {
-                     localBySSRC[ssrc] = context
-                     newlyBound.append((ssrc, context))
---- a/Sources/RFBTransport/Crypto/DesktopReplayWindow.swift
-+++ b/Sources/RFBTransport/Crypto/DesktopReplayWindow.swift
-@@ -19,18 +19,23 @@
-
-     init(context: Context) { self.context = context }
-
-+    func expired(_ index: UInt64) -> Bool {
-+        guard let newest, index <= newest else { return false }
-+        return newest - index >= UInt64.bitWidth
-+    }
-+
-     mutating func accept(_ index: UInt64, from origin: Context, protection: Protection) -> Bool {
-         guard origin == context, protection == .authenticated,
-               index < (UInt64(1) << (context.kind == .video ? 48 : 31)) else { return false }
-         if let newest, index <= newest {
-             let offset = newest - index
--            guard offset < 64 else { return false }
-+            guard !expired(index) else { return false }
-             let bit = UInt64(1) << offset
-             guard occupied & bit == 0 else { return false }
-             occupied |= bit
-         } else {
-             let distance = index - (newest ?? index)
--            occupied = (distance >= 64 ? 0 : occupied << distance) | 1
-+            occupied = (distance >= UInt64.bitWidth ? 0 : occupied << distance) | 1
-             newest = index
-         }
-         return true
---- a/Sources/RFBTransport/Crypto/ProtectedTransport.swift
-+++ b/Sources/RFBTransport/Crypto/ProtectedTransport.swift
-@@ -83,6 +83,7 @@
- /// The owning SRTP or SRTCP context holds its lock throughout authentication,
- /// decryption and acceptance. A failed packet never allocates a source slot.
- struct ProtectedMediaHistory {
-+    struct ExpiredVideo: Error {}
-     static let maximumSources = 32
-     private let generation = UUID()
-     private var windows: [UInt32: DesktopReplayWindow] = [:]
-@@ -94,6 +95,7 @@
-         }
-         var window = windows[source] ?? DesktopReplayWindow(context: origin)
-         guard window.accept(index, from: origin, protection: .authenticated) else {
-+            if kind == .video, window.expired(index) { throw ExpiredVideo() }
-             throw VNCProtocolError.protocolViolation("Stale media index")
-         }
-         windows[source] = window

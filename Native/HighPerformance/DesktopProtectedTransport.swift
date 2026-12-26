@@ -291,7 +291,9 @@ import RFBTransport
                         print("DesktopControl \(step?.rawValue ?? category)")
 #endif
                         break
-                    case .disconnected:
+                    // A busy Mac will not send a usable media offer on this
+                    // connection. Retire it through the normal cleanup path.
+                    case .appleMediaInUse, .disconnected:
                         let step = await session.rejectedStep
                         self?.rejectedStep = step
 #if MACCOMPANION_DEVICE_TRIAL

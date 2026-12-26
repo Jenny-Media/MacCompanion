@@ -3,9 +3,9 @@
   "releaseAdmitted": false,
   "vendorPackage": "Native/Dependencies/Citadel",
   "sourceLockPath": "Native/Terminal/source-lock.json",
-  "sourceLockSHA256": "8aaf78cfdd60b4ccc6eac96874923a0e30bdec9452398dc3a7d3a956c368ba7b",
+  "sourceLockSHA256": "2c2d09673776c7e8356845d7f81bdc20fcb0b60cfe94c5e36f5d4e5c95daa3de",
   "resolvedLockfilePath": "Native/Terminal/Package.resolved",
-  "resolvedLockfileSHA256": "df0e1e4ca15b2baedefb045c2dd8b95ef39f1cb9cd2736a2289e811efe442050",
+  "resolvedLockfileSHA256": "1dbe969d2829d30dbae5cab6b5d5b6eebc9b3595da1e318a9276082d2e3ddce9",
   "uikitSwiftTermPressEndpoint": {
     "path": "Sources/SwiftTerm/iOS/iOSTerminalView.swift",
     "originalSHA256": "1ab65491906c029d3581e674f63e4d748f08a6f8a85595b2bd26ca4567625ab4",
