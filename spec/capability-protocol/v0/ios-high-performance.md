@@ -73,9 +73,10 @@ distributing it internally does not approve it for customer distribution.
 - A path observation alone cannot switch the engine of a presented
   desktop. Keep the verified peer and protected streams while they are
   healthy. An actual connection failure uses recovery. On foreground
-  return take a fresh eligibility snapshot before waiting for restoration
-  and hold it through the replacement's first presentation. A changed
-  path during this wait or exchange cancels the replacement.
+  return take a fresh eligibility snapshot before waiting for restoration.
+  Hold it through first presentation when reusing the same SSH connection.
+  A changed path cancels that replacement. Only the verified idle SSH
+  closure described below permits a new path snapshot.
 - The parent owns SSH, not the viewer's forwarded child. Only one desktop
   child can be opening, live or retiring. Preserve bridge flow control and
   resource bounds, EOF propagation, cancellation and the two-second close
@@ -194,8 +195,9 @@ replacement. A failed startup or Standard connection emits no such sample.
    Keep readiness, codec and pending frame queues bounded. Discard isolated
    invalid packets. A confirmed integrity failure cannot become a timeout.
 6. For Virtual Display request one exact size. For Mirror leave the
-   physical layout untouched. Use adaptive quality, up to 60 fps, no
-   audio playback and no audio session activation. Discard required audio traffic.
+   physical layout untouched. Use adaptive quality up to 60 fps. Discard
+   required audio traffic and never play Mac audio. Keep the audio session
+   inactive except for the opt-in AVKit presentation described below.
    Do not change the Mac's speaker settings. Disable content-bearing logs,
    diagnostic dumps, trace payloads and engine credential retention. Preserve
    privacy covers and the app's existing interruption and recovery rules.
@@ -1066,6 +1068,12 @@ events. Allow one request for a fresh picture after 900 ms without a
 receipt. After another three seconds use normal pause and replacement.
 Report interrupted text delivery once. Never replay input.
 
+Only when the user opts in and the desktop is eligible for Picture in
+Picture may the app activate a mixed playback audio session to prepare
+AVKit inline and support silent floating video. Release that session when
+the player retires. This does not enable Mac audio or grant permission
+to continue a remote session in the background.
+
 Only an explicitly enabled, active and unsuspended Picture in Picture
 window may keep an established single-buffer desktop running read-only
 in background. Keep the opt-in device local and off by default.
@@ -1091,9 +1099,14 @@ Reject a stale viewer, missing confirmation or unsuccessful shutdown.
 
 Only when SSH is definitively closed before reserving the new forwarded
 channel may the staged viewer use its single replacement for a fresh
-verified connection. Require the original trusted host key. Hand off
-within the nine-second budget, then use normal startup limits and
-eligible Standard fallback. Never redial on ambiguous open or close,
+verified connection. A path change before this handoff, including during
+cleanup, is permitted. Require the original trusted host key. Hand off
+within the nine-second budget. Reevaluate eligibility on the new path
+and apply normal startup limits. Allow eligible Standard fallback on that
+same path. If the path changes again during this automatic attempt, from
+the fresh dial through first presentation, stop and require explicit retry.
+This overrides the ordinary pre-query fallback on path change.
+Never redial on ambiguous open or close,
 after reservation, or on a login or trust failure. Preserve Main for
 Mirror and the confirmed viewport for device sizing. A second background
 entry during any replacement, including the initial dial, requires

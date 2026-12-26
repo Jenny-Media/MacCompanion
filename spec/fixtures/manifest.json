@@ -855,7 +855,7 @@
       "path": "ios-high-performance-v1.json",
       "kind": "directScreenSharing.iosHighPerformance.v1",
       "expect": "valid",
-      "canonicalSHA256": "cecf17452070e46c076b093409732507aff3b26fb86a9b30169d049101cf6960"
+      "canonicalSHA256": "215bf8841fb4364d6b0b263bc5c55d4b856431d8d7e2c81617d76e8cdad1f71f"
     }
   ]
 }

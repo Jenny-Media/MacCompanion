@@ -187,8 +187,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCRecoveryPhase) {
 @property(nonatomic, readonly) BOOL restartingProtectedVirtualDisplay;
 /// Only during the synchronous retirement and restart of a confirmed mode change.
 @property(nonatomic, readonly) BOOL switchingProtectedDisplayMode;
-/// The SSH query has consumed the original child. Keep the path check
-/// through first presentation even if Standard now owns the viewer.
+/// Guard automatic redials from the new dial, and ordinary High Performance
+/// launches from the key query, through first presentation on either engine.
 @property(nonatomic, copy, nullable) BOOL (^videoStartupCheck)(void);
 - (BOOL)validateVideoStartup;
 - (BOOL)canReplacePendingSession:(id<CompanionDesktopSession>)session preset:(NSInteger)preset

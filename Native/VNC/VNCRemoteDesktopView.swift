@@ -674,10 +674,14 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
             viewer?.prepareConnection(with: standard)
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
 #if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA || MACCOMPANION_APP_STORE_HP
-            let request = DesktopProtectedLaunch.Request(viewer: viewer, policy: trial?.policy)
+            let policy = trial?.policy
 #else
-            let request = DesktopProtectedLaunch.Request(viewer: viewer, policy: videoPolicy)
+            let policy = videoPolicy
 #endif
+            if returning, let viewer {
+                DesktopProtectedLaunch.guardAutomaticReturn(standard, viewer: viewer, policy: policy)
+            }
+            let request = DesktopProtectedLaunch.Request(viewer: viewer, policy: policy)
             let handoff = request?.policy.replacement.stagesReplacement == true ? offer : nil
             if let handoff {
                 handoff.claimed = true
@@ -754,6 +758,7 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
                     guard generation == token, viewer.session === standard, previous?.running != true, viewer.connectionForegroundAvailable, DirectAppLockV1.shared.canAccess,
                           DirectClientPlatformV1.sessionAvailable else { throw CancellationError() }
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                    if returning && viewer.videoStartupCheck?() != true { throw CancellationError() }
                     measurement?.mark(.sshStart)
                     var reused: DirectDesktopSSHTunnel?
                     let reuseStart = ContinuousClock.now
@@ -778,6 +783,9 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
                             coordinatorOwnsParent: true, macID: mac.id,
                             validateHost: { [weak self] key in
                                 guard let self else { throw CancellationError() }
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                                if returning && self.viewer?.videoStartupCheck?() != true { throw CancellationError() }
+#endif
                                 try await self.verifyHost(key, generation: token)
 #if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA || MACCOMPANION_APP_STORE_HP
                                 trial?.didVerifyHost(for: self.mac.id)
@@ -808,6 +816,10 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
                         throw CancellationError()
                     }
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                    if returning && viewer.videoStartupCheck?() != true {
+                        await opened.close()
+                        throw CancellationError()
+                    }
                     if let handoff, let request {
                         do {
                             try checkModeSwitch(handoff, request: request, pending: standard,

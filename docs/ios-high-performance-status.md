@@ -1685,13 +1685,16 @@ after draining input. The nine-second replacement window starts on foreground
 return and includes any remaining shutdown. With a live SSH connection the
 viewer renews eligibility, queries the Screen Sharing key over a new forwarded
 channel, compares it on a new direct connection and waits for a confirmed
-display and presentation.
+display and presentation. A path change during this same-connection
+replacement cancels the attempt.
 
 If SSH has closed before that query, the coordinator can start one fresh
 connection using the original trusted host key and the current session login.
 It checks access, ownership, account, protected data and foreground state
 before handing off. The normal opener applies its own time limits, resolves
-addresses again and can use Standard under the usual startup policy. A
+addresses again and takes a fresh path snapshot. This allows a network
+change during cleanup. Another path change before the first picture
+requires explicit retry, including when opening Standard. A
 rejected key or login, interrupted release or changed owner cannot trigger
 this handoff. Only an idle parent lost before channel reservation permits
 a new dial. A fresh SSH connection does not restore pending file reads.
@@ -1707,8 +1710,10 @@ Require Unlock disables the feature. The High Performance app declares the
 AVKit playback background mode. Standard-only builds and widgets stay unchanged.
 The viewer feeds complete single-buffer pictures from the current confirmed
 display to AVKit. Multi-band video, unsupported devices and failed automatic
-starts use the usual pause. The playback session mixes with other apps and
-does not add Mac audio.
+starts use the usual pause. Only an eligible opted-in desktop can activate
+the shared playback session while preparing AVKit inline or showing PiP.
+It mixes with other apps and is released when the player retires. Mac
+audio packets are discarded and Mac speaker settings stay unchanged.
 
 The playback layer stays behind the exact canvas bounds even when the
 keyboard or toolbar changes the available space. A pending input release

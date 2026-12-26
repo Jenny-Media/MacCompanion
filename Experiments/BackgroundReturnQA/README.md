@@ -42,6 +42,9 @@ The matrix covers both profiles at 30, 60, 180 and 300 seconds, with and without
 automatic PiP. It enables the preference once, checks it across app launches,
 then disables it. No debugger is attached. Optional `--screenshots` saves the
 simulator screen halfway through each interval. The default saves no screenshots.
+On iPhone Duo, even `--screenshots` skips capture unless you select a display
+with a command such as `--screenshots --display 1`. Capture errors produce a
+warning and the return checks continue. Use synthetic QA content only.
 
 For individual trials, V and M select the two chart shapes. The second character
 is y to enable PiP, n to disable, or r to require a previous opt-in without setting it.

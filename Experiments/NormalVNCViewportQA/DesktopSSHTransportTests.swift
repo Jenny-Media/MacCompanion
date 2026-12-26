@@ -834,6 +834,8 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
     private struct ReturnRules: Decodable {
         let preActivationDecode, freshInlineReceipt, releaseStillPending: String
         let idleSSHClosedBeforeReservation, forwardAlreadyReserved, secondInterruption: String
+        let changedPathBeforeIdleRedial, changedPathDuringIdleRedial, changedHostKeyDuringIdleRedial: String
+        let silentPiPAudioSession: String
         let freshLoginSaveCount: Int
     }
 
@@ -841,6 +843,120 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
         struct Fixture: Decodable { let protectedReturn: ReturnRules }
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-high-performance-v1", withExtension: "json"))
         return try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url)).protectedReturn
+    }
+
+    func testSilentPiPOnlyPreparesAudioAfterOptIn() async throws {
+        XCTAssertEqual(try returnRules().silentPiPAudioSession, "mixWhilePreparingOrPlaying")
+        let key = DesktopPictureInPicture.key
+        let original = UserDefaults.standard.object(forKey: key)
+        let host = UIView(), canvas = UIView()
+        host.addSubview(canvas)
+        let player = DesktopPictureInPicture()
+        defer {
+            player.retire()
+            UserDefaults.standard.set(original, forKey: key)
+        }
+        var activations = 0, denied = 0
+        player.testActivation = { activations += 1 }
+        player.onFailure = { denied += 1 }
+        UserDefaults.standard.set(false, forKey: key)
+        player.configure(behind: canvas)
+        XCTAssertEqual(denied, 1)
+        XCTAssertEqual(activations, 0)
+        UserDefaults.standard.set(true, forKey: key)
+        player.configure(behind: canvas)
+        player.configure(behind: canvas)
+        try await wait("Prepare inline playback once") { activations == 1 }
+        player.retire()
+        player.configure(behind: canvas)
+        XCTAssertEqual(host.subviews, [canvas])
+    }
+
+    func testIdleRedialAcceptsEarlierPathChangeAndRechecksTrust() async throws {
+        let rules = try returnRules()
+        let server = DesktopSSHServer(.rfb)
+        try await server.start()
+        do {
+            for scenario in [rules.changedPathBeforeIdleRedial, rules.changedPathDuringIdleRedial,
+                             rules.changedHostKeyDuringIdleRedial] {
+                try await checkIdleRedial(server, expected: scenario)
+            }
+        } catch { try? await server.close(); throw error }
+        try await server.close()
+    }
+
+    private func checkIdleRedial(_ server: DesktopSSHServer, expected: String) async throws {
+        let mac = try DirectMacRecordV1.normalized(name: "Synthetic return", addresses: ["127.0.0.1"],
+                                                   port: server.screenPort, sshPort: server.port)
+        let pin = expected == "reject" ? String(openSSHPublicKey: NIOSSHPrivateKey(ed25519Key: .init()).publicKey)
+            : server.hostKey
+        try TerminalSecretStore.approveHostKey(pin, id: mac.id)
+        defer { try? TerminalSecretStore.remove(mac.id) }
+        let state = LaunchState()
+        let policy = DesktopProtectedLaunch.Policy.phoneTrial {
+            .init(enabled: true, desktop: .mirror, network: state.network, testedDevice: true,
+                  decoderAvailable: true, pathGeneration: state.pathGeneration)
+        }
+        let peer = try SocketAddress(ipAddress: "192.168.1.20", port: 22)
+        guard case let .attempt(route) = HighPerformanceRoute.select(verifiedPeer: peer, screenPort: 5900,
+            conditions: try XCTUnwrap(policy.eligibility()), layout: .pendingMirror()) else {
+            return XCTFail("Expected an eligible original route")
+        }
+        let owner = HighPerformanceStartup.Owner(parent: UUID(), mac: mac.id, attempt: UUID(), account: "synthetic")
+        let old = DesktopProtectedSession(startup: HighPerformanceStartup(owner: owner, route: route,
+                                                                        currentOwner: { owner }))
+        let viewer = HostedVideoViewer(), coordinator = VNCRemoteDesktopView.Coordinator(mac: mac)
+        defer { viewer.stop(); coordinator.disconnect(); coordinator.stopObserving() }
+        viewer.preventsAutomaticConnection = true
+        viewer.savedUsername = owner.account
+        viewer.savedPassword = "synthetic-only"
+        viewer.loadViewIfNeeded()
+        let login = try XCTUnwrap(viewer.value(forKey: "credentialState") as? DirectDesktopLoginState)
+        _ = login.beginLogin()
+        login.authenticated()
+        viewer.session = old
+        viewer.restoredDesktopSizePreset = 0
+        old.stop()
+        viewer.setValue(CompanionVNCRecoveryPhase.replacing.rawValue, forKey: "recoveryPhase")
+        coordinator.viewer = viewer
+        coordinator.videoPolicy = policy
+        let logins = server.record.count("auth"), forwards = server.record.count("forward")
+        viewer.disconnectHandler = { MainActor.assumeIsolated { coordinator.disconnect() } }
+        viewer.connectHandler = { [weak viewer] user, password, remember in
+            MainActor.assumeIsolated {
+                state.starts += 1
+                coordinator.connect(user: user, password: password, remember: remember)
+                let pending = viewer?.session as? CompanionVNCSession
+                XCTAssertEqual(pending?.authorizeFallbackLogin?(), true)
+                if expected == "explicitRetry" {
+                    state.pathGeneration = UUID()
+                    XCTAssertEqual(pending?.authorizeFallbackLogin?(), false)
+                    XCTAssertEqual(viewer?.validateVideoStartup(), false)
+                }
+            }
+        }
+        // The transport test below independently verifies closure before reservation.
+        let recovery = DesktopProtectedRecovery(viewer: viewer, session: old, policy: .init(
+            ownsConnection: { true }, eligibility: policy.eligibility, replacement: .staged,
+            restartAfterSSHClosure: { [weak viewer] in viewer?.restartPausedDesktop($0, retire: {}) == true }))
+        old.pendingReturn = recovery
+        recovery.begin(after: Task { @MainActor in state.pathGeneration = UUID(); return true }, password: "synthetic-only")
+        try await wait("Change during cleanup permits one fresh dial") { state.starts == 1 }
+        switch expected {
+        case "oneVerifiedDial":
+            try await wait("Fresh Standard picture over verified loopback SSH") { viewer.session.desktopFrameReady }
+            XCTAssertNil(viewer.videoStartupCheck)
+        case "reject":
+            try await wait("Reject a changed key before authentication") { viewer.identityVerificationGuide != nil }
+        case "explicitRetry":
+            XCTAssertFalse(viewer.reopeningPausedDesktop)
+            XCTAssertNil(viewer.videoStartupCheck)
+        default: XCTFail("Unknown return decision")
+        }
+        XCTAssertEqual(state.starts, 1)
+        XCTAssertEqual(try TerminalSecretStore.hostKey(mac.id), pin)
+        XCTAssertEqual(server.record.count("auth") - logins, expected == "oneVerifiedDial" ? 1 : 0)
+        XCTAssertEqual(server.record.count("forward") - forwards, expected == "oneVerifiedDial" ? 1 : 0)
     }
 
     func testReturnClassifiesOnlyCurrentIdleLossBeforeForward() async throws {

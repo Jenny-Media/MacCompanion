@@ -1304,6 +1304,10 @@
     "freshInlineReceipt": "resumeInput",
     "releaseStillPending": "pause",
     "idleSSHClosedBeforeReservation": "oneVerifiedDial",
+    "changedPathBeforeIdleRedial": "oneVerifiedDial",
+    "changedPathDuringIdleRedial": "explicitRetry",
+    "changedHostKeyDuringIdleRedial": "reject",
+    "silentPiPAudioSession": "mixWhilePreparingOrPlaying",
     "forwardAlreadyReserved": "explicitRetry",
     "secondInterruption": "explicitRetry",
     "freshLoginSaveCount": 0

@@ -17,6 +17,7 @@ from results import DURATIONS, check, report, trial
 
 HERE = Path(__file__).resolve().parent
 BUNDLE = 'dev.maccompanion.returnqa.ios'
+DUO = 'com.apple.CoreSimulator.SimDeviceType.iPhone-Duo'
 
 
 def sim(*args):
@@ -72,6 +73,24 @@ def port():
     raise RuntimeError('No local TCP/UDP port available')
 
 
+def screenshot_options(model, requested, display):
+    if not requested:
+        return None
+    if display is not None:
+        return (f'--display={display}',)
+    if model == DUO:
+        print('Skipping iPhone Duo screenshots. Choose a display with --display to capture.', file=sys.stderr)
+        return None
+    return ()
+
+
+def capture(device, path, options):
+    try:
+        sim('io', device, 'screenshot', *options, str(path))
+    except (sp.SubprocessError, OSError) as error:
+        print(f'Skipping {path.name} after screenshot failure ({type(error).__name__})', file=sys.stderr)
+
+
 def run(device, folder, case, behavior, screenshot):
     delay = int(case[2:])
     server_port = str(port())
@@ -95,9 +114,9 @@ def run(device, folder, case, behavior, screenshot):
             try:
                 wait_for(receiver, ' background possible=', pid)
                 deadline = time.monotonic() + delay
-                if screenshot:
+                if screenshot is not None:
                     time.sleep(delay/2)
-                    sim('io', device, 'screenshot', str(folder/(case+'.png')))
+                    capture(device, folder/(case+'.png'), screenshot)
                 time.sleep(max(0, deadline-time.monotonic()))
             finally:
                 returned = sim('launch', device, BUNDLE)
@@ -124,7 +143,11 @@ def main():
     parser.add_argument('--behavior', choices=['pause', 'stream', 'drop'], default='pause')
     parser.add_argument('--cases', nargs='+', help='Override the default matrix, e.g. Vn30 Mn30')
     parser.add_argument('--screenshots', action='store_true', help='QA simulator with synthetic data only')
+    parser.add_argument('--display', type=int, help='Explicit simulator display ID for screenshots (required on Duo)')
     args = parser.parse_args()
+    if args.display is not None and (not args.screenshots or args.display < 1):
+        parser.error('--display requires --screenshots and a positive display ID')
+    screenshot = screenshot_options(args.model, args.screenshots, args.display)
     device = str(uuid.UUID(args.simulator)).upper()
     folder = args.out.resolve()
     check(not folder.is_relative_to(HERE.parents[1]), 'Keep results outside source control')
@@ -147,7 +170,7 @@ def main():
         for case in cases:
             if (folder/'stop').exists():
                 raise SystemExit('Stopped between trials')
-            print(case, run(device, folder, case, args.behavior, args.screenshots), file=sys.stderr, flush=True)
+            print(case, run(device, folder, case, args.behavior, screenshot), file=sys.stderr, flush=True)
     if not args.cases:
         report(folder)
 

@@ -225,6 +225,29 @@ import UIKit
         return request.layout.matchesTarget(size) && request.layout.matchesTarget(session.startup.layout)
     }
 
+    /// An idle SSH loss permits a fresh path, even when the previous one
+    /// changed during cleanup. Keep this observation until first presentation,
+    /// including when the new path qualifies only for Standard.
+    static func guardAutomaticReturn(_ standard: CompanionVNCSession, viewer: CompanionVNCViewer,
+                                     policy: Policy?) {
+        let selection = policy?.eligibility()
+        viewer.videoStartupCheck = { [weak viewer, weak standard] in
+            guard let viewer, let standard, viewer.session === standard, let selection else { return false }
+            return policy?.eligibility() == selection
+        }
+        guardStandardLogin(standard, viewer: viewer)
+    }
+
+    private static func guardStandardLogin(_ standard: CompanionVNCSession, viewer: CompanionVNCViewer) {
+        standard.authorizeFallbackLogin = { [weak viewer, weak standard] in
+            MainActor.assumeIsolated {
+                guard let viewer, let standard, viewer.session === standard,
+                      viewer.connectionForegroundAvailable else { return false }
+                return viewer.videoStartupCheck?() == true
+            }
+        }
+    }
+
     private func handoff(_ child: DirectDesktopSSHTunnel) {
         let standard = CompanionVNCSession()
         guard pendingTargetMatches, let password = pendingLogin, let viewer,
@@ -243,13 +266,7 @@ import UIKit
                   DirectAppLockV1.shared.canAccess, DirectClientPlatformV1.sessionAvailable else { return false }
             return request.policy.eligibility() == request.selection
         }
-        standard.authorizeFallbackLogin = { [weak viewer, weak standard] in
-            MainActor.assumeIsolated {
-                guard let viewer, let standard, viewer.session === standard,
-                      viewer.connectionForegroundAvailable else { return false }
-                return viewer.videoStartupCheck?() == true
-            }
-        }
+        Self.guardStandardLogin(standard, viewer: viewer)
         phase = .ended
         takeStandard(child)
         metrics?.mark(.standardStarted)
