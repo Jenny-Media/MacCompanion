@@ -625,19 +625,34 @@
 - (void)testResumeIndicatorIsDelayedAndCancellationRemovesIt {
     CompanionVNCViewer *viewer=[CompanionVNCViewer new]; [viewer loadViewIfNeeded];
     UIWindow *window=[[UIWindow alloc] initWithFrame:CGRectMake(0,0,440,956)]; window.rootViewController=viewer; window.hidden=NO;
-    LifecycleSession *session=[LifecycleSession new]; session.alive=YES; session.ready=YES; session.authenticated=YES; viewer.session=session;
+    LifecycleSession *session=[LifecycleSession new]; session.alive=YES; session.ready=YES; session.authenticated=YES;
+    [viewer prepareConnectionWithSession:session];
     [viewer frame:[self frame]]; ((UIView *)[viewer valueForKey:@"login"]).hidden=YES; [viewer updateConnectionChrome];
     [viewer background]; [viewer foregrounded];
     UILabel *status=[viewer valueForKey:@"status"]; XCTAssertTrue(status.hidden);
     XCTestExpectation *delay=[self expectationWithDescription:@"Delayed indication"];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,1100*NSEC_PER_MSEC),dispatch_get_main_queue(),^{[delay fulfill];});
     [self waitForExpectations:@[delay] timeout:2];
-    XCTAssertFalse(status.hidden); XCTAssertEqualObjects(status.text,@"Updating desktop…");
+    XCTAssertFalse(status.hidden); XCTAssertEqualObjects(status.text,@"Resuming desktop…");
     UIView *pill=[viewer valueForKey:@"statusBackdrop"]; [viewer.view layoutIfNeeded]; XCTAssertFalse(pill.hidden);
     XCTAssertGreaterThan(pill.bounds.size.width,0); XCTAssertLessThanOrEqual(CGRectGetMaxX(pill.frame),viewer.view.bounds.size.width);
     UIGraphicsImageRenderer *renderer=[[UIGraphicsImageRenderer alloc] initWithSize:viewer.view.bounds.size];
     UIImage *capture=[renderer imageWithActions:^(UIGraphicsImageRendererContext *context){[viewer.view drawViewHierarchyInRect:viewer.view.bounds afterScreenUpdates:YES];}];
     XCTAttachment *attachment=[XCTAttachment attachmentWithImage:capture]; attachment.name=@"Desktop restoration capsule"; attachment.lifetime=XCTAttachmentLifetimeKeepAlways; [self addAttachment:attachment];
+    // A failed refresh can still replace the desktop. Keep the existing
+    // indicator visible through that attempt, without an intermediate error.
+    id<LifecycleCredentialState> credentials=[viewer valueForKey:@"credentialState"];
+    [credentials editWithUsername:@"synthetic-user" password:@"synthetic-password" remember:NO];
+    [credentials beginLogin]; [credentials authenticated];
+    __block NSUInteger attempts=0;
+    viewer.connectHandler=^(NSString *u, NSString *p, BOOL save) { attempts++; };
+    session.alive=NO;
+    session.stateHandler(@"Disconnected", @{});
+    [viewer showConnectionProgress:@"Verifying SSH server…"];
+    XCTAssertEqual(attempts,1);
+    XCTAssertTrue(((UIView *)[viewer valueForKey:@"loginScroll"]).hidden);
+    XCTAssertFalse(pill.hidden); XCTAssertEqualObjects(status.text,@"Resuming desktop…");
+    XCTAssertNil([viewer valueForKey:@"recoveryPanel"]);
     [viewer stopViewer]; XCTAssertTrue(pill.hidden); window.hidden=YES; window.rootViewController=nil;
 }
 @end

@@ -161,10 +161,11 @@ import RFBTransport
         return policy.eligibility() == selected
     }
     var videoChangeFailureStage: Int { startup.releaseFailureStage ?? 123 }
+    var hasPendingInput: Bool { writer != nil || !held.releases(for: nil).isEmpty }
     var canFloatDesktop: Bool {
         // The normal pause reserves release-only authority while a control
         // write drains. Floating must never strand a late key-up or drag.
-        connected && interrupted && writer == nil && held.releases(for: nil).isEmpty &&
+        connected && interrupted && !hasPendingInput &&
             !inputOnly && !reviewing && !resizing && !displayHandoffInputBlocked &&
             !returnRequested && displayChange == nil && startup.phase == .active &&
             startup.video.ownsPresentedSurface(self, enteringBackground: true)

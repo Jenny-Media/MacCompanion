@@ -339,6 +339,9 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
             self.mac = mac; self.files = files ?? DirectFilesWorkspace.session(mac); self.showMacs = showMacs; activity = activityController ?? VNCSessionActivityController(mac: mac)
             forgetObserver = DirectMacAccessForgetObservation(macID: mac.id) { [weak self] in
                 guard let self else { return }
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                self.viewer?.discardReturnBackdrop()
+#endif
                 self.login = nil; self.remember = false
                 self.viewer?.savedUsername = nil; self.viewer?.savedPassword = nil
                 if self.viewer?.isViewLoaded == true { self.viewer?.reloadAccessUsername("", password: "") }
@@ -352,10 +355,40 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
         @ObservationIgnored private weak var floating: DesktopProtectedSession?
 
+        private static var canPreviewDesktop: Bool {
+            !DirectAppLockV1.shared.enabled && UIApplication.shared.isProtectedDataAvailable
+        }
+
+        func configureDesktopReturn(supportsPiP: Bool = DesktopPictureInPicture.supported) {
+            viewer?.returnBackdropAllowed = {
+                MainActor.assumeIsolated {
+                    Self.canPreviewDesktop && UIApplication.shared.applicationState != .background
+                }
+            }
+            viewer?.pictureInPictureMenuItem = {
+                MainActor.assumeIsolated { () -> [String: any Sendable] in
+                    let detail: String
+                    if !supportsPiP { detail = "Unavailable on this device." }
+                    else if DirectAppLockV1.shared.enabled { detail = "Unavailable while Require Unlock is on." }
+                    else { detail = "Show the desktop over other apps. Applies to all Macs on this device." }
+                    return ["kind": "automaticPiP", "title": "Automatic Picture in Picture", "symbol": "pip",
+                            "subtitle": detail, "toggle": DesktopPictureInPicture.optedIn,
+                            "disabled": !supportsPiP || !Self.canPreviewDesktop]
+                }
+            }
+            viewer?.automaticPiPHandler = { enabled in
+                MainActor.assumeIsolated {
+                    guard supportsPiP, Self.canPreviewDesktop, UIApplication.shared.applicationState == .active else { return }
+                    UserDefaults.standard.set(enabled, forKey: DesktopPictureInPicture.key)
+                }
+            }
+        }
+
         private func leaveInline() -> Bool {
             guard let owner = viewer?.session as? DesktopProtectedSession,
                   owner.canFloatDesktop, let player = owner.startup.video.pictureInPicture,
                   player.allowBackground else { return false }
+            viewer?.discardReturnBackdrop()
             activity.setForeground(false)
             floating = owner
             player.onClose = { [weak self, weak owner] in
@@ -388,6 +421,7 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
         }
 
         private func updatePlaybackPreference() {
+            if !Self.canPreviewDesktop { viewer?.discardReturnBackdrop() }
             guard let owner = viewer?.session as? DesktopProtectedSession else { return }
             owner.startup.video.pictureInPicturePreferenceChanged()
             guard let player = owner.startup.video.pictureInPicture,
@@ -397,6 +431,9 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
         }
 #endif
         func observeActivity() {
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+            configureDesktopReturn()
+#endif
             observers = [NotificationCenter.default.addObserver(forName: DirectMacConnections.changed, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.viewer?.refreshAccessEditing() }
             }, NotificationCenter.default.addObserver(forName: VNCSessionPreferences.scrollSpeedChanged, object: nil, queue: .main) { [weak self] _ in
@@ -426,6 +463,7 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    self.viewer?.discardReturnBackdrop()
                     let owner = self.viewer?.session as? DesktopProtectedSession
                     if self.viewer?.reopeningPausedDesktop == true || owner?.startup.video.pictureInPicture != nil {
                         self.pause()
@@ -448,7 +486,12 @@ struct VNCRemoteDesktopView: UIViewControllerRepresentable {
             }, NotificationCenter.default.addObserver(forName: DirectAppLockV1.unlocked, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.viewer?.foregrounded() }
             }, NotificationCenter.default.addObserver(forName: DirectAppLockV1.locked, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.pause() }
+                MainActor.assumeIsolated {
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+                    self?.viewer?.discardReturnBackdrop()
+#endif
+                    self?.pause()
+                }
             }, NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.activity.preferenceChanged()

@@ -385,6 +385,7 @@ private final class DesktopSSHServer: @unchecked Sendable {
     let files = FilesDirectoryTestProbe()
     var heldRead: EventLoopPromise<Void>?
     var heldReplacement: EventLoopPromise<Void>?
+    var initialGreeting: DesktopSyntheticRFB.Greeting = .normal
     var replacementGreeting: (@Sendable (Int) -> DesktopSyntheticRFB.Greeting)?
     var keyProbe: (request: [UInt8], reply: [UInt8])?
     let record = DesktopSSHRecord()
@@ -449,6 +450,7 @@ private final class DesktopSSHServer: @unchecked Sendable {
                         let peer = DesktopSyntheticRFB(self.record, cursorPackets: self.cursorPackets,
                                                      serverInitSize: self.serverInitSize, startupSize: self.startupSize)
                         peer.picture = self.picture
+                        if ordinal == 1 { peer.greeting = self.initialGreeting }
                         return child.pipeline.addHandler(peer)
                     }
                 })
@@ -899,6 +901,7 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
 
     private func checkIdleRedial(_ scenario: IdleReturn) async throws {
         let server = DesktopSSHServer(.rfb)
+        if scenario == .inactive { server.initialGreeting = .delayedChallenge }
         try await server.start()
         do { try await checkIdleRedial(server, scenario: scenario) }
         catch { try? await server.close(); throw error }
@@ -938,7 +941,23 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
         viewer.session = old
         viewer.restoredDesktopSizePreset = 0
         old.stop()
-        viewer.setValue(CompanionVNCRecoveryPhase.replacing.rawValue, forKey: "recoveryPhase")
+        let status = try XCTUnwrap(viewer.value(forKey: "status") as? UILabel)
+        let indicator = try XCTUnwrap(viewer.value(forKey: "statusBackdrop") as? UIView)
+        var window: UIWindow?, prior: UIWindow?
+        defer { window?.isHidden = true; window?.rootViewController = nil; prior?.makeKeyAndVisible() }
+        if scenario == .inactive {
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            prior = scene.keyWindow
+            window = UIWindow(windowScene: scene)
+            window?.rootViewController = viewer
+            window?.makeKeyAndVisible()
+            try XCTUnwrap(viewer.value(forKey: "login") as? UIView).isHidden = true
+            viewer.setValue(false, forKey: "foreground")
+            viewer.setValue(true, forKey: "inputInactive")
+            viewer.setValue(CompanionVNCRecoveryPhase.backgroundResumable.rawValue, forKey: "recoveryPhase")
+        } else {
+            viewer.setValue(CompanionVNCRecoveryPhase.replacing.rawValue, forKey: "recoveryPhase")
+        }
         coordinator.viewer = viewer
         coordinator.videoPolicy = policy
         if scenario.interrupts {
@@ -978,11 +997,17 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
             ownsConnection: { true }, eligibility: policy.eligibility, replacement: .staged,
             restartAfterSSHClosure: { [weak viewer] in viewer?.restartPausedDesktop($0, retire: {}) == true }))
         old.pendingReturn = recovery
+        if scenario == .inactive {
+            // Start the viewer's actual one-second timer before the replacement
+            // SSH connection, just as a return to a retired desktop would.
+            viewer.foregrounded()
+            XCTAssertTrue(indicator.isHidden)
+        }
         recovery.begin(after: Task { @MainActor in state.pathGeneration = UUID(); return true }, password: "synthetic-only")
         try await wait("Change during cleanup permits one fresh dial") { state.starts == 1 }
         if scenario.interrupts {
             try await wait("SSH finished while inactive") { state.ready == 1 }
-            try await Task.sleep(for: .milliseconds(140))
+            try await Task.sleep(for: .milliseconds(scenario == .inactive ? 1_350 : 140))
             let clients = try await server.activeClients()
             XCTAssertEqual(clients, 1)
             XCTAssertFalse(viewer.connectionForegroundAvailable)
@@ -991,8 +1016,19 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
             XCTAssertFalse(viewer.session.desktopFrameReady)
             switch scenario {
             case .inactive:
+                XCTAssertTrue(indicator.isHidden)
                 state.pathGeneration = UUID()
                 viewer.foregrounded()
+                XCTAssertFalse(indicator.isHidden, "The original deadline expired while inactive")
+                try await wait("Screen Sharing waiting for the challenge") { server.record.challengeHeld }
+                XCTAssertFalse(status.isHidden)
+                XCTAssertFalse(indicator.isHidden)
+                XCTAssertEqual(status.text, "Resuming desktop…")
+                XCTAssertFalse(viewer.controlsInputAvailable())
+                viewer.view.layoutIfNeeded()
+                XCTAssertNotNil(indicator.window)
+                XCTAssertFalse(indicator.bounds.isEmpty)
+                server.record.deliverChallenge()
             case .background: await viewer.background()
             case .revoked: state.allowed = false
             case .end: coordinator.endSession()
@@ -1013,6 +1049,9 @@ private func desktopWriterFinished(_ group: DispatchGroup) -> Bool { group.wait(
             try await wait("Reject a changed key before authentication") { viewer.identityVerificationGuide != nil }
         } else if scenario.recovers {
             try await wait("Fresh Standard picture over verified loopback SSH") { viewer.session.desktopFrameReady }
+            if scenario == .inactive {
+                try await wait("Fresh desktop replaces progress") { indicator.isHidden && viewer.controlsInputAvailable() }
+            }
             XCTAssertNil(viewer.videoStartupCheck)
         }
         XCTAssertEqual(state.starts, 1)
@@ -4942,6 +4981,67 @@ extension DesktopSSHTransportTests {
         }
     }
 
+    private func checkAutomaticPiPMenu(_ viewer: HostedVideoViewer) throws {
+        let key = DesktopPictureInPicture.key
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: key)
+        defer { defaults.set(previous, forKey: key) }
+        defaults.removeObject(forKey: key)
+        let mac = try DirectMacRecordV1.normalized(name: "Synthetic Mac", addresses: ["127.0.0.1"],
+                                                   port: 5900, sshPort: 22)
+        let coordinator = VNCRemoteDesktopView.Coordinator(mac: mac)
+        coordinator.viewer = viewer
+        func item() throws -> [String: Any] {
+            try XCTUnwrap(viewer.testDisplaySections().flatMap { $0["items"] as? [[String: Any]] ?? [] }
+                .first { $0["kind"] as? String == "automaticPiP" })
+        }
+        coordinator.configureDesktopReturn(supportsPiP: false)
+        XCTAssertEqual(try item()["disabled"] as? Bool, true)
+        coordinator.configureDesktopReturn(supportsPiP: true)
+        let row = try item()
+        XCTAssertEqual(row["toggle"] as? Bool, false)
+        let menu = CompanionVNCMenu()
+        menu.sections = [["items": [row]]]
+        menu.selectionHandler = { viewer.testControlAction($0) }
+        menu.loadViewIfNeeded()
+        let cell = menu.tableView(menu.tableView, cellForRowAt: IndexPath(row: 0, section: 0))
+        let toggle = try XCTUnwrap(cell.accessoryView as? UISwitch)
+        XCTAssertTrue(toggle.isEnabled)
+        XCTAssertFalse(toggle.isOn)
+        toggle.isOn = true
+        toggle.sendActions(for: .valueChanged)
+        XCTAssertTrue(DesktopPictureInPicture.optedIn)
+        XCTAssertEqual(try item()["toggle"] as? Bool, true)
+        defaults.set(false, forKey: key)
+        XCTAssertEqual(try item()["toggle"] as? Bool, false)
+        if ProcessInfo.processInfo.environment["MACCOMPANION_SCREENSHOT_REVIEW"] == "1" {
+            menu.sections = viewer.testDisplaySections()
+            menu.title = "Display"
+            let panel = UINavigationController(rootViewController: menu)
+            viewer.addChild(panel)
+            panel.view.frame = CGRect(x: 0, y: 0, width: 360, height: 690)
+            panel.view.backgroundColor = .systemBackground
+            viewer.view.addSubview(panel.view)
+            panel.didMove(toParent: viewer)
+            menu.tableView.reloadData()
+            panel.view.layoutIfNeeded()
+            attachReturnView(panel.view, name: "Automatic PiP in Display")
+            panel.willMove(toParent: nil)
+            panel.view.removeFromSuperview()
+            panel.removeFromParent()
+        }
+    }
+
+    private func attachReturnView(_ view: UIView, name: String) {
+        let image = UIGraphicsImageRenderer(bounds: view.bounds).image { _ in
+            view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
+        }
+        let attachment = XCTAttachment(image: image)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     private func recovery(_ name: String, vectors: PictureVectors, peer: PictureControlPeer,
                           second: PictureControlPeer, tcp: DesktopControlPeer, window: PictureWindow, phoneTrial: Bool) async throws {
         let profile = vectors.iosTransportQA.viewerRecovery
@@ -5014,10 +5114,20 @@ extension DesktopSSHTransportTests {
         let portrait = CGSize(width: 968, height: 1910)
         original.deviceLandscapeViewportPixels = landscape
         original.devicePortraitViewportPixels = portrait
+        if name == "resumeProtected" { try checkAutomaticPiPMenu(viewer) }
+        let expectsBackdrop = name == "resumeNoPicture" || name == "resumeFreshVPN"
+        if expectsBackdrop { viewer.returnBackdropAllowed = { true } }
         viewer.becameInactive()
+        if name == "resumeProtected" {
+            let backdrop = try XCTUnwrap(viewer.value(forKey: "returnBackdrop") as? UIImageView)
+            let size = try XCTUnwrap(backdrop.image?.size)
+            XCTAssertLessThanOrEqual(max(size.width, size.height), 64)
+            XCTAssertNil(backdrop.superview)
+        }
         XCTAssertFalse(original.ordinaryControlInputAvailable)
         XCTAssertFalse(surface.isRetired)
         viewer.foregrounded()
+        XCTAssertNil(viewer.value(forKey: "returnBackdrop"))
         XCTAssertTrue(original.ordinaryControlInputAvailable)
         XCTAssertEqual(tcp.accepted, 1)
         var replies = [Bool]()
@@ -5073,11 +5183,14 @@ extension DesktopSSHTransportTests {
             original.pointerX(x, y: y, mask: 1)
             try await wait("Held Option and pointer") { peer.inputs == 3 || peer.ended }
             XCTAssertEqual(peer.inputs, 3)
+            await original.joinInput()
+            XCTAssertTrue(original.hasPendingInput, "The held key and button still need release after writes finish")
             let pair: [[AnyHashable: Any]] = [["key": input.function, "down": true],
                                               ["key": input.function, "down": false]]
             XCTAssertTrue(original.tryComposedTextEvents(pair) { replies.append($0) })
             // Enter synchronously, before the writer can dequeue the pair.
             viewer.becameInactive()
+            XCTAssertNil(viewer.value(forKey: "returnBackdrop"), "Input releases take priority over preview capture")
             XCTAssertEqual(original.canFloatDesktop ? "float" : "pause", decisions.releaseStillPending)
             var completed = false
             let background: (@escaping () -> Void) -> Void = { completion in viewer.background(completion: completion) }
@@ -5085,10 +5198,19 @@ extension DesktopSSHTransportTests {
             try await wait("Input barrier") { completed && !replies.isEmpty }
             XCTAssertEqual(replies, [false])
         } else {
+            if expectsBackdrop {
+                await original.joinInput()
+                XCTAssertFalse(original.hasPendingInput)
+                viewer.becameInactive()
+            }
             await viewer.background()
         }
         XCTAssertTrue(surface.isRetired)
         XCTAssertNil(old.video.surface)
+        if expectsBackdrop {
+            let backdrop = try XCTUnwrap(viewer.value(forKey: "returnBackdrop") as? UIImageView)
+            XCTAssertNil(backdrop.superview)
+        }
         XCTAssertFalse(original.ordinaryControlInputAvailable)
         XCTAssertFalse(original.tryClickX(5, y: 7, mask: 1))
         let drain = try XCTUnwrap(original.backgroundDrain)
@@ -5110,6 +5232,23 @@ extension DesktopSSHTransportTests {
         }
         if name != "resumeBeforeCleanup" { viewer.foregrounded() }
         viewer.foregrounded()
+        if name == "resumeProtected" {
+            XCTAssertNil(viewer.value(forKey: "returnBackdrop"))
+            let status = try XCTUnwrap(viewer.value(forKey: "status") as? UILabel)
+            XCTAssertEqual(status.text, "Resuming desktop…")
+            XCTAssertTrue(status.isHidden)
+            XCTAssertFalse(viewer.controlsInputAvailable())
+        }
+        if expectsBackdrop {
+            let backdrop = try XCTUnwrap(viewer.value(forKey: "returnBackdrop") as? UIImageView)
+            XCTAssertNotNil(backdrop.window)
+            XCTAssertFalse(backdrop.isUserInteractionEnabled)
+            XCTAssertLessThan(backdrop.alpha, 1)
+            XCTAssertFalse(viewer.controlsCopyTextAvailable())
+            if ProcessInfo.processInfo.environment["MACCOMPANION_SCREENSHOT_REVIEW"] == "1" {
+                attachReturnView(viewer.view, name: "Blurred desktop return")
+            }
+        }
         if !restoration.ready {
             try await wait("Wait for independent display restoration") { checks == 1 || ends > 0 }
             XCTAssertEqual(checks, 1, name)
@@ -5162,6 +5301,7 @@ extension DesktopSSHTransportTests {
                 XCTAssertEqual(startup.phase, .active)
                 XCTAssertTrue(startup.committed)
                 XCTAssertTrue(startup.video.isVisible)
+                XCTAssertNil(viewer.value(forKey: "returnBackdrop"))
                 XCTAssertEqual(next.deviceLandscapeViewportPixels, landscape)
                 XCTAssertEqual(next.devicePortraitViewportPixels, portrait)
                 XCTAssertEqual(phases.filter { $0 == "connected" }.count, name == "resumeProtected" ? 3 : 2)
@@ -5193,6 +5333,7 @@ extension DesktopSSHTransportTests {
         }
         XCTAssertEqual(starts, 0)
         XCTAssertEqual(saves - 1, decisions.freshLoginSaveCount)
+        XCTAssertNil(viewer.value(forKey: "returnBackdrop"), name)
         XCTAssertLessThanOrEqual(checks, 1)
         if phoneTrial {
             XCTAssertEqual(checks, 0)

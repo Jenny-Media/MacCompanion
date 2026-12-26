@@ -31,6 +31,7 @@
 @interface CompanionVNCViewer (ProtectedGestureTesting)
 - (void)scrollRemote:(UIPanGestureRecognizer * _Nonnull)gesture NS_SWIFT_NAME(testScroll(_:));
 - (NSArray<NSDictionary *> * _Nonnull)displayMenuSections NS_SWIFT_NAME(testDisplaySections());
+- (void)performControlAction:(NSDictionary * _Nonnull)action NS_SWIFT_NAME(testControlAction(_:));
 - (void)updateDesktopRotationShortcut NS_SWIFT_NAME(testRefreshRotation());
 - (BOOL)applyDesktopSizePreset:(NSInteger)preset advertisedPixels:(NSValue * _Nullable)pixels NS_SWIFT_NAME(testSize(_:pixels:));
 - (UIAlertController * _Nullable)displayModeConfirmationForPreset:(NSInteger)preset NS_SWIFT_NAME(testMirror(_:));
