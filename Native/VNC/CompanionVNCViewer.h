@@ -14,6 +14,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly, getter=isRetired) BOOL retired;
 /// Pixel coordinates start at the top left. Zero requests the original size.
 - (nullable UIImage *)snapshotForCrop:(CGRect)crop maximumDimension:(NSUInteger)limit;
+/// A small, blurred copy with no reference to the decoded frame.
+- (nullable UIImage *)returnBackdropForCrop:(CGRect)crop;
 - (void)retire;
 @end
 
@@ -69,6 +71,10 @@ typedef NS_ENUM(NSInteger, CompanionVNCRecoveryPhase) {
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
 @property(nonatomic, readonly) BOOL reopeningPausedDesktop;
 @property(nonatomic, readonly) UIView *playbackHost;
+@property(nonatomic, copy, nullable) NSDictionary<NSString *, id> *(^pictureInPictureMenuItem)(void);
+@property(nonatomic, copy, nullable) void (^automaticPiPHandler)(BOOL);
+@property(nonatomic, copy, nullable) BOOL (^returnBackdropAllowed)(void);
+- (void)discardReturnBackdrop;
 - (void)setInlineReturnPending:(BOOL)pending forSession:(id<CompanionDesktopVideoSession>)session
     NS_SWIFT_NAME(setInlineReturnPending(_:for:));
 - (BOOL)restartPausedDesktop:(id<CompanionDesktopVideoRecovery>)owner

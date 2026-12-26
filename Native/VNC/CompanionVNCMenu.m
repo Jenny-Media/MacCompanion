@@ -146,6 +146,28 @@ static void *CompanionMenuContentSizeContext = &CompanionMenuContentSizeContext;
     cell.accessoryType = [item[@"selected"] boolValue] ? UITableViewCellAccessoryCheckmark : [item[@"submenu"] boolValue] ? UITableViewCellAccessoryDisclosureIndicator : UITableViewCellAccessoryNone;
     cell.selectionStyle = disabled ? UITableViewCellSelectionStyleNone : UITableViewCellSelectionStyleDefault;
     cell.accessibilityIdentifier = [@"session-menu-" stringByAppendingString:item[@"kind"]];
+    if (item[@"toggle"]) {
+        UISwitch *toggle = [UISwitch new];
+        toggle.on = [item[@"toggle"] boolValue];
+        toggle.enabled = !disabled;
+        toggle.accessibilityLabel = item[@"title"];
+        toggle.accessibilityHint = item[@"subtitle"];
+        toggle.accessibilityIdentifier = cell.accessibilityIdentifier;
+        __weak CompanionVNCMenu *weak = self;
+        [toggle addAction:[UIAction actionWithHandler:^(UIAction *action) {
+            UISwitch *sender = action.sender;
+            CompanionVNCMenu *menu = weak;
+            if (!sender.enabled || !menu.selectionHandler) return;
+            NSMutableDictionary *choice = item.mutableCopy;
+            choice[@"toggle"] = @(sender.on);
+            menu.selectionHandler(choice);
+        }] forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = toggle;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.isAccessibilityElement = NO;
+        cell.accessibilityElements = @[toggle];
+        return cell;
+    }
     cell.accessibilityTraits = UIAccessibilityTraitButton | (disabled ? UIAccessibilityTraitNotEnabled : 0) | ([item[@"selected"] boolValue] ? UIAccessibilityTraitSelected : 0);
     return cell;
 }
@@ -225,6 +247,13 @@ static void *CompanionMenuContentSizeContext = &CompanionMenuContentSizeContext;
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
     NSDictionary *item = self.sections[path.section][@"items"][path.row];
     if (item[@"choices"] || [item[@"disabled"] boolValue]) { [tableView deselectRowAtIndexPath:path animated:NO]; return; }
+    if (item[@"toggle"]) {
+        [tableView deselectRowAtIndexPath:path animated:NO];
+        UISwitch *toggle = (UISwitch *)[tableView cellForRowAtIndexPath:path].accessoryView;
+        [toggle setOn:!toggle.on animated:YES];
+        [toggle sendActionsForControlEvents:UIControlEventValueChanged];
+        return;
+    }
     if ([item[@"push"] boolValue]) {
         [tableView deselectRowAtIndexPath:path animated:YES];
         if (self.selectionHandler) self.selectionHandler(item);

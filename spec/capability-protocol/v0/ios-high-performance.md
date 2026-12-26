@@ -1079,7 +1079,9 @@ to continue a remote session in the background.
 
 Only an explicitly enabled, active and unsuspended Picture in Picture
 window may keep an established single-buffer desktop running read-only
-in background. Keep the opt-in device local and off by default.
+in background. Keep the opt-in device local and off by default. Display in a
+High Performance session and Settings edit the same preference for all Macs
+on this device. Changing it never starts a second desktop connection.
 Require protected data and disable this path with Require Unlock.
 Use normal pause if held input still needs cleanup. Also pause on
 playback loss, suspension, stop, revoked permission or loss of access.
@@ -1091,6 +1093,17 @@ release only already-written controls on that exact stream. Retire the
 picture, cursor, decoder and media readers. Signal the background input
 completion independently of display cleanup. Never retain decoded frames
 to show on return. Entry before presentation cancels startup.
+
+For a brief automatic return, the viewer may keep one blurred, dimmed
+backdrop in memory for up to 60 seconds. Derive it once from the visible
+part of the last presented desktop before backgrounding. Bound the longer
+edge to 64 pixels and render an independent image without retaining a video
+buffer. Never use the backdrop as a framebuffer, readiness receipt, PiP
+source, Copy Text input, diagnostic or persistent image. Attach it only
+after activation, in the same viewer, during automatic recovery. Retire it
+on fresh readiness, failure, exit, memory pressure or lost access. Skip it
+for active PiP, Require Unlock or unavailable protected data. A missing
+backdrop never delays recovery or changes the input rules.
 
 At that boundary, stop submitting video and accepting decoder callbacks
 before detaching the surface or waiting for input release. A failure already

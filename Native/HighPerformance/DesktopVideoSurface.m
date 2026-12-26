@@ -387,6 +387,14 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
 }
 
 - (UIImage *)snapshotForCrop:(CGRect)crop maximumDimension:(NSUInteger)limit {
+    return [self snapshotForCrop:crop maximumDimension:limit blurred:NO];
+}
+
+- (UIImage *)returnBackdropForCrop:(CGRect)crop {
+    return [self snapshotForCrop:crop maximumDimension:64 blurred:YES];
+}
+
+- (UIImage *)snapshotForCrop:(CGRect)crop maximumDimension:(NSUInteger)limit blurred:(BOOL)blurred {
     NSAssert(NSThread.isMainThread, @"Snapshot on the main thread");
     if (!self.presented || !_display.superlayer || !ValidCrop(crop, _pixelSize)) return nil;
     CGFloat width = crop.size.width, height = crop.size.height;
@@ -398,6 +406,9 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
         region = [region imageByApplyingTransform:CGAffineTransformMakeScale(scale, scale)];
         width = MAX(1, round(width * scale));
         height = MAX(1, round(height * scale));
+    }
+    if (blurred) {
+        region = [[region imageByClampingToExtent] imageByApplyingGaussianBlurWithSigma:1.6];
     }
     CGImageRef copied = [_context createCGImage:region fromRect:CGRectMake(0, 0, width, height)
         format:kCIFormatRGBA8 colorSpace:_display.colorspace deferred:NO];

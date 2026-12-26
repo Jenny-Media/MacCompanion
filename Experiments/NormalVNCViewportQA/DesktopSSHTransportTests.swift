@@ -4942,6 +4942,67 @@ extension DesktopSSHTransportTests {
         }
     }
 
+    private func checkAutomaticPiPMenu(_ viewer: HostedVideoViewer) throws {
+        let key = DesktopPictureInPicture.key
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: key)
+        defer { defaults.set(previous, forKey: key) }
+        defaults.removeObject(forKey: key)
+        let mac = try DirectMacRecordV1.normalized(name: "Synthetic Mac", addresses: ["127.0.0.1"],
+                                                   port: 5900, sshPort: 22)
+        let coordinator = VNCRemoteDesktopView.Coordinator(mac: mac)
+        coordinator.viewer = viewer
+        func item() throws -> [String: Any] {
+            try XCTUnwrap(viewer.testDisplaySections().flatMap { $0["items"] as? [[String: Any]] ?? [] }
+                .first { $0["kind"] as? String == "automaticPiP" })
+        }
+        coordinator.configureDesktopReturn(supportsPiP: false)
+        XCTAssertEqual(try item()["disabled"] as? Bool, true)
+        coordinator.configureDesktopReturn(supportsPiP: true)
+        let row = try item()
+        XCTAssertEqual(row["toggle"] as? Bool, false)
+        let menu = CompanionVNCMenu()
+        menu.sections = [["items": [row]]]
+        menu.selectionHandler = { viewer.testControlAction($0) }
+        menu.loadViewIfNeeded()
+        let cell = menu.tableView(menu.tableView, cellForRowAt: IndexPath(row: 0, section: 0))
+        let toggle = try XCTUnwrap(cell.accessoryView as? UISwitch)
+        XCTAssertTrue(toggle.isEnabled)
+        XCTAssertFalse(toggle.isOn)
+        toggle.isOn = true
+        toggle.sendActions(for: .valueChanged)
+        XCTAssertTrue(DesktopPictureInPicture.optedIn)
+        XCTAssertEqual(try item()["toggle"] as? Bool, true)
+        defaults.set(false, forKey: key)
+        XCTAssertEqual(try item()["toggle"] as? Bool, false)
+        if ProcessInfo.processInfo.environment["MACCOMPANION_SCREENSHOT_REVIEW"] == "1" {
+            menu.sections = viewer.testDisplaySections()
+            menu.title = "Display"
+            let panel = UINavigationController(rootViewController: menu)
+            viewer.addChild(panel)
+            panel.view.frame = CGRect(x: 0, y: 0, width: 360, height: 690)
+            panel.view.backgroundColor = .systemBackground
+            viewer.view.addSubview(panel.view)
+            panel.didMove(toParent: viewer)
+            menu.tableView.reloadData()
+            panel.view.layoutIfNeeded()
+            attachReturnView(panel.view, name: "Automatic PiP in Display")
+            panel.willMove(toParent: nil)
+            panel.view.removeFromSuperview()
+            panel.removeFromParent()
+        }
+    }
+
+    private func attachReturnView(_ view: UIView, name: String) {
+        let image = UIGraphicsImageRenderer(bounds: view.bounds).image { _ in
+            view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
+        }
+        let attachment = XCTAttachment(image: image)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     private func recovery(_ name: String, vectors: PictureVectors, peer: PictureControlPeer,
                           second: PictureControlPeer, tcp: DesktopControlPeer, window: PictureWindow, phoneTrial: Bool) async throws {
         let profile = vectors.iosTransportQA.viewerRecovery
@@ -5014,10 +5075,19 @@ extension DesktopSSHTransportTests {
         let portrait = CGSize(width: 968, height: 1910)
         original.deviceLandscapeViewportPixels = landscape
         original.devicePortraitViewportPixels = portrait
+        if name == "resumeProtected" { try checkAutomaticPiPMenu(viewer) }
+        if name == "resumeNoPicture" { viewer.returnBackdropAllowed = { true } }
         viewer.becameInactive()
+        if name == "resumeProtected" {
+            let backdrop = try XCTUnwrap(viewer.value(forKey: "returnBackdrop") as? UIImageView)
+            let size = try XCTUnwrap(backdrop.image?.size)
+            XCTAssertLessThanOrEqual(max(size.width, size.height), 64)
+            XCTAssertNil(backdrop.superview)
+        }
         XCTAssertFalse(original.ordinaryControlInputAvailable)
         XCTAssertFalse(surface.isRetired)
         viewer.foregrounded()
+        XCTAssertNil(viewer.value(forKey: "returnBackdrop"))
         XCTAssertTrue(original.ordinaryControlInputAvailable)
         XCTAssertEqual(tcp.accepted, 1)
         var replies = [Bool]()
@@ -5085,10 +5155,15 @@ extension DesktopSSHTransportTests {
             try await wait("Input barrier") { completed && !replies.isEmpty }
             XCTAssertEqual(replies, [false])
         } else {
+            if name == "resumeNoPicture" { viewer.becameInactive() }
             await viewer.background()
         }
         XCTAssertTrue(surface.isRetired)
         XCTAssertNil(old.video.surface)
+        if name == "resumeProtected" {
+            let backdrop = try XCTUnwrap(viewer.value(forKey: "returnBackdrop") as? UIImageView)
+            XCTAssertNil(backdrop.superview)
+        }
         XCTAssertFalse(original.ordinaryControlInputAvailable)
         XCTAssertFalse(original.tryClickX(5, y: 7, mask: 1))
         let drain = try XCTUnwrap(original.backgroundDrain)
@@ -5110,11 +5185,20 @@ extension DesktopSSHTransportTests {
         }
         if name != "resumeBeforeCleanup" { viewer.foregrounded() }
         viewer.foregrounded()
+        if name == "resumeNoPicture" { XCTAssertNotNil(viewer.value(forKey: "returnBackdrop")) }
         if name == "resumeProtected" {
             let status = try XCTUnwrap(viewer.value(forKey: "status") as? UILabel)
             XCTAssertEqual(status.text, "Resuming desktop…")
             XCTAssertTrue(status.isHidden)
             XCTAssertFalse(viewer.controlsInputAvailable())
+            let backdrop = try XCTUnwrap(viewer.value(forKey: "returnBackdrop") as? UIImageView)
+            XCTAssertNotNil(backdrop.window)
+            XCTAssertFalse(backdrop.isUserInteractionEnabled)
+            XCTAssertLessThan(backdrop.alpha, 1)
+            XCTAssertFalse(viewer.controlsCopyTextAvailable())
+            if ProcessInfo.processInfo.environment["MACCOMPANION_SCREENSHOT_REVIEW"] == "1" {
+                attachReturnView(viewer.view, name: "Blurred desktop return")
+            }
         }
         if !restoration.ready {
             try await wait("Wait for independent display restoration") { checks == 1 || ends > 0 }
@@ -5168,6 +5252,7 @@ extension DesktopSSHTransportTests {
                 XCTAssertEqual(startup.phase, .active)
                 XCTAssertTrue(startup.committed)
                 XCTAssertTrue(startup.video.isVisible)
+                XCTAssertNil(viewer.value(forKey: "returnBackdrop"))
                 XCTAssertEqual(next.deviceLandscapeViewportPixels, landscape)
                 XCTAssertEqual(next.devicePortraitViewportPixels, portrait)
                 XCTAssertEqual(phases.filter { $0 == "connected" }.count, name == "resumeProtected" ? 3 : 2)
@@ -5199,6 +5284,7 @@ extension DesktopSSHTransportTests {
         }
         XCTAssertEqual(starts, 0)
         XCTAssertEqual(saves - 1, decisions.freshLoginSaveCount)
+        XCTAssertNil(viewer.value(forKey: "returnBackdrop"), name)
         XCTAssertLessThanOrEqual(checks, 1)
         if phoneTrial {
             XCTAssertEqual(checks, 0)
