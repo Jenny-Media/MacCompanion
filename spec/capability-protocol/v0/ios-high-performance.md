@@ -43,7 +43,9 @@ distributing it internally does not approve it for customer distribution.
   Use separate desktop attempt, media generation, layout and input epochs.
   Revalidate foreground, access, active owner and attempt at every delayed
   completion and just before any credential, output, input or save action.
-  Late callbacks from a retired generation have no effect.
+  The only foreground exception for a new login is an already initiated,
+  pinned SSH return during brief inactivity as defined below. Late callbacks
+  from a retired generation have no effect.
 - Preserve the ordered address, trust, approval and login rules and deadlines
   of the direct profile. Record the actual connected numeric peer while the
   socket is owned. Preserve address bytes, family and scope. Associate that
@@ -63,7 +65,8 @@ distributing it internally does not approve it for customer distribution.
   identifiers or persist it. A class label alone cannot authorize video.
 - Bind an attempt to the route class and generation. If eligibility has
   changed before the key query and access is still authorized, use the
-  untouched Standard channel. Once the query starts, stop on path change
+  untouched Standard channel. For an automatic fresh SSH return, select
+  the route after verification as described below. Once the query starts, stop on path change
   through first presentation, including during cleanup and fallback.
   Access revocation always stops. Do not redial, move the media sockets
   or start another login on a stale path. The Standard worker must
@@ -73,9 +76,10 @@ distributing it internally does not approve it for customer distribution.
 - A path observation alone cannot switch the engine of a presented
   desktop. Keep the verified peer and protected streams while they are
   healthy. An actual connection failure uses recovery. On foreground
-  return take a fresh eligibility snapshot before waiting for restoration
-  and hold it through the replacement's first presentation. A changed
-  path during this wait or exchange cancels the replacement.
+  return take a fresh eligibility snapshot before waiting for restoration.
+  Hold it through first presentation when reusing the same SSH connection.
+  A changed path cancels that replacement. Only the verified idle SSH
+  closure described below permits a new path snapshot.
 - The parent owns SSH, not the viewer's forwarded child. Only one desktop
   child can be opening, live or retiring. Preserve bridge flow control and
   resource bounds, EOF propagation, cancellation and the two-second close
@@ -194,8 +198,9 @@ replacement. A failed startup or Standard connection emits no such sample.
    Keep readiness, codec and pending frame queues bounded. Discard isolated
    invalid packets. A confirmed integrity failure cannot become a timeout.
 6. For Virtual Display request one exact size. For Mirror leave the
-   physical layout untouched. Use adaptive quality, up to 60 fps, no
-   audio playback and no audio session activation. Discard required audio traffic.
+   physical layout untouched. Use adaptive quality up to 60 fps. Discard
+   required audio traffic and never play Mac audio. Keep the audio session
+   inactive except for the opt-in AVKit presentation described below.
    Do not change the Mac's speaker settings. Disable content-bearing logs,
    diagnostic dumps, trace payloads and engine credential retention. Preserve
    privacy covers and the app's existing interruption and recovery rules.
@@ -402,10 +407,8 @@ alone are insufficient. Keep content covered and input blocked until then.
 Publish ready and fulfill requested saving once. Preserve the shared canvas,
 viewport, visibility badge, Copy Text, keyboard, pointer, shortcuts, pending
 input cancellation, Files and one Live Activity. No automatic engine switch
-after presentation. Adapt quality in place. On interruption release input,
-cover and pause. Require fresh geometry and presentation on return. Preserve
-the existing one replacement and nine-second resume limits with the same
-engine. A deliberate new launch reevaluates eligibility from scratch.
+within a presented session. Adapt quality in place. On interruption release
+input. Apply the protected background return rules below.
 
 ## Virtual desktop sizing
 
@@ -491,7 +494,8 @@ replacement or retirement. Do not extend the presentation deadline.
 
 After first decode, an authenticated loss notification may arm one
 observer for that display binding. A gap alone, idle video, or continued
-decoder output with no presentation does not justify a refresh. After
+decoder output with no presentation does not justify a loss refresh.
+The separate inline refresh requires a lifecycle transition. After
 at least 350 ms with at least three more submissions but no decoder
 output, fence ordinary input, discard queued actions and release held
 input. Request a fresh reference on the same protected stream. If output
@@ -1045,7 +1049,7 @@ shutdown, late corruption, cancellation, supersession and lost authority.
 * A return to the same virtual desktop may continue after successful
   retirement of the presented stream. Require a new authenticated physical
   layout in the protected exchange before requesting a virtual display,
-  and a fresh matching presentation. The return cannot use Standard.
+  and a fresh matching presentation. A live-parent return cannot use Standard.
 * A confirmed switch to Mirror uses the existing cleanup interval and
   requires new nonvirtual layout metadata matching a complete
   framebuffer before input. Trackpad has no picture or layout request.
@@ -1056,25 +1060,81 @@ shutdown, late corruption, cancellation, supersession and lost authority.
 None of these decisions attests to the physical display or speaker state.
 Keep external confirmation mandatory for policies that require it.
 
-### Background return on the protected development path
+### Background return on the protected path
 
-Keep brief inactivity separate from background entry. On entry, admit
-no new user events. Capture cleanup authority only from the attached,
+Stop user input on inactivity. A foreground-only interruption must not
+lose a desktop update and then permit input against stale pixels.
+After skipping a picture or returning from Picture in Picture, snapshot
+the binding's decoder completion count at activation. Require an inline
+receipt for a later update before accepting any input, including keyboard
+events. Allow one request for a fresh picture after 900 ms without a
+receipt. After another three seconds use normal pause and replacement.
+Report interrupted text delivery once. Never replay input.
+
+Only when the user opts in and the desktop is eligible for Picture in
+Picture may the app activate a mixed playback audio session to prepare
+AVKit inline and support silent floating video. Release that session when
+the player retires. This does not enable Mac audio or grant permission
+to continue a remote session in the background.
+
+Only an explicitly enabled, active and unsuspended Picture in Picture
+window may keep an established single-buffer desktop running read-only
+in background. Keep the opt-in device local and off by default.
+Require protected data and disable this path with Require Unlock.
+Use normal pause if held input still needs cleanup. Also pause on
+playback loss, suspension, stop, revoked permission or loss of access.
+Do not present Metal in the background.
+
+On normal pause, capture cleanup authority only from the attached,
 presented owner before detaching the surface. Invalidate queued work and
 release only already-written controls on that exact stream. Retire the
 picture, cursor, decoder and media readers. Signal the background input
 completion independently of display cleanup. Never retain decoded frames
 to show on return. Entry before presentation cancels startup.
 
+At that boundary, stop submitting video and accepting decoder callbacks
+before detaching the surface or waiting for input release. A failure already
+latched by the live decoder still stops recovery. A later callback from an
+in-flight decode cannot start a second teardown. Keep the original receiver
+bound only for held input release and verified display cleanup. Revocation
+of that receiver still prevents a clean handoff.
+
 The protected profile uses the viewer's single replacement allowance
 on return. There is no retained media stream to probe. The nine-second
 deadline includes waiting for the old owner to finish. Require clean
 protected display release, drained operations, closed media sockets,
 confirmation of cleanup by the connection owner, current app
-access, fresh eligibility and an unchanged SSH parent, Mac and account.
+access, fresh eligibility and the same Mac and account.
 Reject a stale viewer, missing confirmation or unsuccessful shutdown.
 
-Use a new attempt, forwarded key query, direct comparison and protected
+Only when SSH is definitively closed before reserving the new forwarded
+channel may the staged viewer use its single replacement for a fresh
+verified connection. A path change before this handoff, including during
+cleanup, is permitted. Require the original trusted host key. Hand off
+within the nine-second budget and apply normal startup limits. Keep the
+confirmed display intent while SSH connects. Network observations during
+the dial do not cancel it. Select the engine using the authenticated socket,
+current Wi-Fi observation and local subnet when ready to start the desktop.
+Use High Performance only with a confirmed eligible route. Otherwise use
+the untouched Standard channel over that same verified SSH parent. Standard
+does not require Wi-Fi continuity. Do not change routes or repeat login once
+the protected key query begins. Keep the existing startup checks from then on.
+
+A foreground-initiated automatic SSH return may finish authentication
+through brief inactivity, such as Control Center, while access, protected
+data and the original pin remain valid. Wait for activation before opening
+the desktop forward and again before starting Screen Sharing if interrupted
+during forwarding. Bound each wait by the startup budget. Recheck ownership,
+access, the trusted key and the same live parent on return. Do not accept
+input while inactive. Cancel on background entry during this attempt, End,
+loss of access or timeout. Never make a second SSH attempt automatically.
+Never redial on ambiguous open or close,
+after reservation, or on a login or trust failure. Preserve Main for
+Mirror and the confirmed viewport for device sizing. A second background
+entry during any replacement, including the initial dial, requires
+explicit retry. Do not repeat saving or transfer a pending file read.
+
+With a live SSH parent use a new attempt, forwarded key query, direct comparison and protected
 login. Require a fresh matching virtual display and a complete presented
 picture before restoring input. Preserve the viewport and existing Files
 owner. Do not replay input, request a second save, start another activity,
@@ -1250,7 +1310,7 @@ existing connection coordinator. No shipping build, saved Mac or UI action
 supplies a policy. Missing policy and ineligible requests keep the original
 Standard child. Only fresh foreground Mirror or virtual requests can participate.
 Freeze the viewer's chosen preset and viewport before the SSH open. A
-working-size retry, automatic resume or Trackpad must never start
+working-size retry, same-parent resume or Trackpad must never start
 a fresh engine selection. Replacing a provisional owner must preserve the
 frozen dimensions and must not count as another user connection.
 
@@ -1299,7 +1359,8 @@ interface, the on-link prefix and a matching zone for link-local IPv6.
 Carry the original socket address including scope through control and
 media. Keep unsupported routes and ineligible requests on
 Standard. Recheck path continuity before consuming the forwarded child.
-Treat repeated equal path observations as a single observation. An actual
+Treat repeated equal path observations as a single observation. A fresh
+automatic return uses the latest observation at selection. A subsequent
 change before the key query leaves the original verified Standard channel
 available. Revoke a selected startup when its path changes. Once presented,
 a route observation alone cannot close a healthy authenticated session or

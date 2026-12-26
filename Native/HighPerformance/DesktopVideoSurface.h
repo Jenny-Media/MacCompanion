@@ -23,9 +23,19 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, copy, nullable) void (^didFail)(DesktopVideoSurface *surface);
 @property(nonatomic, readonly) NSUInteger pendingCount;
 @property(nonatomic, readonly) NSUInteger presentedCount;
+/// Decoder sequence of the last real drawable, independent of redraw count.
+@property(nonatomic, readonly) uint64_t lastPresentedUpdate;
+@property(nonatomic, readonly) BOOL hasUnpresentedUpdate;
 /// Last real receipt when two outstanding draws are blocking a newer frame.
 @property(nonatomic, readonly, nullable) NSNumber *backloggedAfter;
 - (BOOL)submitCompleteUpdate:(NSArray<DesktopVideoBand *> *)bands;
+/// Single-buffer image backed by the last real presentation. Never a pending tile.
+@property(nonatomic, readonly, nullable) CVPixelBufferRef presentedPixelBuffer;
+/// Invalidate queued work while preserving the visible image for the return.
+@property(nonatomic, getter=isRenderingSuspended) BOOL renderingSuspended;
+/// During startup only, keep the newest image under cover for a new receipt.
+- (void)suspendCoveredRendering;
+- (void)retainCoveredUpdate:(NSArray<DesktopVideoBand *> *)bands;
 /// Only during the synchronous first-frame callback, while still covered.
 - (void)withholdFirstPresentation;
 /// Resubmit the newest complete picture without inventing a decoder update.

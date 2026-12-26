@@ -102,7 +102,8 @@ static CGRect CompanionVNCNormalizedDisplayRect(NSDictionary *display) {
 @property CompanionVNCDisplayHandoffPhase phase;
 @property NSInteger targetPreset, previousPreset, fallbackFromPreset;
 @property CGSize fallbackPixels;
-@property BOOL fullRestart;
+@property BOOL fullRestart, automaticReturn;
+@property CGSize returnViewport;
 @property(nonatomic, copy) NSDictionary *monitorTarget;
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
 @property BOOL requiresVerifiedVirtualLayout;
@@ -222,6 +223,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 @property UIView *toolbar;
 @property RemoteMacControls *remoteControls;
 @property BOOL controlsCustomization, restoresControlsKeyboard;
+@property BOOL inlineReturnPending, restoreInlineKeyboard;
 @property UIView *tabletopPad;
 @property UILabel *tabletopLabel;
 @property NSArray<UIGestureRecognizer *> *tabletopGestures;
@@ -630,7 +632,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.secondaryTap.numberOfTouchesRequired = 2;
     // Preserve Desktop's existing double-tap zoom. Input-only has no image
     // zoom, so its secondary tap need not wait for another tap.
-    self.secondaryTap.delegate = self;
+    for (UIGestureRecognizer *gesture in @[self.secondaryTap, self.drag, self.hold, self.remoteScroll, self.remotePinch])
+        gesture.delegate = self;
     [self.canvas addGestureRecognizer:self.secondaryTap];
     self.canvas.panGestureRecognizer.minimumNumberOfTouches = 2;
     [self.canvas.pinchGestureRecognizer addTarget:self action:@selector(desktopZoomGestureChanged:)];
@@ -926,6 +929,27 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self prepareConnectionWithSession:[CompanionVNCSession new]];
 }
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+- (BOOL)reopeningPausedDesktop { return self.displayHandoff.automaticReturn; }
+- (UIView *)playbackHost { return self.canvas; }
+
+- (void)setInlineReturnPending:(BOOL)pending forSession:(id<CompanionDesktopVideoSession>)session {
+    if (self.session != session || self.exited || pending == self.inlineReturnPending) return;
+    self.inlineReturnPending = pending;
+    [self.textComposer waitForPicture:pending];
+    if (pending) {
+        [self retirePointerForControlSequence];
+        self.restoreInlineKeyboard = self.input.isFirstResponder;
+        if (self.restoreInlineKeyboard) [self.input resignFirstResponder];
+    } else {
+        BOOL restore = self.restoreInlineKeyboard;
+        self.restoreInlineKeyboard = NO;
+        if (self.textSendInterrupted) [self showTextSendWarning];
+        else if (restore && self.connectionForegroundAvailable && !self.presentedViewController)
+            [self.input becomeFirstResponder];
+    }
+    [self updateRemoteKeyAvailability];
+}
+
 - (BOOL)restartingProtectedVirtualDisplay {
     return self.displayHandoff.active && self.displayHandoff.protectedSwitch &&
         self.displayHandoff.previousPreset > 0 && self.displayHandoff.targetPreset > 0;
@@ -1016,7 +1040,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
     // The initial owner passes these raw pixels to both engines. Standard
     // must resolve its own layout, without High Performance alignment.
-    if (newAttempt && approved && !CGSizeEqualToSize(approved.confirmedViewport, CGSizeZero)) {
+    if (newAttempt && self.displayHandoff.automaticReturn && !CGSizeEqualToSize(self.displayHandoff.returnViewport, CGSizeZero)) {
+        [self captureDesktopViewportPixels:self.displayHandoff.returnViewport forPreset:self.displayHandoff.targetPreset];
+    } else if (newAttempt && approved && !CGSizeEqualToSize(approved.confirmedViewport, CGSizeZero)) {
         [self captureDesktopViewportPixels:approved.confirmedViewport forPreset:approved.targetPreset];
     }
 #endif
@@ -1079,7 +1105,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     }
     // A native session can report Connected again on layout and progress
     // changes. Continue publishing freshness, but make one save decision.
-    __block BOOL deliveredReadiness = NO;
+    // A verified replacement publishes readiness without repeating the
+    // original user's Keychain or Quick Connect save request.
+    __block BOOL deliveredReadiness = self.displayHandoff.automaticReturn;
     self.session.stateHandler = ^(NSString *state, NSDictionary *stats) {
         CompanionVNCViewer *strong = weak; if (!strong || !owner || strong.session != owner) return;
         strong.latestCounters = stats;
@@ -1187,6 +1215,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
             if (strong.recoveryPhase == CompanionVNCRecoveryPhaseReplacing
                 && [owner conformsToProtocol:@protocol(CompanionDesktopVideoRecovery)]) firstReady = NO;
 #endif
+            strong.displayHandoff.automaticReturn = NO;
             [strong completeResumeReadiness];
             [strong updateCursor];
             if (strong.sessionPhaseHandler) strong.sessionPhaseHandler(@"connected");
@@ -1262,6 +1291,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self startResuming:resuming retryingStoppedVideo:NO];
 }
 - (void)startResuming:(BOOL)resuming retryingStoppedVideo:(BOOL)retryingStoppedVideo {
+    [self startResuming:resuming retryingStoppedVideo:retryingStoppedVideo freshReturn:NO];
+}
+- (void)startResuming:(BOOL)resuming retryingStoppedVideo:(BOOL)retryingStoppedVideo freshReturn:(BOOL)freshReturn {
     if (self.deferredDisplayFailure) return;
     NSDictionary *login;
     if (resuming) login = [self.credentialState loginForResume];
@@ -1272,10 +1304,25 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (!login || ![login[@"username"] length] || ![login[@"password"] length]) {
         [self finishCredentialSession]; self.login.hidden = NO; self.starting = NO; [self updateConnectionChrome]; return;
     }
-    if (!resuming) {
+    if (!resuming || freshReturn) {
         self.displayHandoff = [CompanionVNCDisplayHandoff new];
         self.displayHandoff.previousPreset = self.restoredDesktopSizePreset;
-        self.displayHandoff.targetPreset = [self desktopPresetForNewConnection];
+        // A replacement restores the confirmed desktop. A pending choice
+        // still belongs to the next explicit Virtual Display request.
+        self.displayHandoff.targetPreset = freshReturn ? self.restoredDesktopSizePreset : [self desktopPresetForNewConnection];
+        if (freshReturn) {
+            self.displayHandoff.automaticReturn = YES;
+            NSInteger preset = self.displayHandoff.targetPreset;
+            if (!preset) {
+                self.displayHandoff.monitorTarget = @{@"main": @YES};
+                self.resumeDisplayID = nil;
+            } else if (CompanionVNCDesktopUsesDeviceSize((int)preset)) {
+                self.displayHandoff.returnViewport = [self capturedDesktopViewportPixelsForPreset:preset];
+            }
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+            self.displayHandoff.requiresVerifiedVirtualLayout = preset > 0;
+#endif
+        }
         if (!self.inputOnly) self.displayHandoff.phase = CompanionVNCDisplayHandoffPhaseConnecting;
     }
     [self invalidateTextReview:NO]; self.textReviewViewportPending=NO; self.deferredTextReviewFailure=nil;
@@ -1289,7 +1336,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.attemptUsername = login[@"username"];
     BOOL sameParent = NO;
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
-    sameParent = resuming && !retryingStoppedVideo && self.protectedVideo && self.approvedVideoChange.owner != self.session;
+    sameParent = resuming && !freshReturn && !retryingStoppedVideo && self.protectedVideo && self.approvedVideoChange.owner != self.session;
 #endif
     if (!sameParent) [self.connectionProgress beginWaitingForDisplays:self.mirrorRetirementDelay > 0];
     self.connectionProgress.submittedUsername = self.attemptUsername;
@@ -1305,10 +1352,10 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
             username:login[@"username"] password:login[@"password"]];
         return;
     }
-    BOOL fresh = !resuming || (self.displayHandoff.fullRestart && self.displayHandoff.attempts == 0);
+    BOOL fresh = !resuming || freshReturn || (self.displayHandoff.fullRestart && self.displayHandoff.attempts == 0);
     BOOL eligible = fresh && !self.inputOnly && self.displayHandoff.active
         && !self.displayHandoff.fallbackFromPreset && !self.displayHandoff.recoveryAttempts
-        && !self.reconnectWhenReady;
+        && (freshReturn || !self.reconnectWhenReady);
     NSDictionary *monitor = self.displayHandoff.monitorTarget;
     self.freshVideoMirror = eligible && self.displayHandoff.targetPreset == 0 && (!monitor || [monitor[@"main"] boolValue]);
     self.freshVideoPreset = eligible ? self.displayHandoff.targetPreset : 0;
@@ -1322,6 +1369,22 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.freshVideoMirror = NO;
 #endif
 }
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+- (BOOL)restartPausedDesktop:(id<CompanionDesktopVideoRecovery>)owner retire:(void (^)(void))retire {
+    if (self.session != owner || owner.running || !self.connectionForegroundAvailable || self.exited ||
+        self.recoveryPhase != CompanionVNCRecoveryPhaseReplacing || self.displayHandoff.active ||
+        self.inputOnly || !self.connectHandler || !self.credentialState.accessAllowed ||
+        !self.credentialState.loginForResume) return NO;
+    // Consume this return before opening another route. Keep the bounded
+    // session login and the last confirmed mode, never read the editing fields.
+    // Keep Replacing through the SSH dial and any Standard fallback.
+    if (CompanionVNCDesktopUsesDeviceSize((int)self.restoredDesktopSizePreset) &&
+        CGSizeEqualToSize([self capturedDesktopViewportPixelsForPreset:self.restoredDesktopSizePreset], CGSizeZero)) return NO;
+    retire();
+    [self startResuming:YES retryingStoppedVideo:NO freshReturn:YES];
+    return YES;
+}
+#endif
 - (void)connectionAction {
     if (!self.session.running && !self.starting) {
         if (self.recoveryStage == 112) [self showRecoveryVerification];
@@ -1537,6 +1600,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         self.session.stateHandler = nil; self.session.frameHandler = nil; self.session.cursorHandler = nil; self.session.displayLayoutHandler = nil;
         self.restoredDesktopSizePreset = self.displayHandoff.previousPreset; self.desktopSizeRestored = YES;
     }
+    self.displayHandoff.automaticReturn = NO;
     [self.displayHandoff finishWithOutcome:stage == 116 ? 3 : stage == 117 || stage == 120 ? 5 : 4];
     UIApplication.sharedApplication.idleTimerDisabled = NO;
     BOOL rejectedLoginOrTrust = [@[@2,@7,@8,@111,@112,@113,@115] containsObject:@(stage)];
@@ -1659,7 +1723,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
     // The placeholder may still own a key query, or a Standard child may
     // have taken over. Neither can cross an interruption before admission.
-    if (self.displayHandoff.active && self.displayHandoff.protectedSwitch) self.interruptedVideoStage = 123;
+    if (self.displayHandoff.automaticReturn) self.interruptedVideoStage = 102;
+    else if (self.displayHandoff.active && self.displayHandoff.protectedSwitch) self.interruptedVideoStage = 123;
     if (self.interruptedVideoStage || self.videoStartupCheck || (self.protectedVideo && self.displayHandoff.active)) {
         if (!self.interruptedVideoStage) self.interruptedVideoStage = 102;
         self.videoStartupCheck = nil;
@@ -1692,10 +1757,14 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (void)foregrounded {
     if (self.exited) return;
     if (self.foreground) {
+        BOOL returning = self.inputInactive;
         if (self.inputInactive) { self.inputInactive = NO; [self.session resumeInputAfterInterruption]; [self updateCursor]; [self updateTrackpadFeedback]; }
         [self revealPendingVideoIfReady];
         if (self.deferredDisplayFailure) { [self finishDeferredDisplayFailureAfterFiles]; return; }
         if (self.displayHandoff.active) [self updateDisplayModeRestoration];
+        // An unchanged desktop has no inline receipt or reconnect callback.
+        if (returning && self.textSendInterrupted && !self.inlineReturnPending && self.session.connected
+            && !self.displayHandoff.active && !self.checkingResume) [self showTextSendWarning];
         [self updateRemoteKeyAvailability]; [self revealDeferredTextReviewFailure]; return;
     }
     self.foreground = YES; self.inputInactive = NO;
@@ -1848,6 +1917,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self retireVideoSurface];
 }
 - (void)retireVideoSurface {
+    self.inlineReturnPending = self.restoreInlineKeyboard = NO;
     id<CompanionDesktopVideoSurface> old = self.videoSurface;
     if (!old) return;
     self.videoSurface = nil;
@@ -2535,7 +2605,10 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.tabletopSecondaryTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(secondaryClickAt:)];
     self.tabletopSecondaryTap.numberOfTouchesRequired = 2;
     self.tabletopGestures = @[tap, pan, hold, scroll, self.tabletopSecondaryTap];
-    for (UIGestureRecognizer *gesture in self.tabletopGestures) [self.tabletopPad addGestureRecognizer:gesture];
+    for (UIGestureRecognizer *gesture in self.tabletopGestures) {
+        gesture.delegate = self;
+        [self.tabletopPad addGestureRecognizer:gesture];
+    }
 }
 - (void)prepareTrackpadFeedback {
     self.trackpadFeedback = [[CompanionVNCTrackpadFeedback alloc] initWithSurface:self.canvas];
@@ -2598,7 +2671,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (self.retiringPointerGestures) return;
     self.retiringPointerGestures = YES;
     [self releasePointer]; [self cancelTrackpadTouches];
-    NSArray *gestures = self.drag ? [@[self.click, self.drag, self.hold, self.remoteScroll, self.remotePinch]
+    NSArray *gestures = self.drag ? [@[self.click, self.secondaryTap, self.drag, self.hold, self.remoteScroll, self.remotePinch]
         arrayByAddingObjectsFromArray:self.tabletopGestures ?: @[]] : @[];
     for (UIGestureRecognizer *gesture in gestures) {
         BOOL enabled = gesture.enabled; gesture.enabled = NO; gesture.enabled = enabled;
@@ -2757,6 +2830,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     return valid;
 }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
+    // A fresh frame can arrive between touch-down and recognition. Local
+    // scroll-view zoom has its own delegate and stays available.
+    if (self.inlineReturnPending || self.inputInactive || !self.foreground) return NO;
     // The canvas and tabletop tap recognizers see the first touch even if it
     // becomes a drag or a pinch. Keep that touch in the original gesture.
     [self hideDesktopRotationShortcut];
@@ -3073,7 +3149,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 }
 - (void)keyboard { [self toggleKeyboardWithFeedback:YES]; }
 - (void)toggleKeyboardWithFeedback:(BOOL)feedback {
-    if (self.textReview) return;
+    if (self.textReview || self.inlineReturnPending) return;
     BOOL before = self.input.isFirstResponder;
     if (before) [self.input resignFirstResponder]; else [self.input becomeFirstResponder];
     [self updateKeyboardButton];
@@ -3620,7 +3696,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self showTextComposerWithInitialText:text savedTitle:title available:available];
 }
 - (BOOL)sessionKeyInputAvailable {
-    return self.foreground && !self.exited && !self.inputInactive && !self.restoreViewportPending
+    return !self.inlineReturnPending && self.foreground && !self.exited && !self.inputInactive && !self.restoreViewportPending
         && !self.checkingResume && !self.textReview && !self.controlsCustomization && self.session.connected
         && (![self.session conformsToProtocol:@protocol(CompanionDesktopVideoSession)] || self.currentFrameReady);
 }
@@ -3756,7 +3832,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     return self.session.desktopSizeAvailable;
 }
 - (BOOL)displayChangeAllowed {
-    return self.foreground && !self.exited && !self.inputInactive && !self.inputOnly && !self.textReview
+    return !self.inlineReturnPending && self.foreground && !self.exited && !self.inputInactive && !self.inputOnly && !self.textReview
         && !self.deferredDisplayFailure && !self.displayHandoff.active && !self.restoreViewportPending
         && !self.checkingResume && !self.pendingDesktopSizePreset
         && !self.pendingStreamDisplayID && [self desktopSizeChoiceAvailable];
@@ -4069,6 +4145,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     return fallback;
 }
 - (BOOL)retryWithWorkingSizeAfterPreset:(NSInteger)preset {
+    if (self.displayHandoff.automaticReturn) return NO;
     if ((self.displayHandoff.active && self.displayHandoff.fallbackFromPreset) || !self.connectionForegroundAvailable
         || ![self.credentialState loginForResume] || self.inputOnly || self.textReview
         || (self.filesTransferActiveHandler && self.filesTransferActiveHandler())) return NO;
@@ -4156,7 +4233,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
             && [self retryWithWorkingSizeAfterPreset:handoff.targetPreset]) return;
     }
     BOOL retryImage = stage == 120 && handoff.recoveryAttempts == 0 && !handoff.fallbackFromPreset;
-    BOOL replace = handoff.resizeRequested && handoff.targetPreset > 0 && (stage == 121 || retryImage)
+    BOOL replace = !handoff.automaticReturn && handoff.resizeRequested && handoff.targetPreset > 0 && (stage == 121 || retryImage)
         && self.connectionForegroundAvailable && [self.credentialState loginForResume] != nil;
     [self retireDisplayModeOwner];
     if (!replace) {
@@ -4384,7 +4461,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self advanceRecoveryTo:CompanionVNCRecoveryPhaseReplacing];
     handoff.phase = CompanionVNCDisplayHandoffPhaseRetryScheduled; self.starting = YES;
     id<CompanionDesktopSession> owner = self.session; __weak CompanionVNCViewer *weak = self;
-    BOOL exhausted = self.displayHandoff.recoveryAttempts >= 1;
+    BOOL exhausted = handoff.automaticReturn || self.displayHandoff.recoveryAttempts >= 1;
     dispatch_async(dispatch_get_main_queue(), ^{
         CompanionVNCViewer *strong = weak;
         if (!strong || strong.session != owner || strong.exited || strong.displayHandoff != handoff || !handoff.retryScheduled) return;
@@ -4506,6 +4583,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (self.protectedVideo) {
         CGSize target = CGSizeMake(size.width * 2, size.height * 2);
         if ([self.session.diagnosticCounters[@"layoutVirtual"] boolValue] && CGSizeEqualToSize(self.protectedVideo.videoSurface.pixelSize, target)) {
+            if (deviceSize) [self captureDesktopViewportPixels:pixels forPreset:preset];
             [self retainDesktopSizePreset:preset];
             return YES;
         }
@@ -4695,10 +4773,13 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 }
 - (void)showTextSendWarning {
     if (self.recoveryController) return;
+    // A connected trackpad has no framebuffer. Using the login panel here
+    // would hide its controls behind connection progress.
+    BOOL overlay = self.hasDesktopContent || (self.inputOnly && self.session.connected);
     __weak CompanionVNCViewer *weak = self;
     [self showRecoveryController:[DirectRecoveryBridgeV1 interruptedTextWithDone:^{
         [weak acknowledgeTextSendWarning];
-    }] overFrame:self.hasDesktopContent];
+    }] overFrame:overlay];
 }
 - (void)acknowledgeTextSendWarning {
     self.textSendInterrupted = NO;

@@ -197,3 +197,44 @@ Both resume modes require the same verified app, transport package, phone code, 
 Before each pointer pair, require the displayed clock to change. If it stalls before input, validate the stationary marker, active guest geometry and decoder teardown, end that session, and require a restored host before starting an independent case. Keep the failure in the report. The pilot requires successful clean coverage in addition to any such isolated failures. Consecutive clean freezes, failed final controls, missing evidence, unconfirmed input, a lost device, serious thermal pressure, unclassified errors or failed restoration stop the campaign. No retries erase a failed result.
 
 After testing stop the relay and guest target, verify display restoration, remove only this run's temporary guest files and dedicated QA installation, and preserve private evidence.
+
+## Background return and Picture in Picture
+
+Use the same private lab, pinned guest and installed MC Switch QA app as above.
+Run each command separately with a fresh output name. Leave the device unlocked.
+The runner opens Clock on the phone, waits for the chosen duration and returns
+to the same app process. It uses USB event files without attaching a debugger.
+
+```sh
+python3 -B Experiments/DesktopStress/returns.py "$S" pause-30 virtual pause 30
+python3 -B Experiments/DesktopStress/returns.py "$S" drop-60 mirror drop 60
+python3 -B Experiments/DesktopStress/returns.py "$S" pip-180 mirror pip 180
+python3 -B Experiments/DesktopStress/returns.py "$S" saved-300 virtual saved 300
+python3 -B Experiments/DesktopStress/returns.py "$S" close-30 virtual close 30
+python3 -B Experiments/DesktopStress/returns.py "$S" idle-30 mirror idle 30
+python3 -B Experiments/DesktopStress/returns.py "$S" interrupt-30 virtual interrupt 30
+```
+
+Each policy works with `virtual` or `mirror` and 30, 60, 180 or 300 seconds.
+
+* `pause` checks desktop release and a new video connection over the original SSH session.
+* `drop` closes only the test relay's idle SSH connection six seconds after video release. It requires exactly one new SSH connection on return.
+* `pip` enables the local preference. `saved` requires the opt-in to survive a relaunch. Run it immediately after `pip`.
+* `close` withdraws the AVKit media source eight seconds into PiP. This exercises a system stop without tapping the Close button. The relay must observe video shutdown before the phone returns to the viewer.
+* `idle` reduces guest animation near foreground return to exercise a quieter desktop.
+* `interrupt` drops idle SSH and holds the replacement greeting. A second trip to Clock must leave an explicit retry with no third dial or extra desktop login.
+
+With PiP off, a preflight calls the viewer's inactivity callback while guest
+video continues. It requires the pending release to prevent floating, then
+checks that keyboard and pointer input stay blocked until a fresh receipt.
+This models a transient system overlay. Clock transitions use the actual
+iOS lifecycle. PiP runs also check that the playback view is directly
+behind the canvas with matching geometry. Each recovery may issue only
+one save callback across the original connection and its replacement.
+
+The reader checks the background interval, input availability, AVKit start and
+buffer counts, SSH and video connection counts, new inline presentations,
+guest clock changes, both remote pointer positions and final guest layout.
+An enqueued sample does not prove that iOS displayed every individual frame.
+The driver sends one disposable login. All reconnection decisions belong to
+the app. The lab supplies a fixed local route and does not exercise WAN routing.

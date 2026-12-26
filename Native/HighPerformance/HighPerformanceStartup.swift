@@ -450,6 +450,14 @@ import RFBTransport
     let cursorClock = DesktopCursorClock()
     private var inputDrain: Task<Void, Never>?
 
+    var completedPictures: UInt64 { transport?.completedPictures ?? 0 }
+
+    func refreshInlinePicture(from session: DesktopProtectedSession) async {
+        guard !Task.isCancelled, inputOwner === session, phase == .active, committed,
+              video.waitingForInlineFrame, session.canObserveLossPresentation, authorized else { return }
+        await transport?.refreshInlinePicture()
+    }
+
     func presentedVideo(_ update: UInt64, from session: DesktopProtectedSession) {
         guard videoInputBlocked, inputOwner === session, phase == .active,
               session.canObserveLossPresentation else { return }
@@ -464,7 +472,7 @@ import RFBTransport
         if let exitRelease {
             return releasing && exitRelease == display && verifiedParent?.isActive == true ? display : nil
         }
-        guard policyAllowsInput, releasing || !videoInputBlocked,
+        guard policyAllowsInput, releasing || (releaseOwner == nil && !videoInputBlocked),
               releasing ? (releaseOwner === session || video.ownsPresentedSurface(session)) : video.isVisible
         else { return nil }
         return display
@@ -472,11 +480,19 @@ import RFBTransport
 
     func beginPause(_ session: DesktopProtectedSession) {
         guard inputOwner === session, phase == .active, committed, receiverInstalled,
-              video.ownsPresentedSurface(session, enteringBackground: true) else { return }
+              video.ownsPresentedSurface(session, enteringBackground: true),
+              let display = confirmedDisplay, let transport else { return }
+        if let rejection = transport.beginPause(display) {
+            failedReleaseCheck = rejection
+            releaseFailureStage = 131
+            return
+        }
         releaseOwner = session
     }
 
     private(set) var releaseFailureStage: Int?
+    private(set) var failedReleaseCheck: DesktopProtectedTransport.ReleaseCheck?
+    private(set) var decoderFailedDuringRelease = false
 
     /// The control epoch and original viewer stay attached. A fresh layout
     /// identity fences old receipts even if a later change returns to the
@@ -541,7 +557,7 @@ import RFBTransport
             clean = await engine.retireResize(change.target)
         }
         guard liveResize === change else { return }
-        if !clean { releaseFailureStage = await engine.releaseFailureStage }
+        if !clean { (releaseFailureStage, failedReleaseCheck) = await engine.releaseFailure }
         guard liveResize === change, clean, change.current(), authorized, transport === engine
         else { return fail(.cancelled) }
         video.retire()
@@ -564,7 +580,8 @@ import RFBTransport
            let engine = transport, let display = confirmedDisplay {
             retireInput()
             clean = await engine.retirePresented(display, resizing: resizing)
-            if !clean { releaseFailureStage = await engine.releaseFailureStage }
+            decoderFailedDuringRelease = engine.decoderFailedDuringRelease
+            if !clean { (releaseFailureStage, failedReleaseCheck) = await engine.releaseFailure }
         }
         await joinControl()
         await video.join()
@@ -577,6 +594,8 @@ import RFBTransport
         pauseComplete = true
         return true
     }
+
+    struct ReturnParentClosed: Error {}
 
     /// A resumed viewer always consumes another verified child. It cannot
     /// inherit a previous public key or use an ordinary connection fallback.
@@ -598,9 +617,15 @@ import RFBTransport
 #endif
         guard case .attempt = selection else { throw CancellationError() }
         var forwarded: DirectDesktopSSHTunnel?
-        try await Self.withReplacement(on: parent, owner: owner, isCurrent: current) {
-            forwarded = $0
-            return true
+        do {
+            try await Self.withReplacement(on: parent, owner: owner, isCurrent: current) {
+                forwarded = $0
+                return true
+            }
+        } catch DesktopSSHFailure.closedBeforeForward {
+            // Only the atomic reservation check can distinguish a lost idle
+            // channel from a forward that may already have reached the Mac.
+            throw ReturnParentClosed()
         }
         guard let child = forwarded else { throw CancellationError() }
         do {
@@ -1351,11 +1376,13 @@ import RFBTransport
                                 accept: (DirectDesktopSSHTunnel) -> Bool) async throws {
         func current() -> Bool {
             !Task.isCancelled && parent.id == owner.parent && parent.macID == owner.mac &&
-                parent.account.utf8.elementsEqual(owner.account.utf8) && parent.isActive && isCurrent()
+                parent.account.utf8.elementsEqual(owner.account.utf8) && isCurrent()
         }
         guard current() else { throw CancellationError() }
+        // Only the locked reservation can classify an idle channel loss.
+        // Cancellation or a loss after reservation must never trigger a redial.
         let next = try await parent.openDesktopStream()
-        guard current(), next.session === parent,
+        guard current(), parent.isActive, next.session === parent,
               forResizeGreeting || (next.remote.isActive && next.bridge.isActive), accept(next) else {
             guard await next.closeStream() else { throw DesktopKeyFailure.retirement }
             throw CancellationError()

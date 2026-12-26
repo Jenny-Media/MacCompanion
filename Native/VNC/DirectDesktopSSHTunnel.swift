@@ -214,6 +214,9 @@ final class DesktopSSHSession: @unchecked Sendable {
     }
 
     var isActive: Bool { lock.withLock { closing == nil && channel.isActive } }
+    var lostIdleConnection: Bool {
+        lock.withLock { available && closing == nil && !channel.isActive }
+    }
 
     #if MACCOMPANION_DEVICE_TRIAL || MACCOMPANION_INTERNAL_HP_BETA || MACCOMPANION_APP_STORE_HP
     // Pair the authenticated remote address with this same socket's local interface.
@@ -498,8 +501,11 @@ final class DirectDesktopSSHTunnel: @unchecked Sendable {
         if let error = error as? SSHClientError, case .allAuthenticationOptionsFailed = error { return 111 }
         return 110
     }
+    typealias BeforeForward = @MainActor @Sendable (DesktopSSHSession) async throws -> Void
+
     static func open(addresses: [String], sshPort: Int, screenSharingPort: Int,
                      username: String, password: String, coordinatorOwnsParent: Bool = false, macID: UUID? = nil,
+                     beforeForward: BeforeForward? = nil,
                      validateHost: @escaping @MainActor @Sendable (String) async throws -> Void,
                      attemptingAddress: @escaping @MainActor @Sendable (String) -> Void = { _ in },
                      routeReport: @escaping @MainActor @Sendable (String, CompanionVNCRouteResult, Int) -> Void = { _, _, _ in },
@@ -509,13 +515,14 @@ final class DirectDesktopSSHTunnel: @unchecked Sendable {
             do {
                 return try await openUnchecked(addresses: addresses, sshPort: sshPort, screenSharingPort: screenSharingPort,
                     username: username, password: password, coordinatorOwnsParent: coordinatorOwnsParent, macID: macID,
-                    validateHost: validateHost, attemptingAddress: attemptingAddress,
+                    beforeForward: beforeForward, validateHost: validateHost, attemptingAddress: attemptingAddress,
                     routeReport: routeReport, progress: progress, opening: opening)
             } catch { opening.cancel(); throw error }
         } onCancel: { opening.cancel() }
     }
     private static func openUnchecked(addresses: [String], sshPort: Int, screenSharingPort: Int,
                                       username: String, password: String, coordinatorOwnsParent: Bool, macID: UUID?,
+                                      beforeForward: BeforeForward?,
                                       validateHost: @escaping @MainActor @Sendable (String) async throws -> Void,
                                       attemptingAddress: @escaping @MainActor @Sendable (String) -> Void,
                                       routeReport: @escaping @MainActor @Sendable (String, CompanionVNCRouteResult, Int) -> Void,
@@ -556,7 +563,12 @@ final class DirectDesktopSSHTunnel: @unchecked Sendable {
         let session = DesktopSSHSession(client: client, channel: parent, opening: opening, peer: peer,
                                         endpoint: endpoint, port: screenSharingPort, macID: macID,
                                         account: username, reusable: coordinatorOwnsParent)
-        do { return try await session.openDesktopStream() }
+        do {
+            // Keep the authenticated parent under the opening cancellation
+            // handler until the owner allows Screen Sharing to begin.
+            try await beforeForward?(session)
+            return try await session.openDesktopStream()
+        }
         catch { await session.close(); throw error }
     }
 

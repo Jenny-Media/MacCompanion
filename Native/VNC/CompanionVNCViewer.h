@@ -25,8 +25,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
 @class CompanionVNCViewer;
-/// The already-presented engine owns its one automatic return. This path
-/// cannot select another engine or send the credentials to a new connector.
+/// The already-presented engine owns its one automatic return. A lost SSH
+/// parent can hand off to the normal verified opener before desktop login.
 @protocol CompanionDesktopVideoRecovery <CompanionDesktopVideoSession>
 @property(nonatomic, readonly) BOOL videoChangeAvailable;
 @property(nonatomic, readonly) NSInteger videoChangeFailureStage;
@@ -67,6 +67,12 @@ typedef NS_ENUM(NSInteger, CompanionVNCRecoveryPhase) {
 
 @interface CompanionVNCViewer : UIViewController
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+@property(nonatomic, readonly) BOOL reopeningPausedDesktop;
+@property(nonatomic, readonly) UIView *playbackHost;
+- (void)setInlineReturnPending:(BOOL)pending forSession:(id<CompanionDesktopVideoSession>)session
+    NS_SWIFT_NAME(setInlineReturnPending(_:for:));
+- (BOOL)restartPausedDesktop:(id<CompanionDesktopVideoRecovery>)owner
+                     retire:(void (^)(void))retire NS_SWIFT_NAME(restartPausedDesktop(_:retire:));
 - (void)cancelGesturesForVideoLossInSession:(id<CompanionDesktopSession>)session
     NS_SWIFT_NAME(cancelGesturesForVideoLoss(in:));
 - (BOOL)canRenderVideoSurface:(id<CompanionDesktopVideoSurface>)surface
@@ -181,8 +187,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCRecoveryPhase) {
 @property(nonatomic, readonly) BOOL restartingProtectedVirtualDisplay;
 /// Only during the synchronous retirement and restart of a confirmed mode change.
 @property(nonatomic, readonly) BOOL switchingProtectedDisplayMode;
-/// The SSH query has consumed the original child. Keep the path check
-/// through first presentation even if Standard now owns the viewer.
+/// Guard automatic redials from the new dial, and ordinary High Performance
+/// launches from the key query, through first presentation on either engine.
 @property(nonatomic, copy, nullable) BOOL (^videoStartupCheck)(void);
 - (BOOL)validateVideoStartup;
 - (BOOL)canReplacePendingSession:(id<CompanionDesktopSession>)session preset:(NSInteger)preset

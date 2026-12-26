@@ -1,5 +1,16 @@
 #import <Metal/Metal.h>
+#import <AVFoundation/AVFoundation.h>
 #import "DesktopVideoSurface.h"
+
+/// Holds only synthetic test buffers. Simulates AVKit readiness and KVO failure.
+@interface HostedPiPRenderer : AVSampleBufferVideoRenderer
+@property BOOL busy;
+@property(nonatomic, readonly) NSUInteger submissions;
+@property(nonatomic, readonly) BOOL waiting;
+- (BOOL)received:(CVPixelBufferRef _Nonnull)buffer;
+- (void)becomeReady;
+- (void)failPlayback;
+@end
 
 @interface HostedVideoViewer : CompanionVNCViewer
 @property(nonatomic) CGSize testLandscapeViewport;

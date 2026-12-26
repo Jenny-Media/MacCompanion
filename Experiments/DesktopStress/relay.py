@@ -53,7 +53,7 @@ class Impairment:
             print('final-window', int(time.time()*1000), flush=True)
 
     def video(self, data):
-        if self.mode in ('clean','delay2200','silent'):
+        if self.mode in ('clean','delay2200','silent','closeIdle','interruptIdle'):
             return (data,)
         stream = data[8:12]
         if stream not in self.seen:
@@ -107,10 +107,16 @@ class Relay:
         self.rule = Impairment("clean")
         self.active = collections.Counter()
         self.lock = threading.Lock()
+        self.close_idle_at = None
+        self.closed_idle = False
 
     def pipe(self, source, port, rule):
         try:
             with source, socket.socket() as peer, selectors.DefaultSelector() as poll:
+                if port == 22 and self.closed_idle and rule.mode == "interruptIdle":
+                    print("held-greeting", int(time.time()*1000), flush=True)
+                    if self.halt.wait(8):
+                        return
                 peer.settimeout(5)
                 peer.bind((self.lab.up, 0))
                 peer.connect((self.lab.ip, port))
@@ -119,6 +125,13 @@ class Relay:
                     a.settimeout(5)
                     poll.register(a, selectors.EVENT_READ, b)
                 while not self.halt.is_set() and poll.get_map():
+                    if port == 22 and self.close_idle_at is not None:
+                        with self.lock:
+                            if (not self.closed_idle and not self.active[5900] and
+                                    time.monotonic() >= self.close_idle_at):
+                                self.closed_idle = True
+                                print("test-closed-idle", int(time.time()*1000), flush=True)
+                                return
                     for key, _ in poll.select(.25):
                         data = key.fileobj.recv(65536)
                         if data:
@@ -135,6 +148,8 @@ class Relay:
                 if port == 5900 and self.active[port] == 0:
                     if rule.first_release_ms is not None:
                         print("opening",rule.first_release_ms,len(rule.opening),flush=True)
+                    if rule.mode in ("closeIdle", "interruptIdle") and not self.closed_idle:
+                        self.close_idle_at = time.monotonic() + 6
                     rule.opening.clear()
                     print("packets", dict(rule.counts), flush=True)
                     print("fault", rule.mode, rule.released, rule.dropped, flush=True)

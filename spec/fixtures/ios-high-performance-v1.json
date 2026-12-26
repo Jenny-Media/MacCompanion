@@ -283,6 +283,31 @@
       "expected": "standard"
     },
     {
+      "name": "idleRedialNewEligibleWiFi",
+      "automaticReturn": true,
+      "pathUpdates": [1, 2, 2],
+      "expected": "attempt"
+    },
+    {
+      "name": "idleRedialNoObservation",
+      "automaticReturn": true,
+      "expected": "standard"
+    },
+    {
+      "name": "idleRedialOffLink",
+      "automaticReturn": true,
+      "pathUpdates": [1, 2],
+      "interfaceAddress": "10.1.0.7",
+      "expected": "standard"
+    },
+    {
+      "name": "idleRedialUnverified",
+      "automaticReturn": true,
+      "pathUpdates": [1, 2],
+      "verified": false,
+      "expected": "stop"
+    },
+    {
       "name": "noHostProof",
       "verified": false,
       "expected": "stop"
@@ -1298,6 +1323,22 @@
     "sameSizeNewLayout": "freshReceipt",
     "rotateProtection": "freshReceipt",
     "retireBeforeHandoff": "join"
+  },
+  "protectedReturn": {
+    "preActivationDecode": "holdInput",
+    "freshInlineReceipt": "resumeInput",
+    "releaseStillPending": "pause",
+    "idleSSHClosedBeforeReservation": "oneVerifiedDial",
+    "changedPathBeforeIdleRedial": "oneVerifiedDial",
+    "changedPathDuringIdleRedial": "reevaluateRoute",
+    "inactiveDuringIdleRedial": "holdVerifiedSSH",
+    "backgroundDuringIdleRedial": "explicitRetry",
+    "revokedDuringIdleRedial": "cancel",
+    "changedHostKeyDuringIdleRedial": "reject",
+    "silentPiPAudioSession": "mixWhilePreparingOrPlaying",
+    "forwardAlreadyReserved": "explicitRetry",
+    "secondInterruption": "explicitRetry",
+    "freshLoginSaveCount": 0
   },
   "startupOnlyFallback": {
     "validNoType33": "standardOnce",

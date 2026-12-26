@@ -40,6 +40,123 @@ import UIKit
     var observeRetirement: (() -> Void)?
     var observeComplete: ((DesktopVideoUpdates.Complete, Binding) -> Void)?
 #endif
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA
+    private(set) var pictureInPicture: DesktopPictureInPicture?
+    private var playbackFailed = false
+    var makePlayer: @MainActor () -> DesktopPictureInPicture? = {
+        DesktopPictureInPicture.supported ? DesktopPictureInPicture() : nil
+    }
+    private(set) var skippedInlinePicture = false
+    private var returnFence: UInt64?
+    private var returnWatch: Task<Void, Never>?
+    var waitingForInlineFrame: Bool { returnFence != nil }
+
+    func stopPictureInPicture() {
+        pictureInPicture?.retire()
+        pictureInPicture = nil
+    }
+
+    func retryPictureInPictureOnActivation() {
+        guard playbackFailed else { return }
+        playbackFailed = false
+        preparePictureInPicture()
+    }
+
+    func pictureInPicturePreferenceChanged() {
+        // UserDefaults notifications also arrive for unrelated preferences.
+        // Only a new opt-in or foreground activation permits another attempt.
+        if !DesktopPictureInPicture.optedIn { playbackFailed = false }
+        else { preparePictureInPicture() }
+    }
+
+    func suspendInlineRendering() {
+        guard let surface else { return }
+        if !frameReady, startup?.phase == .waiting {
+            mirrorReveal?.cancel()
+            mirrorReveal = nil
+            coveredMirrorReceipt = nil
+            surface.suspendCoveredRendering()
+            return
+        }
+        if frameReady && surface.hasUnpresentedUpdate { skippedInlinePicture = true }
+        surface.isRenderingSuspended = true
+    }
+
+    // Protected transport owns its decoder. A locally attached decoder
+    // instead reports through updates. Both count before main-actor delivery.
+    private var completedUpdate: UInt64 {
+        max(startup?.completedPictures ?? 0, updates?.completedCount ?? 0)
+    }
+
+    func hasUnpresentedPicture(after lastPresented: UInt64) -> Bool {
+        frameReady && completedUpdate > lastPresented
+    }
+
+    func returnInline(onStall: @escaping @MainActor () -> Void) {
+        pictureInPicture?.onClose = nil
+        pictureInPicture?.resumeInline()
+        guard let viewer, let session, viewer.session === session, startup != nil else { return }
+        // The decoder can have completed a frame whose main-actor delivery
+        // is still queued. Neither that frame nor an old receipt unlocks input.
+        returnFence = completedUpdate
+        skippedInlinePicture = false
+        viewer.setInlineReturnPending(true, for: session)
+        viewer.sessionPhaseHandler?("paused")
+        returnWatch?.cancel()
+        returnWatch = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(900)) } catch { return }
+            guard let self, self.waitingForInlineFrame, let owner = self.session as? DesktopProtectedSession,
+                  self.viewer?.session === owner else { return }
+            let refresh = Task { await owner.startup.refreshInlinePicture(from: owner) }
+            defer { refresh.cancel() }
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            if self.waitingForInlineFrame { onStall() }
+        }
+    }
+
+    /// A second frame may already be queued when the first creates the player.
+    /// Catch up even on a static desktop, without regressing a newer live feed.
+    func preparePictureInPicture() {
+        guard let surface, pictureInPicture?.needsFrame(surface.lastPresentedUpdate) != false,
+              !playbackFailed, DesktopPictureInPicture.optedIn,
+              UIApplication.shared.applicationState == .active,
+              let viewer, viewer.connectionForegroundAvailable, let session, viewer.session === session,
+              session.running, let startup, startup.phase == .active, startup.committed,
+              !waitingForInlineFrame, isVisible, session.videoSurface === surface,
+              !surface.isRenderingSuspended, let image = surface.presentedPixelBuffer else { return }
+        updatePlayer(image, update: surface.lastPresentedUpdate, viewer: viewer)
+    }
+
+    private func updatePlayer(_ image: CVPixelBuffer?, update: UInt64, viewer: CompanionVNCViewer) {
+        guard DesktopPictureInPicture.optedIn, !DirectAppLockV1.shared.enabled,
+              UIApplication.shared.isProtectedDataAvailable,
+              let image else {
+            let close = pictureInPicture?.onClose
+            stopPictureInPicture()
+            close?()
+            return
+        }
+        if UIApplication.shared.applicationState == .active {
+            guard isVisible else { return }
+            if pictureInPicture == nil {
+                guard !playbackFailed, let player = makePlayer() else { return }
+                pictureInPicture = player
+                player.onFailure = { [weak self, weak player] in
+                    guard let self, let player, self.pictureInPicture === player else { return }
+                    let close = player.onClose
+                    self.playbackFailed = true
+                    self.stopPictureInPicture()
+                    // Only a floating session installs this callback. Inline
+                    // playback failure must leave the Metal desktop intact.
+                    close?()
+                }
+                // Metal remains the only inline viewer and input surface.
+                player.configure(behind: viewer.playbackHost)
+            }
+        }
+        pictureInPicture?.feed(image, update: update)
+    }
+#endif
     private var updates: DesktopVideoUpdates?
 #if MACCOMPANION_HEVC_DECODER_QA
     private var decoder: DesktopHEVCDecoder?
@@ -133,6 +250,11 @@ import UIKit
         guard self.binding == binding, let startup, startup.acceptsVideo(binding.source),
               startup.receivedVideo, let surface, let session, viewer?.session === session,
               session.videoSurface === surface else { return false }
+        if startup.phase == .waiting, surface.isRenderingSuspended {
+            surface.retainCoveredUpdate(bands)
+            if redraw == nil { watchFirstPicture(binding) }
+            return false
+        }
         let submitted = surface.submitCompleteUpdate(bands)
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
         if submitted, presentationWatch == nil, let after = surface.backloggedAfter {
@@ -234,6 +356,21 @@ import UIKit
 #if targetEnvironment(simulator) && MACCOMPANION_PROTECTED_TRANSPORT_QA
         if self.binding == binding, startup?.receivedVideo == true { observeComplete?(update, binding) }
 #endif
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA
+        if self.binding == binding, let startup, startup.phase == .active, startup.committed,
+           startup.receivedVideo, startup.acceptsVideo(binding.source), let viewer,
+           let session, viewer.session === session, session.running, let surface, session.videoSurface === surface {
+            if pictureInPicture != nil {
+                updatePlayer(DesktopPictureInPicture.wholeFrame(update, size: surface.pixelSize),
+                             update: update.number, viewer: viewer)
+            }
+            // iOS does not allow Metal presentation while in the background.
+            if UIApplication.shared.applicationState != .active || !viewer.connectionForegroundAvailable {
+                skippedInlinePicture = true
+                return false
+            }
+        }
+#endif
         let bands = update.buffers.map {
             binding.band(buffer: $0.buffer, origin: $0.origin, update: update.number)
         }
@@ -287,6 +424,7 @@ import UIKit
                 return
             }
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
+            if !viewer.connectionForegroundAvailable { skippedInlinePicture = true }
             (session as? DesktopProtectedSession)?.presentationMetrics?.finish(.hidden)
 #endif
             return
@@ -323,6 +461,15 @@ import UIKit
         }
         if startup.phase == .active {
             if isVisible {
+#if MACCOMPANION_PROTECTED_TRANSPORT_QA
+                if let returnFence {
+                    guard update > returnFence else { return }
+                    self.returnFence = nil
+                    returnWatch?.cancel()
+                    returnWatch = nil
+                    viewer.setInlineReturnPending(false, for: session)
+                }
+#endif
                 session.videoSurfaceHandler?(surface)
                 // The activity controller throttles publication. Do not repeat
                 // the viewer’s first-frame or credential callbacks.
@@ -352,6 +499,7 @@ import UIKit
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
         // The viewer can synchronously replace the binding during reveal.
         if self.binding == binding, self.surface === surface {
+            preparePictureInPicture()
             (session as? DesktopProtectedSession)?.recordPresentation(update: update, time: time)
         }
 #endif
@@ -378,6 +526,12 @@ import UIKit
 #endif
         reservedRenderer = nil
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA
+        stopPictureInPicture()
+        playbackFailed = false
+        returnWatch?.cancel()
+        returnWatch = nil
+        returnFence = nil
+        skippedInlinePicture = false
         presentationWatch?.cancel()
         presentationWatch = nil
         redrawFence = nil

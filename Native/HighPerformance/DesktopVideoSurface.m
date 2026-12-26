@@ -56,6 +56,8 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
     CIImage *_deferredImage;
     uint64_t _deferredUpdate;
     uint64_t _drawEpoch;
+    NSUInteger _coveredRedraws;
+    BOOL _renderingSuspended;
     CIImage *_shown;
     uint64_t _lastSubmitted, _lastPresented;
     BOOL _submitted;
@@ -97,6 +99,58 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
 - (CALayer *)layer { return _display; }
 - (BOOL)isPresented { return !_retired && _shown != nil; }
 - (NSUInteger)pendingCount { return _pending.count; }
+- (uint64_t)lastPresentedUpdate { return _lastPresented; }
+- (BOOL)hasUnpresentedUpdate {
+    return _pending.count > 0 || _deferredImage != nil || _skippedLiveImage != nil;
+}
+- (CVPixelBufferRef)presentedPixelBuffer {
+    return self.presented && _display.superlayer ? _shown.pixelBuffer : NULL;
+}
+
+- (BOOL)isRenderingSuspended { return _renderingSuspended; }
+
+- (void)suspendCoveredRendering {
+    NSAssert(NSThread.isMainThread, @"Suspend on the main thread");
+    if (_retired || _renderingSuspended) return;
+    // The first Mirror receipt may still be waiting for its reveal timer.
+    // Never pair an older picture with the sequence of a discarded draw.
+    if (_deferredImage) {
+        _coveredImage = _deferredImage;
+        _lastSubmitted = _deferredUpdate;
+    } else {
+        _coveredImage = _pending[@(_lastSubmitted)] ?: _skippedLiveImage ?: _coveredImage;
+        if (!_coveredImage && _lastPresented == _lastSubmitted) _coveredImage = _shown;
+    }
+    _shown = nil;
+    self.renderingSuspended = YES;
+}
+
+- (void)retainCoveredUpdate:(NSArray<DesktopVideoBand *> *)bands {
+    NSAssert(NSThread.isMainThread, @"Retain on the main thread");
+    uint64_t update = bands.firstObject.update;
+    if (_retired || !_renderingSuspended || _shown || (_submitted && update <= _lastSubmitted)) return;
+    CIImage *image = [self compose:bands];
+    if (!image) return;
+    _submitted = YES;
+    _lastSubmitted = update;
+    _coveredImage = image;
+}
+
+- (void)setRenderingSuspended:(BOOL)suspended {
+    NSAssert(NSThread.isMainThread, @"Change rendering on the main thread");
+    if (_renderingSuspended == suspended || _retired) return;
+    // Coordinate only with the final commit. Never wait here for a drawable,
+    // a GPU completion or a presentation callback.
+    @synchronized (self) {
+        _renderingSuspended = suspended;
+        if (suspended) _drawEpoch++;
+    }
+    if (suspended) {
+        [_pending removeAllObjects];
+        _deferredImage = nil;
+        _skippedLiveImage = nil;
+    }
+}
 - (NSNumber *)backloggedAfter {
     return !_retired && _shown && _pending.count == 2 && _deferredImage
         ? @(_lastPresented) : nil;
@@ -116,6 +170,9 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
             || !CGRectEqualToRect(band.image.extent, (CGRect){CGPointZero, rect.size})) return nil;
         for (NSUInteger j = 0; j < i; j++) if (CGRectIntersectsRect(rect, bands[j].rect)) return nil;
         covered += (NSUInteger)(rect.size.width * rect.size.height);
+        // Preserve the original pixel buffer for PiP. Validation above and
+        // exact coverage guarantee that a single band covers the entire frame.
+        if (bands.count == 1) return CGSizeEqualToSize(rect.size, _pixelSize) ? band.image : nil;
         CGAffineTransform move = CGAffineTransformMakeTranslation(rect.origin.x, _pixelSize.height - CGRectGetMaxY(rect));
         CIImage *part = [band.image imageByApplyingTransform:move];
         result = result ? [part imageByCompositingOverImage:result] : part;
@@ -138,6 +195,7 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
 
 - (void)scheduleLatestForLiveRetry:(BOOL)retry {
 #if !TARGET_OS_SIMULATOR
+    if (_retired || _renderingSuspended) return;
     uint64_t update = _lastSubmitted, epoch = _drawEpoch;
     CIImage *image = _pending[@(update)];
     dispatch_group_enter(_work);
@@ -151,7 +209,7 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
 
 - (BOOL)enqueue:(NSArray<DesktopVideoBand *> *)bands {
     uint64_t update = bands.firstObject.update;
-    if (_retired || (_submitted && update <= _lastSubmitted)
+    if (_retired || _renderingSuspended || (_submitted && update <= _lastSubmitted)
         || (_deferredImage && update <= _deferredUpdate)) return NO;
     if (_pending.count >= 2 && !_shown) return NO;
     CIImage *image = [self compose:bands];
@@ -179,7 +237,7 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
 
 - (BOOL)retryCoveredUpdate {
     NSAssert(NSThread.isMainThread, @"Retry on the main thread");
-    if (_retired || _shown || !_coveredImage || !_display.superlayer
+    if (_retired || _renderingSuspended || _shown || !_coveredImage || !_display.superlayer
         || dispatch_group_wait(_work, DISPATCH_TIME_NOW) != 0) return NO;
     // Work is drained, but a skipped drawable can leave a slot waiting
     // indefinitely. Ignore receipts from before this redraw, including
@@ -187,8 +245,9 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
     _drawEpoch++;
     // A stuck drawable pool can skip every submission, even after the GPU
     // has drained. Preserve the cover's position and the surface binding.
-    // The epoch also fences callbacks that are already on the main queue.
-    if (_drawEpoch == 3 && !_presentedCount) {
+    // Suspension invalidates callbacks too, but does not consume a redraw.
+    _coveredRedraws++;
+    if (_coveredRedraws == 3 && !_presentedCount) {
         CAMetalLayer *replacement = [self newVideoLayer];
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
@@ -206,7 +265,7 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
 
 - (BOOL)retryLiveUpdateAfter:(uint64_t)threshold {
     NSAssert(NSThread.isMainThread, @"Retry on the main thread");
-    if (_retired || !_shown || !_display.superlayer || dispatch_group_wait(_work, DISPATCH_TIME_NOW) != 0) return NO;
+    if (_retired || _renderingSuspended || !_shown || !_display.superlayer || dispatch_group_wait(_work, DISPATCH_TIME_NOW) != 0) return NO;
     uint64_t update = _deferredImage ? _deferredUpdate : _lastSubmitted;
     if (update <= threshold) return NO;
     // A drawable can be skipped, still waiting for a receipt, or have
@@ -235,6 +294,12 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
 
 #if !TARGET_OS_SIMULATOR
 - (void)render:(CIImage *)image update:(uint64_t)update epoch:(uint64_t)epoch liveRetry:(BOOL)retry {
+    @synchronized (self) {
+        if (_renderingSuspended || epoch != _drawEpoch) {
+            dispatch_group_leave(_work);
+            return;
+        }
+    }
     id<CAMetalDrawable> drawable = [_display nextDrawable];
     if (!drawable) {
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -257,15 +322,25 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
             if (surface && epoch == surface->_drawEpoch) [surface presented:update time:time];
         });
     }];
-    [buffer addCompletedHandler:^(id<MTLCommandBuffer> result) {
-        if (result.status != MTLCommandBufferStatusCompleted) [self failed:update epoch:epoch];
-        dispatch_group_leave(self->_work);
-    }];
-    [buffer presentDrawable:drawable];
-    [buffer commit];
+    if (![self commitBuffer:buffer drawable:drawable update:update epoch:epoch]) dispatch_group_leave(_work);
 }
-
 #endif
+
+- (BOOL)commitBuffer:(id<MTLCommandBuffer>)buffer drawable:(id<CAMetalDrawable>)drawable
+               update:(uint64_t)update epoch:(uint64_t)epoch {
+    @synchronized (self) {
+        if (_renderingSuspended || epoch != _drawEpoch) return NO;
+        // Metal can run completion handlers when discarding an uncommitted
+        // buffer. Transfer ownership of the group leave only at commit.
+        [buffer addCompletedHandler:^(id<MTLCommandBuffer> result) {
+            if (result.status != MTLCommandBufferStatusCompleted) [self failed:update epoch:epoch];
+            dispatch_group_leave(self->_work);
+        }];
+        [buffer presentDrawable:drawable];
+        [buffer commit];
+        return YES;
+    }
+}
 
 - (void)missingDrawable:(uint64_t)update epoch:(uint64_t)epoch liveRetry:(BOOL)retry {
     if (_retired || epoch != _drawEpoch || !_pending[@(update)]) return;
@@ -335,6 +410,7 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
 - (void)retire {
     NSAssert(NSThread.isMainThread, @"Retire on the main thread");
     if (_retired) return;
+    self.renderingSuspended = YES;
     _retired = YES;
     self.didPresent = nil;
     self.didFail = nil;

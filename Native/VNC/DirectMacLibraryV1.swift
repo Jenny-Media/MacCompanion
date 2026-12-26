@@ -1145,6 +1145,9 @@ struct DirectMacEditorV1: View {
 struct DirectSessionSettingsV1: View {
     var library: DirectMacLibraryV1? = nil
     @Environment(\.dismiss) private var dismiss
+#if os(iOS) && MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    @AppStorage(DesktopPictureInPicture.key) private var automaticDesktopPiP = false
+#endif
     @AppStorage(VNCSessionActivityController.preferenceKey) private var showSession = true
     @AppStorage(CompanionVNCControlsHapticsPreference) private var controlsHaptics = true
     @State private var lock = DirectAppLockV1.shared
@@ -1231,6 +1234,19 @@ struct DirectSessionSettingsV1: View {
                     Text("Trackpad haptics have a separate setting.")
                 }
             }
+#if os(iOS) && MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+            Section {
+                Toggle("Start Picture in Picture Automatically", isOn: $automaticDesktopPiP)
+                    .disabled(lock.enabled)
+                    .accessibilityIdentifier("automatic-desktop-pip")
+            } header: { Text("Picture in Picture") } footer: {
+                if lock.enabled {
+                    Text("Picture in Picture is unavailable while Require Unlock is on.")
+                } else {
+                    Text("On this device, show the live Mac desktop over other apps during supported High Performance sessions. Anyone looking at this screen can see it. The Mac display may stay dark until you close the floating window.")
+                }
+            }
+#endif
         }.navigationBarTitleDisplayMode(.inline)
     }
     private var sync: some View {

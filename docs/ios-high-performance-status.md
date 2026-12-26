@@ -116,7 +116,7 @@ the local speakers keep working, input aligns at different scales and
 switching back releases the previous desktop.
 
 The [trial rule tests](../Experiments/HighPerformanceRouteProbe/Tests/DeviceTrialRules.swift)
-cover 55 indexed decisions including both device families, all presets,
+cover 59 indexed decisions including both device families, all presets,
 scoped IPv6, changed addresses, mismatched interfaces and per-attempt proof. The device
 builder rejected ten malformed configurations. Run the checks with a
 scratch directory in `$W` and stable Xcode.
@@ -1629,8 +1629,8 @@ attempt, presentation, protected receiver, stream, source and
 generation. It rechecks the input epoch immediately before framing.
 Ordinary input requires a visible foreground canvas. Brief inactivity
 permits release of previously written controls on the same attached
-presentation. Background entry retires the stream and surface, with
-one protected replacement available to an admitted returning viewer.
+presentation. By default, background entry retires the stream and surface.
+The optional Picture in Picture path below keeps a visible stream read-only.
 
 The viewer keeps the Standard limit of 512 queued events. Clicks and
 key groups are atomic at admission. Reservations fence ordinary controls
@@ -1678,17 +1678,63 @@ counting these toward feature parity.
 
 ### Protected background return
 
-The [development recovery owner](../Native/HighPerformance/DesktopProtectedRecovery.swift)
-uses the viewer's one replacement allowance. Its nine-second limit starts
-on foreground return and includes any remaining shutdown time. It requires
-the same live SSH parent, current access, renewed route eligibility and a
-clean protected release. The trial uses the remainder of the existing
-one-second background allowance for release after input has drained.
-It opens a fresh forwarded
-query, compares the new key on a new direct connection and waits for a
-newly confirmed display and presentation. It cannot select Standard.
-The input barrier runs independently of video shutdown. A pending
-Files read stays on the original SSH connection.
+The [recovery owner](../Native/HighPerformance/DesktopProtectedRecovery.swift)
+uses one automatic replacement after a clean protected release. The normal
+pause spends the remainder of the one-second background allowance on release
+after draining input. The nine-second replacement window starts on foreground
+return and includes any remaining shutdown. With a live SSH connection the
+viewer renews eligibility, queries the Screen Sharing key over a new forwarded
+channel, compares it on a new direct connection and waits for a confirmed
+display and presentation. A path change during this same-connection
+replacement cancels the attempt.
+
+If SSH has closed before that query, the coordinator can start one fresh
+connection using the original trusted host key and the current session login.
+It checks access, ownership, account, protected data and foreground state
+before handing off. The normal opener applies its own time limits, resolves
+addresses again and selects the engine on the route SSH actually reached.
+Network changes during cleanup or the fresh SSH dial are allowed. High
+Performance requires current on-link Wi-Fi evidence. Otherwise Standard
+uses the verified tunnel. After the protected key query starts, the
+normal continuity rules apply.
+
+During a brief interruption such as Control Center, the fresh SSH login
+may finish. Keep the verified parent while waiting for activation before
+starting Screen Sharing. End, access loss, background entry during the
+new dial or expiry of the startup budget cancels the attempt. A
+rejected key or login, interrupted release or changed owner cannot trigger
+this handoff. Only an idle parent lost before channel reservation permits
+a new dial. A fresh SSH connection does not restore pending file reads.
+An interruption during that dial or its startup requires explicit retry.
+Keep the last confirmed device viewport and the main monitor intent on
+replacement, even across a fold or a fallback to Standard. The new
+connection publishes readiness without repeating the user's save action.
+
+### Automatic Picture in Picture
+
+App Settings → Controls stores the opt-in on this device. It defaults to off.
+Require Unlock disables the feature. The High Performance app declares the
+AVKit playback background mode. Standard-only builds and widgets stay unchanged.
+The viewer feeds complete single-buffer pictures from the current confirmed
+display to AVKit. Multi-band video, unsupported devices and failed automatic
+starts use the usual pause. Only an eligible opted-in desktop can activate
+the shared playback session while preparing AVKit inline or showing PiP.
+It mixes with other apps and is released when the player retires. Mac
+audio packets are discarded and Mac speaker settings stay unchanged.
+
+The playback layer stays behind the exact canvas bounds even when the
+keyboard or toolbar changes the available space. A pending input release
+uses normal pause. Otherwise only an active, unsuspended PiP window can
+retain a session in the background. The viewer blocks input when inactive
+and skips Metal presentation in the background. Closing, suspending or
+pausing the window, losing protected data or revoking the preference
+releases the session. On return from PiP or a brief interruption that
+skipped a picture, keyboard and pointer input wait for a presentation
+newer than the decoder's synchronized count at activation. A queued
+older receipt cannot unlock input. Report a partial text send on inline
+return without resending it. If the desktop is static,
+the viewer requests a keyframe after 900 ms. A further three seconds without
+presentation starts the normal pause and recovery path.
 
 The [hosted trials](../Experiments/HighPerformanceRouteProbe/EVIDENCE.md#protected-background-return)
 use synthetic presentation receipts. The trial policy also runs without

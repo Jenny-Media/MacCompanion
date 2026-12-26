@@ -205,6 +205,7 @@ struct PictureVectors: Decodable {
         let phoneReplacement: PhoneReplacement
         struct ViewerRecovery: Decodable {
             struct Trial: Decodable {
+                let decoderStatusDuringPause: Int32?
                 let queries, controls: Int
                 let presented, wakeOnReturn: Bool
             }
@@ -840,6 +841,26 @@ final class PictureControlPeer: ChannelInboundHandler, @unchecked Sendable {
 }
 
 extension DesktopSSHTransportTests {
+    func testReturnRefreshWaitsForCompletePictureDuringDecoderLoss() {
+        typealias Loss = DesktopVideoLossRecovery
+        var loss = Loss(.init(submitted: 1, decoded: 1, complete: 1, gaps: 1))
+        XCTAssertTrue(loss.allowsInlineRefresh)
+        XCTAssertEqual(loss.sample(.init(submitted: 4, decoded: 1, complete: 1, gaps: 1)), .refresh)
+        XCTAssertFalse(loss.allowsInlineRefresh)
+        _ = loss.sample(.init(submitted: 5, decoded: 2, complete: 1, gaps: 1), foreground: false)
+        XCTAssertFalse(loss.allowsInlineRefresh)
+        _ = loss.sample(.init(submitted: 6, decoded: 3, complete: 2, gaps: 1), foreground: false)
+        XCTAssertTrue(loss.allowsInlineRefresh)
+        XCTAssertTrue(loss.blocksInput)
+        var stalledAgain = loss
+        XCTAssertEqual(stalledAgain.sample(.init(submitted: 9, decoded: 3, complete: 2, gaps: 2)), .refresh)
+        XCTAssertFalse(stalledAgain.allowsInlineRefresh)
+        loss.presented(1)
+        XCTAssertTrue(loss.blocksInput)
+        loss.presented(3)
+        XCTAssertFalse(loss.blocksInput)
+    }
+
     func testVideoLossWaitsForStalledDecodeThenNewPresentation() throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
         let rule = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url)).iosTransportQA.videoLossRecovery

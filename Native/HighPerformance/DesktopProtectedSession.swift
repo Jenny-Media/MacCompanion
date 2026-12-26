@@ -35,6 +35,9 @@ import RFBTransport
 
     func recordPresentation(update: UInt64, time: TimeInterval) {
         startup.presentedVideo(update, from: self)
+        // A cursor can arrive before the return picture or a loss-recovery
+        // receipt. Recheck its revision after both input gates have cleared.
+        if cursor.dirty { publishCursor() }
         guard let presentationMetrics else { return }
         guard running, !interrupted, !reviewing, !displayHandoffInputBlocked,
               startup.committed, startup.phase == .active, startup.video.isVisible else {
@@ -158,6 +161,15 @@ import RFBTransport
         return policy.eligibility() == selected
     }
     var videoChangeFailureStage: Int { startup.releaseFailureStage ?? 123 }
+    var canFloatDesktop: Bool {
+        // The normal pause reserves release-only authority while a control
+        // write drains. Floating must never strand a late key-up or drag.
+        connected && interrupted && writer == nil && held.releases(for: nil).isEmpty &&
+            !inputOnly && !reviewing && !resizing && !displayHandoffInputBlocked &&
+            !returnRequested && displayChange == nil && startup.phase == .active &&
+            startup.video.ownsPresentedSurface(self, enteringBackground: true)
+    }
+
     var videoChangeAvailable: Bool {
         guard let policy = recoveryPolicy, policy.ownsConnection(), let eligibility = policy.eligibility(),
               !policy.replacement.stagesReplacement || eligibility.admitsVideo,
@@ -352,6 +364,7 @@ import RFBTransport
 
     var composedTextReady: Bool {
         running && !resizing && !inputOnly && !displayHandoffInputBlocked && !interrupted && !reviewing &&
+            !startup.video.waitingForInlineFrame &&
             startup.inputDisplay(for: self) != nil
     }
     var ordinaryControlInputAvailable: Bool { reservation == nil && composedTextReady }
@@ -633,6 +646,9 @@ import RFBTransport
 
     private func stop(releaseInput: Bool) {
         guard stopDrain == nil else { return }
+        // Explicit End must clear the last desktop image before joining the
+        // input, display release or transport tasks, even while backgrounded.
+        startup.video.stopPictureInPicture()
         if releaseInput && !retired && backgroundDrain == nil && pendingReturn == nil {
             reserveDisplayRelease()
         }
