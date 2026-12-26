@@ -391,6 +391,9 @@ static BOOL ValidCrop(CGRect rect, CGSize size) {
 }
 
 - (UIImage *)returnBackdropForCrop:(CGRect)crop {
+    // The preview shares the renderer's bounded Metal queue. Never queue
+    // synchronous image creation behind a pending draw during interruption.
+    if (dispatch_group_wait(_work, DISPATCH_TIME_NOW) != 0) return nil;
     return [self snapshotForCrop:crop maximumDimension:64 blurred:YES];
 }
 

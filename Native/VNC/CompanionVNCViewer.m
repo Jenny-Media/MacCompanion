@@ -332,6 +332,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 @property(nonatomic, weak) id<CompanionDesktopSession> backgroundRetiredVirtualSource;
 @property UIImage *pendingRestorationFrame;
 @property NSUInteger statusGeneration;
+@property NSUInteger dueResumeGeneration;
+@property(nonatomic, copy) NSString *dueResumeMessage;
 @property UIStackView *statusRow;
 @property CompanionVNCVisibilityBadge *desktopVisibilityBadge;
 @property UILabel *desktopVisibilityLabel;
@@ -1701,9 +1703,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 }
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
 - (void)prepareReturnBackdrop {
-    [self discardReturnBackdrop];
-    if (!self.videoSurface || !self.returnBackdropAllowed || !self.returnBackdropAllowed()
-        || !self.session.connected || self.inlineReturnPending || ![self canShowDesktopVisibility]) return;
+    if (!self.foreground || !self.inputInactive || self.exited || !self.returnBackdropAllowed || !self.returnBackdropAllowed()
+        || !self.session.connected || self.inlineReturnPending || !self.hasRenderedDesktop) return;
     // Convert the visible viewport back into the selected monitor's pixel
     // coordinates. Keep neither the full desktop nor a live surface.
     CGRect viewport = [self.image convertRect:self.canvas.bounds fromView:self.canvas];
@@ -1739,7 +1740,11 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (void)becameInactive {
     if (!self.foreground || self.exited || self.inputInactive) return;
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
-    [self prepareReturnBackdrop];
+    [self discardReturnBackdrop];
+    // Check before suspension enqueues its own input barrier. A held key or
+    // in-flight write needs the main actor to send releases before any blur.
+    id<CompanionDesktopVideoSurface> visibleSurface = self.videoSurface;
+    if (visibleSurface && (self.protectedVideo.hasPendingInput || ![self canShowDesktopVisibility])) visibleSurface = nil;
 #endif
     [self closeConnectionSheet];
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
@@ -1758,6 +1763,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self.controls close]; [self releasePointer]; [self resetModifiers]; [self cancelTrackpadTouches];
     [self invalidateTextReview:YES];
     [self.session suspendInputForInterruption];
+#if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
+    if (visibleSurface && self.videoSurface == visibleSurface) [self prepareReturnBackdrop];
+#endif
     [self updateCursor]; [self updateTrackpadFeedback]; [self updateRemoteKeyAvailability];
 }
 - (void)background { [self backgroundWithCompletion:nil]; }
@@ -1843,6 +1851,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         [self revealPendingVideoIfReady];
         if (self.deferredDisplayFailure) { [self finishDeferredDisplayFailureAfterFiles]; return; }
         if (self.displayHandoff.active) [self updateDisplayModeRestoration];
+        if (returning) [self showDueResumeIndicator];
         // An unchanged desktop has no inline receipt or reconnect callback.
         if (returning && self.textSendInterrupted && !self.inlineReturnPending && self.session.connected
             && !self.displayHandoff.active && !self.checkingResume) [self showTextSendWarning];
@@ -2117,13 +2126,26 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 }
 - (void)scheduleResumeIndicator:(NSString *)message {
     NSUInteger generation = ++self.statusGeneration;
+    self.dueResumeMessage = nil;
     self.status.hidden = YES; [self updateStatusPresentation];
     __weak CompanionVNCViewer *weak = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1000 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        if (!weak || weak.statusGeneration != generation || !weak.foreground || weak.inputInactive || weak.exited
-            || !(weak.checkingResume || weak.starting || weak.restoreViewportPending)) return;
-        weak.status.text = message; weak.status.hidden = NO; [weak updateStatusPresentation];
+        CompanionVNCViewer *viewer = weak;
+        if (!viewer || viewer.statusGeneration != generation) return;
+        viewer.dueResumeGeneration = generation;
+        viewer.dueResumeMessage = message;
+        [viewer showDueResumeIndicator];
     });
+}
+- (void)showDueResumeIndicator {
+    // A brief interruption can span the deadline. Consume it once on
+    // activation, unless readiness, cancellation or another status won.
+    if (!self.dueResumeMessage || !self.connectionForegroundAvailable) return;
+    NSString *message = self.dueResumeMessage;
+    self.dueResumeMessage = nil;
+    if (self.dueResumeGeneration != self.statusGeneration
+        || !(self.checkingResume || self.starting || self.restoreViewportPending)) return;
+    self.status.text = message; self.status.hidden = NO; [self updateStatusPresentation];
 }
 - (BOOL)desktopPresentationBusy {
     return self.displayHandoff.active || self.checkingResume || self.starting || self.restoreViewportPending

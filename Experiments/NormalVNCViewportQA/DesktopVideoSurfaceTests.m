@@ -38,12 +38,18 @@
 @end
 
 @interface CompanionVNCViewer (ProtectedMenuTesting)
+- (CGRect)activeDivision;
 - (NSInteger)devicePresetForSceneOrientation;
 - (CGSize)deviceDesktopViewportPixelsForPreset:(NSInteger)preset;
 - (void)presentMenu:(NSString *)title sections:(NSArray<NSDictionary *> *)sections;
 @end
 
 @implementation HostedVideoViewer
+- (CGRect)activeDivision {
+    // An explicit orientation models a single screen. A real Duo hinge
+    // would keep its content pane in portrait across this simulated turn.
+    return self.testOrientationPreset ? CGRectNull : [super activeDivision];
+}
 - (NSInteger)devicePresetForSceneOrientation {
     return self.testOrientationPreset ?: [super devicePresetForSceneOrientation];
 }
@@ -95,10 +101,23 @@
 - (void)resume {}
 @end
 
+@interface InputTrackingSession : SurfaceSession
+@property BOOL inputSuspended;
+@end
+@implementation InputTrackingSession
+- (void)suspendInputForInterruption { [super suspendInputForInterruption]; self.inputSuspended = YES; }
+- (void)resumeInputAfterInterruption { [super resumeInputAfterInterruption]; self.inputSuspended = NO; }
+@end
+
 @interface CountingSurface : DesktopVideoSurface
 @property NSUInteger fullImages, previews;
+@property(nonatomic, copy) void (^onBackdrop)(void);
 @end
 @implementation CountingSurface
+- (UIImage *)returnBackdropForCrop:(CGRect)crop {
+    if (self.onBackdrop) self.onBackdrop();
+    return [super returnBackdropForCrop:crop];
+}
 - (UIImage *)snapshotForCrop:(CGRect)crop maximumDimension:(NSUInteger)limit {
     if (limit) self.previews++; else self.fullImages++;
     return [super snapshotForCrop:crop maximumDimension:limit];
@@ -550,7 +569,7 @@
     [window makeKeyAndVisible];
     [self waitForExpectations:@[appeared] timeout:3];
     [viewer.view layoutIfNeeded];
-    SurfaceSession *session = [SurfaceSession new];
+    InputTrackingSession *session = [InputTrackingSession new];
     [viewer prepareConnectionWithSession:session];
     XCTAssertNil(session.frameHandler);
     XCTAssertNotNil(session.videoSurfaceHandler);
@@ -622,6 +641,20 @@
     XCTAssertTrue(CGSizeEqualToSize(copy.size, CGSizeMake(480, 640)));
     [self assertImage:copy red:NO];
     allowed = YES;
+    __weak InputTrackingSession *owner = session;
+    surface.onBackdrop = ^{ XCTAssertTrue(owner.inputSuspended); };
+    // The simulator doesn't submit Metal draws. Hold the same group that a
+    // device render enters until its command buffer completes.
+    dispatch_group_t work = [surface valueForKey:@"work"];
+    XCTAssertNotNil(work);
+    dispatch_group_enter(work);
+    [viewer becameInactive];
+    dispatch_group_leave(work);
+    XCTAssertTrue(session.inputSuspended);
+    XCTAssertNil([viewer valueForKey:@"returnBackdrop"]);
+    [viewer foregrounded];
+    XCTAssertFalse(session.inputSuspended);
+    XCTAssertTrue(viewer.controlsInputAvailable);
     [viewer becameInactive];
     UIImageView *backdrop = [viewer valueForKey:@"returnBackdrop"];
     XCTAssertNotNil(backdrop);

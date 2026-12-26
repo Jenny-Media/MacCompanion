@@ -267,7 +267,9 @@ to a new origin preserves relative zoom and normalized center. Restoration feedb
 compact indeterminate indicator delayed 1000 ms, cancelled on readiness or exit.
 During automatic desktop return, show “Resuming desktop…” after that delay.
 Keep the same feedback and delay across a refresh, a replacement desktop and
-a fresh SSH dial. Explicit display changes keep their own progress messages.
+a fresh SSH dial. Brief inactivity does not restart the delay. If it expires
+while inactive, show the indicator on activation only if the same recovery
+is still pending. Explicit display changes keep their own progress messages.
 A retained-owner refresh keeps cached pixels at full opacity and remains paused
 until fresh readiness evidence. Only a replacement dial publishes the
 Reconnecting phase to the Live Activity.

@@ -1096,7 +1096,9 @@ to show on return. Entry before presentation cancels startup.
 
 For a brief automatic return, the viewer may keep one blurred, dimmed
 backdrop in memory for up to 60 seconds. Derive it once from the visible
-part of the last presented desktop before backgrounding. Bound the longer
+part of the last presented desktop before backgrounding. Suspend input
+and request release of held keys and buttons before creating the backdrop.
+Skip capture for held input, pending input writes or in-flight rendering. Bound the longer
 edge to 64 pixels and render an independent image without retaining a video
 buffer. Never use the backdrop as a framebuffer, readiness receipt, PiP
 source, Copy Text input, diagnostic or persistent image. Attach it only

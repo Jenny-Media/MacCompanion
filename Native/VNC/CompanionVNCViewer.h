@@ -30,6 +30,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// The already-presented engine owns its one automatic return. A lost SSH
 /// parent can hand off to the normal verified opener before desktop login.
 @protocol CompanionDesktopVideoRecovery <CompanionDesktopVideoSession>
+@property(nonatomic, readonly) BOOL hasPendingInput;
 @property(nonatomic, readonly) BOOL videoChangeAvailable;
 @property(nonatomic, readonly) NSInteger videoChangeFailureStage;
 @property(nonatomic, readonly) BOOL requiresTrackpadConfirmation;
