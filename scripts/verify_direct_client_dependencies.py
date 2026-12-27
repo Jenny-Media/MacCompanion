@@ -2,6 +2,7 @@
 """Admit only the hash-pinned direct-client development dependency graph."""
 import hashlib
 import json
+import plistlib
 import subprocess
 from pathlib import Path
 
@@ -11,6 +12,7 @@ VENDOR = 'Native/Dependencies/Citadel'
 RESOLVED = 'Native/Terminal/Package.resolved'
 CLOUD_PROJECT = 'Native/iOSCloud/MacCompanionCloud.xcodeproj/project.pbxproj'
 CLOUD_SPEC = 'Native/iOSCloud/project.json'
+CLOUD_PLIST = 'Native/iOSCloud/DirectScreenSharing-Info.plist'
 CLOUD_RESOLVED = 'Native/iOSCloud/MacCompanionCloud.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved'
 
 def sha(path): return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -48,14 +50,36 @@ def verify_standard_application(app, *, archive_dsym=None):
     if any(marker in symbols for marker in excluded) or (app / 'RootshelLVNC-LICENSE.txt').exists():
         raise ValueError('Unexpected High Performance dependency in Standard development app.')
 
+def verify_cloud_project(path):
+    """Allow only the release selector, independently of the project hashes."""
+    project = path.read_text()
+    for marker in ('MACCOMPANION_DEVICE_TRIAL', 'MACCOMPANION_INTERNAL_HP_BETA',
+                   'MACCOMPANION_TRIAL_RULE_TESTS', 'HP_ROUTE_ENGINE_QA',
+                   'HighPerformanceRouteProbe', 'Experiments/', 'HPVideoQA', 'rootshell-vnc'):
+        if marker in project:
+            raise ValueError(f'Unexpected {marker} in Cloud project {path.name}')
+    for marker in ('MACCOMPANION_APP_STORE_HP', 'MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT',
+                   'MACCOMPANION_HEVC_DECODER_QA', 'MACCOMPANION_PROTECTED_TRANSPORT_QA',
+                   'Native/HighPerformance', 'HPTransportQA', 'RFBTransport', 'RFBRendering',
+                   'RootshelLVNC-LICENSE.txt'):
+        if marker not in project:
+            raise ValueError(f'Missing {marker} in Cloud project {path.name}')
+    lines = [line for line in project.splitlines() if 'MACCOMPANION_APP_STORE_HP' in line]
+    if len(lines) != 1 or 'SWIFT_ACTIVE_COMPILATION_CONDITIONS' not in lines[0] or 'DEBUG' in lines[0]:
+        raise ValueError('Cloud requires a dedicated App Store Release configuration')
+
+
 def validate_cloud(policy, root=ROOT):
     assert set(policy) == {'projectFiles', 'resolvedLockfilePath', 'unusedPinsAllowedToBeOmitted'}
-    assert set(policy['projectFiles']) == {CLOUD_PROJECT, CLOUD_SPEC}
+    assert set(policy['projectFiles']) == {CLOUD_PROJECT, CLOUD_SPEC, CLOUD_PLIST}
     assert policy['resolvedLockfilePath'] == CLOUD_RESOLVED
     assert policy['unusedPinsAllowedToBeOmitted'] == ['colorizeswift']
     for relative, digest in policy['projectFiles'].items():
         assert not (root / relative).is_symlink() and sha(root / relative) == digest
-        verify_standard_project(root / relative)
+        if relative == CLOUD_PLIST:
+            assert plistlib.loads((root / relative).read_bytes())['UIBackgroundModes'] == ['audio']
+        else:
+            verify_cloud_project(root / relative)
     assert not (root / CLOUD_RESOLVED).is_symlink()
     expected = {p['identity']: p for p in json.loads((root / RESOLVED).read_text())['pins']}
     pins = json.loads((root / CLOUD_RESOLVED).read_text())['pins']

@@ -7,16 +7,19 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		30F48231FDC10E19FBC86B4D /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = 4B2765218988052053DD1463 /* SwiftTerm */; };
 		449D479C4EACA1035CDEEF9B /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 84F991F3486DABE707853C3E /* PrivacyInfo.xcprivacy */; };
 		61E28789613BB33B3E4C1A08 /* OpenSSL.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 37F896E129FE774AC51B736C /* OpenSSL.framework */; };
 		67A634D5C16D906742CAB2E3 /* OpenSSL.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 37F896E129FE774AC51B736C /* OpenSSL.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		67BB3D3E51A638F8EE145DFE /* Citadel in Frameworks */ = {isa = PBXBuildFile; productRef = 5B4CA65B01C4D6E6E7A0B12D /* Citadel */; };
 		7841D6B1537BBC64BB062545 /* libvncclient.a in Frameworks */ = {isa = PBXBuildFile; fileRef = D0D28E1346E6D72833B0EBFC /* libvncclient.a */; };
 		9887690D3F7791B15FC6AE96 /* MacCompanionSessionActivity.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = AFF0EEFDEAC3997FD7A99764 /* MacCompanionSessionActivity.appex */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
-		9C23329ED57775B4DAF684F2 /* Citadel in Frameworks */ = {isa = PBXBuildFile; productRef = 5B4CA65B01C4D6E6E7A0B12D /* Citadel */; };
+		9C23329ED57775B4DAF684F2 /* RFBRendering in Frameworks */ = {isa = PBXBuildFile; productRef = CBBC400A32F10A17E27DACB1 /* RFBRendering */; };
 		9F4C7BB972B153DDCB499B52 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 84F991F3486DABE707853C3E /* PrivacyInfo.xcprivacy */; };
 		B67FDBDF70E6482969445029 /* VisionKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C4EF42C13A822B33461C3062 /* VisionKit.framework */; };
 		B8DA0ADC639F1DA151149630 /* LibVNCClient-COPYING.txt in Resources */ = {isa = PBXBuildFile; fileRef = 4B0B7353435FB4FC8C7BA334 /* LibVNCClient-COPYING.txt */; };
-		D850C48B54F8D34904CE7230 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = 4B2765218988052053DD1463 /* SwiftTerm */; };
+		D850C48B54F8D34904CE7230 /* RFBTransport in Frameworks */ = {isa = PBXBuildFile; productRef = DEA5AB74CD65444010D1F8BE /* RFBTransport */; };
+		F6C92C629122FEF5F1BA0F4A /* RootshelLVNC-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = 3CB55C4B96C5399EAF7A7F7C /* RootshelLVNC-LICENSE.txt */; };
 		F967FCD62C4ED8D11F0BC4AE /* Vision.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B54EF9915E255DDDADCB50C1 /* Vision.framework */; };
 /* End PBXBuildFile section */
 
@@ -57,7 +60,9 @@
 
 /* Begin PBXFileReference section */
 		209F0D6585AEE37253C970CD /* Citadel */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Citadel; path = ../Dependencies/Citadel; sourceTree = SOURCE_ROOT; };
+		35479019B93471A8EDD52A95 /* HPTransportQA */ = {isa = PBXFileReference; lastKnownFileType = folder; name = HPTransportQA; path = HPTransportQA; sourceTree = SOURCE_ROOT; };
 		37F896E129FE774AC51B736C /* OpenSSL.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = OpenSSL.framework; path = .cloud/dependencies/OpenSSL.framework; sourceTree = "<group>"; };
+		3CB55C4B96C5399EAF7A7F7C /* RootshelLVNC-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "RootshelLVNC-LICENSE.txt"; sourceTree = "<group>"; };
 		4B0B7353435FB4FC8C7BA334 /* LibVNCClient-COPYING.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "LibVNCClient-COPYING.txt"; sourceTree = "<group>"; };
 		84F991F3486DABE707853C3E /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		8C893BFDE8D26AA5EDEE81CB /* MacCompanionIOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = MacCompanionIOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -141,6 +146,15 @@
 			path = ../SessionActivity;
 			sourceTree = "<group>";
 		};
+		94E86C8E7C8B9FFCD02F5021 /* ../HighPerformance */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			explicitFileTypes = {
+			};
+			explicitFolders = (
+			);
+			path = ../HighPerformance;
+			sourceTree = "<group>";
+		};
 		E2331F9DA79A1A6D7BB18233 /* ../../Apps/MacCompanionSessionActivity */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			explicitFileTypes = {
@@ -157,10 +171,12 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				9C23329ED57775B4DAF684F2 /* RFBRendering in Frameworks */,
+				D850C48B54F8D34904CE7230 /* RFBTransport in Frameworks */,
 				F967FCD62C4ED8D11F0BC4AE /* Vision.framework in Frameworks */,
 				B67FDBDF70E6482969445029 /* VisionKit.framework in Frameworks */,
-				9C23329ED57775B4DAF684F2 /* Citadel in Frameworks */,
-				D850C48B54F8D34904CE7230 /* SwiftTerm in Frameworks */,
+				67BB3D3E51A638F8EE145DFE /* Citadel in Frameworks */,
+				30F48231FDC10E19FBC86B4D /* SwiftTerm in Frameworks */,
 				7841D6B1537BBC64BB062545 /* libvncclient.a in Frameworks */,
 				61E28789613BB33B3E4C1A08 /* OpenSSL.framework in Frameworks */,
 			);
@@ -182,6 +198,7 @@
 			isa = PBXGroup;
 			children = (
 				209F0D6585AEE37253C970CD /* Citadel */,
+				35479019B93471A8EDD52A95 /* HPTransportQA */,
 			);
 			name = Packages;
 			sourceTree = "<group>";
@@ -214,15 +231,25 @@
 			name = Products;
 			sourceTree = "<group>";
 		};
+		D77578FE01F3E9A966D7A2E5 /* HPTransportQA */ = {
+			isa = PBXGroup;
+			children = (
+				3CB55C4B96C5399EAF7A7F7C /* RootshelLVNC-LICENSE.txt */,
+			);
+			path = HPTransportQA;
+			sourceTree = "<group>";
+		};
 		EDB6A1B3D6CEFA08DC26E14F = {
 			isa = PBXGroup;
 			children = (
 				63ACDC175523E204A749334C /* ../../Apps/MacCompanionIOS */,
 				E2331F9DA79A1A6D7BB18233 /* ../../Apps/MacCompanionSessionActivity */,
+				94E86C8E7C8B9FFCD02F5021 /* ../HighPerformance */,
 				7A1C201537870911F17D4A36 /* ../SessionActivity */,
 				2E7097B9697E8489045AA042 /* ../Terminal */,
 				3A920EF8AE2846AB4C6A9695 /* ../VNC */,
 				7A557757B6B59B0D4BC7CB9C /* .cloud */,
+				D77578FE01F3E9A966D7A2E5 /* HPTransportQA */,
 				346DAC7F53809137541C4D7A /* ios-app */,
 				FC5C379CE28ABF520F0CDBCF /* iOSCloud */,
 				5FA23C77E01D3B1D6773D782 /* Packages */,
@@ -259,6 +286,7 @@
 				280C0267D4D50A37F54D99D6 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
+				94E86C8E7C8B9FFCD02F5021 /* ../HighPerformance */,
 				63ACDC175523E204A749334C /* ../../Apps/MacCompanionIOS */,
 				7A1C201537870911F17D4A36 /* ../SessionActivity */,
 				2E7097B9697E8489045AA042 /* ../Terminal */,
@@ -266,6 +294,8 @@
 			);
 			name = MacCompanionIOS;
 			packageProductDependencies = (
+				CBBC400A32F10A17E27DACB1 /* RFBRendering */,
+				DEA5AB74CD65444010D1F8BE /* RFBTransport */,
 				5B4CA65B01C4D6E6E7A0B12D /* Citadel */,
 				4B2765218988052053DD1463 /* SwiftTerm */,
 			);
@@ -326,6 +356,7 @@
 			packageReferences = (
 				75F375852C136941A1D87127 /* XCRemoteSwiftPackageReference "SwiftTerm" */,
 				F5729B9FF2B7C46A104DCF56 /* XCLocalSwiftPackageReference "../../Native/Dependencies/Citadel" */,
+				AB9407BBD68B5561388E86F9 /* XCLocalSwiftPackageReference "HPTransportQA" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 866F7B9DF7C326C32FFA9582 /* Products */;
@@ -353,6 +384,7 @@
 			files = (
 				B8DA0ADC639F1DA151149630 /* LibVNCClient-COPYING.txt in Resources */,
 				449D479C4EACA1035CDEEF9B /* PrivacyInfo.xcprivacy in Resources */,
+				F6C92C629122FEF5F1BA0F4A /* RootshelLVNC-LICENSE.txt in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -551,7 +583,7 @@
 				SUPPORTS_MACCATALYST = NO;
 				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DEBUG MACCOMPANION_VNC_DEVELOPMENT";
-				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/../../Native/VNC/MacCompanionVNC-Bridging-Header.h";
+				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/../../Native/HighPerformance/HighPerformance-Bridging-Header.h";
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
@@ -575,6 +607,7 @@
 					"\".cloud/dependencies\"",
 					"\".cloud/libvncclient\"",
 				);
+				GCC_PREPROCESSOR_DEFINITIONS = "$(inherited) MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT=1";
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
 					"$(inherited)",
@@ -603,9 +636,9 @@
 				SKIP_INSTALL = NO;
 				SUPPORTS_MACCATALYST = NO;
 				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) MACCOMPANION_VNC_DEVELOPMENT";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) MACCOMPANION_VNC_DEVELOPMENT MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT MACCOMPANION_HEVC_DECODER_QA MACCOMPANION_PROTECTED_TRANSPORT_QA MACCOMPANION_APP_STORE_HP";
 				SWIFT_COMPILATION_MODE = wholemodule;
-				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/../../Native/VNC/MacCompanionVNC-Bridging-Header.h";
+				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/../../Native/HighPerformance/HighPerformance-Bridging-Header.h";
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -712,6 +745,10 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
+		AB9407BBD68B5561388E86F9 /* XCLocalSwiftPackageReference "HPTransportQA" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = HPTransportQA;
+		};
 		F5729B9FF2B7C46A104DCF56 /* XCLocalSwiftPackageReference "../../Native/Dependencies/Citadel" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = ../../Native/Dependencies/Citadel;
@@ -738,6 +775,14 @@
 		5B4CA65B01C4D6E6E7A0B12D /* Citadel */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = Citadel;
+		};
+		CBBC400A32F10A17E27DACB1 /* RFBRendering */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = RFBRendering;
+		};
+		DEA5AB74CD65444010D1F8BE /* RFBTransport */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = RFBTransport;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

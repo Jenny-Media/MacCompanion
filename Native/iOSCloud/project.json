@@ -26,6 +26,9 @@
     }
   },
   "packages": {
+    "HPTransportQA": {
+      "path": "HPTransportQA"
+    },
     "Citadel": {
       "path": "../../Native/Dependencies/Citadel"
     },
@@ -50,7 +53,7 @@
           "PRODUCT_NAME": "Mac Companion",
           "TARGETED_DEVICE_FAMILY": "1,2",
           "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "$(inherited) MACCOMPANION_VNC_DEVELOPMENT",
-          "SWIFT_OBJC_BRIDGING_HEADER": "$(SRCROOT)/../../Native/VNC/MacCompanionVNC-Bridging-Header.h",
+          "SWIFT_OBJC_BRIDGING_HEADER": "$(SRCROOT)/../../Native/HighPerformance/HighPerformance-Bridging-Header.h",
           "CLANG_ENABLE_OBJC_ARC": "YES",
           "ENABLE_DEBUG_DYLIB": "NO",
           "CODE_SIGNING_ALLOWED": "YES",
@@ -81,12 +84,22 @@
             "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "$(inherited) DEBUG MACCOMPANION_VNC_DEVELOPMENT"
           },
           "Release": {
+            "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "$(inherited) MACCOMPANION_VNC_DEVELOPMENT MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT MACCOMPANION_HEVC_DECODER_QA MACCOMPANION_PROTECTED_TRANSPORT_QA MACCOMPANION_APP_STORE_HP",
+            "GCC_PREPROCESSOR_DEFINITIONS": "$(inherited) MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT=1",
             "SWIFT_OPTIMIZATION_LEVEL": "-O",
             "SWIFT_COMPILATION_MODE": "wholemodule"
           }
         }
       },
       "sources": [
+        {
+          "path": "../../Native/HighPerformance",
+          "type": "syncedFolder"
+        },
+        {
+          "path": "HPTransportQA/RootshelLVNC-LICENSE.txt",
+          "buildPhase": "resources"
+        },
         {
           "path": "../../Apps/MacCompanionIOS",
           "excludes": [
@@ -127,6 +140,14 @@
       "type": "application",
       "platform": "iOS",
       "dependencies": [
+        {
+          "package": "HPTransportQA",
+          "product": "RFBRendering"
+        },
+        {
+          "package": "HPTransportQA",
+          "product": "RFBTransport"
+        },
         {
           "sdk": "Vision.framework"
         },

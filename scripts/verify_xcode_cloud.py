@@ -13,7 +13,8 @@ import urllib.error
 
 from build_cloud_ios_dependencies import download_source, openssl
 import openssl_symbols
-from verify_direct_client_dependencies import validate_cloud, verify_standard_application
+from verify_direct_client_dependencies import CLOUD_PLIST, validate_cloud, verify_standard_application, verify_standard_project
+from prepare_cloud_transport import verify_archive, verify_package
 from prepare_cloud_ios_packages import approve_swiftterm, configure
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,7 +53,7 @@ class CloudProjectTests(unittest.TestCase):
         app = spec['targets']['MacCompanionIOS']
         folders = {v['path'] for v in app['sources'] if v.get('type') == 'syncedFolder'}
         self.assertEqual(folders, {'../../Apps/MacCompanionIOS', '../../Native/SessionActivity',
-                                  '../../Native/Terminal', '../../Native/VNC'})
+                                  '../../Native/Terminal', '../../Native/VNC', '../../Native/HighPerformance'})
         pbx = (CLOUD / 'MacCompanionCloud.xcodeproj/project.pbxproj').read_text()
         self.assertIn('PBXFileSystemSynchronizedRootGroup', pbx)
         for excluded in ['CompanionVNCTransport.h', 'CompanionVNCTransport.m', '"source-lock.json"']:
@@ -80,6 +81,35 @@ class CloudProjectTests(unittest.TestCase):
         info = plistlib.loads((CLOUD / 'DirectScreenSharing-Info.plist').read_bytes())
         self.assertIs(info['ITSAppUsesNonExemptEncryption'], False)
         self.assertTrue(info['NSSupportsLiveActivities'])
+        self.assertEqual(info['UIBackgroundModes'], ['audio'])
+        self.assertNotIn('UIBackgroundModes', plistlib.loads((CLOUD / 'SessionActivity-Info.plist').read_bytes()))
+        release = app['settings']['configs']['Release']
+        self.assertEqual(set(release['SWIFT_ACTIVE_COMPILATION_CONDITIONS'].split()), {
+            '$(inherited)', 'MACCOMPANION_VNC_DEVELOPMENT', 'MACCOMPANION_APP_STORE_HP',
+            'MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT', 'MACCOMPANION_HEVC_DECODER_QA',
+            'MACCOMPANION_PROTECTED_TRANSPORT_QA'})
+        self.assertNotIn('MACCOMPANION_APP_STORE_HP', str(app['settings']['configs']['Debug']))
+        self.assertIn('MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT=1', release['GCC_PREPROCESSOR_DEFINITIONS'])
+        self.assertEqual(spec['packages']['HPTransportQA'], {'path': 'HPTransportQA'})
+        self.assertEqual({dep['product'] for dep in app['dependencies'] if dep.get('package') == 'HPTransportQA'},
+                         {'RFBRendering', 'RFBTransport'})
+        # Rollback builds retain their independent Standard-only admission.
+        with self.assertRaises(ValueError):
+            verify_standard_project(CLOUD / 'project.json')
+
+    def test_release_checks_reject_incomplete_inputs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            package = Path(folder)
+            (package / 'Package.swift').write_text('unexpected manifest')
+            with self.assertRaisesRegex(ValueError, 'App Store policy'):
+                verify_package(package)
+            app = package / 'Products/Applications/Mac Companion.app'
+            widget = app / 'PlugIns/MacCompanionSessionActivity.appex'
+            widget.mkdir(parents=True)
+            for bundle in (app, widget):
+                (bundle / 'Info.plist').write_bytes(plistlib.dumps({}))
+            with self.assertRaisesRegex(ValueError, 'PiP'):
+                verify_archive(package)
 
     def test_packages_match_normal_pins(self):
         lock = CLOUD / 'MacCompanionCloud.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved'
@@ -118,19 +148,24 @@ class CloudProjectTests(unittest.TestCase):
                 validate_cloud(policy, root)
 
             project.write_bytes(original)
-            # A refreshed hash alone must not allow an experimental build flag,
-            # local package or source directory in either project representation.
+            # Hash updates alone cannot change the production configuration.
             for relative in policy['projectFiles']:
                 path = root / relative
                 saved = path.read_bytes()
-                for marker in ['MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT', 'MACCOMPANION_HEVC_DECODER_QA',
-                               'MACCOMPANION_APP_STORE_HP', 'MACCOMPANION_INTERNAL_HP_BETA',
-                               'MACCOMPANION_PROTECTED_TRANSPORT_QA', 'Native/HighPerformance', 'HPTransportQA',
-                               'HPVideoQA', 'RFBRendering', 'RFBTransport', 'HighPerformanceRouteProbe']:
-                    with self.subTest(file=relative, marker=marker):
-                        path.write_bytes(saved + marker.encode())
+                if relative == CLOUD_PLIST:
+                    mutations = [saved.replace(b'audio', b'location')]
+                else:
+                    mutations = [saved + marker for marker in (
+                        b'MACCOMPANION_DEVICE_TRIAL', b'MACCOMPANION_INTERNAL_HP_BETA',
+                        b'HPVideoQA', b'HighPerformanceRouteProbe', b'Experiments/')]
+                    mutations += [saved.replace(marker, b'') for marker in (
+                        b'MACCOMPANION_APP_STORE_HP', b'RFBRendering', b'RFBTransport',
+                        b'MACCOMPANION_PROTECTED_TRANSPORT_QA', b'RootshelLVNC-LICENSE.txt')]
+                for index, mutation in enumerate(mutations):
+                    with self.subTest(file=relative, index=index):
+                        path.write_bytes(mutation)
                         policy['projectFiles'][relative] = hashlib.sha256(path.read_bytes()).hexdigest()
-                        with self.assertRaisesRegex(ValueError, marker):
+                        with self.assertRaises((ValueError, AssertionError)):
                             validate_cloud(policy, root)
                 path.write_bytes(saved)
                 policy['projectFiles'][relative] = hashlib.sha256(saved).hexdigest()

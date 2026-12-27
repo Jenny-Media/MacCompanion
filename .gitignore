@@ -46,4 +46,5 @@ LocalData/
 
 # Xcode Cloud's verified, source-built native dependencies (never committed)
 Native/iOSCloud/.cloud
+Native/iOSCloud/HPTransportQA/
 Native/iOSCloud/CloudSigning.xcconfig

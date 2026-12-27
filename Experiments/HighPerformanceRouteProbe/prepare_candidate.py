@@ -9,8 +9,12 @@ import subprocess
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 FIXTURES = ROOT / 'spec/fixtures'
-LOCK_SOURCE = ('ce98a221bf210287121cfff36dde0fba1a613a75:Native/iOSCloud/'
-               'MacCompanionCloud.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved')
+# The two offline-only pins from ce98a221. Cloud checkouts may be shallow.
+# The indexed SHA-256 of the resulting lock still has to match exactly.
+OFFLINE_PINS = {
+    'swift-nio-ssl': ('2.36.0', '173cc69a058623525a58ae6710e2f5727c663793'),
+    'swift-nio-transport-services': ('1.26.0', '60c3e187154421171721c1a38e800b390680fb5d'),
+}
 DEPENDENCIES = {'bigint', 'swift-atomics', 'swift-collections', 'swift-nio',
                 'swift-nio-ssl', 'swift-nio-transport-services', 'swift-system'}
 
@@ -30,12 +34,13 @@ def profile():
 
 
 def lockfile(package):
-    source = json.loads(subprocess.check_output(['git', 'show', LOCK_SOURCE], cwd=ROOT))
     # Share the app's revisions. Only the offline engine tests need NIO TLS
     # and Transport Services from the historical cloud project.
     shared = json.loads(regular_bytes(ROOT / 'Native/Terminal/Package.resolved'))
-    selected = {p['identity']: p for p in source['pins']
-                if p['identity'] in {'swift-nio-ssl', 'swift-nio-transport-services'}}
+    selected = {name: {'identity': name, 'kind': 'remoteSourceControl',
+                       'location': f'https://github.com/apple/{name}.git',
+                       'state': {'version': version, 'revision': revision}}
+                for name, (version, revision) in OFFLINE_PINS.items()}
     selected.update({p['identity']: p for p in shared['pins'] if p['identity'] in DEPENDENCIES})
     if selected.keys() != DEPENDENCIES:
         raise SystemExit('Incomplete engine dependency lock.')

@@ -4,7 +4,8 @@
 project for iOS TestFlight automation. Open it in Xcode.app, select the
 `MacCompanionIOS` shared scheme, and use Reports → Cloud to manage workflows.
 It builds the same direct-client app and Live Activity extension as the normal
-managed builder. No experimental app sources or legacy Mac helper targets enter
+managed builder, with the High Performance App Store selector in Release.
+No experimental app sources or legacy Mac helper targets enter
 the archive. Synchronized source folders include newly added production files
 without regenerating the project during a cloud build.
 
@@ -12,12 +13,19 @@ The intended workflow is **iOS Main → Internal TestFlight**:
 
 - Start on every change to the `main` branch, with no file-path filter.
 - Archive `MacCompanionIOS` for iOS using the latest stable Xcode supported by
-  the project, with automatic signing.
+  the project, with automatic signing and **App Store Connect** distribution
+  preparation. The TestFlight Internal Only export cannot go to App Review.
 - Distribute successful builds to the existing **Internal Testing** group.
 - Use Xcode Cloud's next-build-number setting above all existing uploaded builds.
   Future manual uploads must also use a fresh number above the latest cloud build.
 - Public Beta distribution remains an explicit release step. Configure no public
   group or App Store release action in this automatic internal workflow.
+
+Test the processed build on TestFlight. When authorized, select that same
+version and build in the App Store Connect draft. Selection, submission
+and release are separate manual steps. To test a PR before merging, manually
+start the workflow on its branch and verify the commit in the run details.
+The merge will produce a separate build.
 
 `ci_scripts/ci_post_clone.sh` lives beside the project, as required by Xcode
 Cloud. It prepares the ignored `CloudSigning.xcconfig` from `CI_TEAM_ID`, installs
@@ -25,9 +33,18 @@ missing CMake/XcodeGen tools, downloads the production-locked OpenSSL source,
 verifies its SHA-256 and builds it for iOS. It checks out the exact recorded
 LibVNCClient revision and calls the normal managed builder's `--prepare-only`
 mode, including its patch, source and provenance checks. Native outputs stay
-outside the repository; `.cloud` only links to those outputs. This preparation
+outside the repository. `.cloud` links to those outputs. This preparation
 does not sign an app, upload it, publish a successful app-build report, or modify
 the checked-in Xcode project.
+
+The post-clone hook also runs `prepare_cloud_transport.py`. It fetches the
+indexed engine commit, verifies the patched source tree, and generates the
+same local Swift package and license used by `--app-store-transport`.
+Only the approved library subset enters the ignored `Native/iOSCloud/HPTransportQA`
+directory. The production configuration excludes the internal beta and device
+trial selectors. The app declares the AVKit background mode for opt-in silent
+Picture in Picture. The widget has no background mode. The normal development
+and Standard rollback projects stay separate.
 
 Source downloads use HTTPS-only curl transfers with bounded retries and resume
 partial transfers when the server supports ranges. A rejected range starts a
@@ -39,7 +56,11 @@ trees against every admitted package pin. It compiles the unmodified SwiftTerm
 host generator and records approval for only `SwiftTermBuildInfoPlugin` at the
 locked revision, using Xcode's per-plugin approval file on the disposable cloud
 worker. It does not disable plugin or macro validation globally. The post-build
-hook verifies that the resolved package sources remained unchanged.
+hook verifies that the resolved package sources remained unchanged. Both
+hooks check the generated package against the independent App Store pins.
+The archive check verifies app and widget identity and version agreement,
+their matching symbols, the notice, the PiP declaration and the Standard
+and High Performance components.
 Cloud-only origin matching accepts Xcode's authenticated HTTPS, GitHub SSH,
 and cache-local file URLs for the same locked repository. Credentials are
 stripped from provenance; every source file, revision, URL identity and cache
@@ -54,6 +75,7 @@ For a local archive check, create ignored `CloudSigning.xcconfig` containing
 
 ```sh
 python3 scripts/build_cloud_ios_dependencies.py --workspace /path/outside/checkout
+python3 scripts/prepare_cloud_transport.py
 ```
 
 Build through the managed compiler lease. Local unsigned archive success does
