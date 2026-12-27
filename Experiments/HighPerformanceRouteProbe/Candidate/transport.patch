@@ -1,7 +1,8 @@
 diff --git a/Sources/RFBTransport/Connection/PosixUDPChannel.swift b/Sources/RFBTransport/Connection/PosixUDPChannel.swift
+index 5cc35d1..12c8fff 100644
 --- a/Sources/RFBTransport/Connection/PosixUDPChannel.swift
 +++ b/Sources/RFBTransport/Connection/PosixUDPChannel.swift
-@@ -245,7 +245,11 @@
+@@ -245,7 +245,11 @@ public actor PosixUDPChannel {
                  throw VNCProtocolError.ioError("UDP adopted descriptor for \(adoptedLabel) is closed")
              }
              setIntOption(SO_RCVBUF, value: 8 * 1024 * 1024)
@@ -14,7 +15,7 @@ diff --git a/Sources/RFBTransport/Connection/PosixUDPChannel.swift b/Sources/RFB
              startReadSource()
              log.info("POSIX UDP started on adopted descriptor for \(adoptedLabel)")
              return
-@@ -432,14 +436,34 @@
+@@ -432,14 +436,34 @@ public actor PosixUDPChannel {
          lastSendNanos.map { DispatchTime.now().uptimeNanoseconds &- $0 }
      }
 
@@ -35,7 +36,6 @@ diff --git a/Sources/RFBTransport/Connection/PosixUDPChannel.swift b/Sources/RFB
 +        guard let source = readSource else { closeFD(); return }
          readSource = nil
 -        closeFD()
--
 +        let owned = fd
 +        fd = -1
 +        closingSource = true
@@ -50,12 +50,12 @@ diff --git a/Sources/RFBTransport/Connection/PosixUDPChannel.swift b/Sources/RFB
 +        for waiter in closeWaiters { waiter.resume() }
 +        closeWaiters.removeAll()
 +    }
-+
+
 +    private func finishReceivers() {
          stateLock.lock()
          lockedClosed = true
          let waiters = receiveWaiters
-@@ -501,7 +525,8 @@
+@@ -501,7 +525,8 @@ public actor PosixUDPChannel {
              var batch: [PosixUDPDatagram] = []
              batch.reserveCapacity(32)
              var lastArrivalNanos: UInt64 = 0
@@ -66,22 +66,22 @@ diff --git a/Sources/RFBTransport/Connection/PosixUDPChannel.swift b/Sources/RFB
                  if n > 0 {
                      // Preserve per-datagram arrival timestamps so probe-train
 diff --git a/Sources/RFBTransport/Crypto/AppleComCryptionChannel.swift b/Sources/RFBTransport/Crypto/AppleComCryptionChannel.swift
+index 22de7bd..0a005aa 100644
 --- a/Sources/RFBTransport/Crypto/AppleComCryptionChannel.swift
 +++ b/Sources/RFBTransport/Crypto/AppleComCryptionChannel.swift
-@@ -31,8 +31,10 @@
+@@ -31,8 +31,10 @@ final class AppleComCryptionChannel: @unchecked Sendable {
      private let encryptor: CCCryptorRef
      private let lock = NSLock()
      private var hasMatchedPacketID = false
--
--    init(key: Data, iv: Data? = nil) throws {
 +    private let allowInitialCounterDiscovery: Bool
-+
+
+-    init(key: Data, iv: Data? = nil) throws {
 +    init(key: Data, iv: Data? = nil, allowInitialCounterDiscovery: Bool = true) throws {
 +        self.allowInitialCounterDiscovery = allowInitialCounterDiscovery
          guard key.count == kCCKeySizeAES128 else {
              throw VNCProtocolError.ioError("Apple ComCryption requires a 16-byte AES key, got \(key.count)")
          }
-@@ -270,7 +272,7 @@
+@@ -270,7 +272,7 @@ final class AppleComCryptionChannel: @unchecked Sendable {
          expectedPacketID: UInt32
      ) throws -> UInt32 {
          var candidates = [expectedPacketID]
@@ -91,26 +91,26 @@ diff --git a/Sources/RFBTransport/Crypto/AppleComCryptionChannel.swift b/Sources
          }
          var seen = Set<UInt32>()
 diff --git a/Sources/RFBTransport/Crypto/AppleSRTCPContext.swift b/Sources/RFBTransport/Crypto/AppleSRTCPContext.swift
+index dfd8afe..0629b82 100644
 --- a/Sources/RFBTransport/Crypto/AppleSRTCPContext.swift
 +++ b/Sources/RFBTransport/Crypto/AppleSRTCPContext.swift
-@@ -26,9 +26,13 @@
+@@ -26,9 +26,13 @@ public final class AppleSRTCPContext: @unchecked Sendable {
      private let tagLength = 10
 
      private let lock = NSLock()
 -    private var sendIndex: UInt32 = 0
--
--    public init(mediaKey: Data) throws {
 +    public enum Role: Sendable { case unrestricted, send, receive }
 +    private let role: Role
 +    private var counter = FeedbackCounter()
 +    private var history = ProtectedMediaHistory()
-+
+
+-    public init(mediaKey: Data) throws {
 +    public init(mediaKey: Data, role: Role = .unrestricted) throws {
 +        self.role = role
          let required = Self.masterKeyLength + Self.masterSaltLength
          guard mediaKey.count >= required else {
              throw VNCProtocolError.protocolViolation(
-@@ -72,8 +76,12 @@
+@@ -72,8 +76,12 @@ public final class AppleSRTCPContext: @unchecked Sendable {
          lock.lock()
          defer { lock.unlock() }
 
@@ -125,7 +125,7 @@ diff --git a/Sources/RFBTransport/Crypto/AppleSRTCPContext.swift b/Sources/RFBTr
 
          let bodyCount = rtcp.count - 8
          let authenticatedLength = 8 + bodyCount + 4
-@@ -128,6 +136,7 @@
+@@ -128,6 +136,7 @@ public final class AppleSRTCPContext: @unchecked Sendable {
          lock.lock()
          defer { lock.unlock() }
 
@@ -133,7 +133,7 @@ diff --git a/Sources/RFBTransport/Crypto/AppleSRTCPContext.swift b/Sources/RFBTr
          let authenticatedLength = srtcp.count - tagLength
          let bodyCount = authenticatedLength - 12
          var out = Data(count: 8 + bodyCount)
-@@ -163,6 +172,9 @@
+@@ -163,6 +172,9 @@ public final class AppleSRTCPContext: @unchecked Sendable {
                      | UInt32(inBase[idxOffset + 1]) << 16
                      | UInt32(inBase[idxOffset + 2]) << 8
                      | UInt32(inBase[idxOffset + 3])
@@ -143,20 +143,21 @@ diff --git a/Sources/RFBTransport/Crypto/AppleSRTCPContext.swift b/Sources/RFBTr
                  let index = indexWord & 0x7fff_ffff
                  let ssrc = UInt32(inBase[4]) << 24
                      | UInt32(inBase[5]) << 16
-@@ -177,6 +189,9 @@
-                         count: bodyCount,
+@@ -178,6 +190,9 @@ public final class AppleSRTCPContext: @unchecked Sendable {
                          ssrc: ssrc,
                          index: index)
-+                }
+                 }
 +                if role == .receive {
 +                    try history.commit(UInt64(index), source: ssrc, kind: .feedback)
-                 }
++                }
              }
          }
+         return out
 diff --git a/Sources/RFBTransport/Crypto/AppleSRTPContext.swift b/Sources/RFBTransport/Crypto/AppleSRTPContext.swift
+index 0b74862..879d8d6 100644
 --- a/Sources/RFBTransport/Crypto/AppleSRTPContext.swift
 +++ b/Sources/RFBTransport/Crypto/AppleSRTPContext.swift
-@@ -28,7 +28,11 @@
+@@ -28,7 +28,11 @@ public final class AppleSRTPContext: @unchecked Sendable {
      private let lock = NSLock()
      private var states: [UInt32: SSRCState] = [:]
 
@@ -169,7 +170,7 @@ diff --git a/Sources/RFBTransport/Crypto/AppleSRTPContext.swift b/Sources/RFBTra
          let required = Self.masterKeyLength + Self.masterSaltLength
          guard mediaKey.count >= required else {
              throw VNCProtocolError.protocolViolation(
-@@ -103,7 +107,16 @@
+@@ -103,7 +107,16 @@ public final class AppleSRTPContext: @unchecked Sendable {
                  ssrc: ssrc,
                  packetIndex: packetIndex)
 
@@ -188,9 +189,10 @@ diff --git a/Sources/RFBTransport/Crypto/AppleSRTPContext.swift b/Sources/RFBTra
 
              return rtp
 diff --git a/Sources/RFBTransport/Crypto/MacAuthenticator.swift b/Sources/RFBTransport/Crypto/MacAuthenticator.swift
+index 0d57cf6..aaf296b 100644
 --- a/Sources/RFBTransport/Crypto/MacAuthenticator.swift
 +++ b/Sources/RFBTransport/Crypto/MacAuthenticator.swift
-@@ -54,8 +54,10 @@
+@@ -54,8 +54,10 @@ public struct MacAuthenticator: Authenticator, Sendable {
          }
          try await connection.send(version)
          let count = try await connection.read(exactly: 1)
@@ -203,7 +205,7 @@ diff --git a/Sources/RFBTransport/Crypto/MacAuthenticator.swift b/Sources/RFBTra
              throw VNCProtocolError.protocolViolation("Mac Authentication unavailable")
          }
          let query = MacAuthenticator(username: "", password: "")
-@@ -63,17 +65,24 @@
+@@ -63,17 +65,24 @@ public struct MacAuthenticator: Authenticator, Sendable {
      }
 
      public func authenticate(connection: any RFBConnection) async throws -> AuthenticationResult {
@@ -231,7 +233,7 @@ diff --git a/Sources/RFBTransport/Crypto/MacAuthenticator.swift b/Sources/RFBTra
              return try await authenticateSRPMode(connection: connection, rsaKey: rsaKey)
          }
 
-@@ -82,6 +91,7 @@
+@@ -82,6 +91,7 @@ public struct MacAuthenticator: Authenticator, Sendable {
              rsaKey: rsaKey,
              aesKey: aesKey
          )
@@ -239,7 +241,7 @@ diff --git a/Sources/RFBTransport/Crypto/MacAuthenticator.swift b/Sources/RFBTra
          try await sendLengthPrefixed(connection: connection, data: plainAuthBody)
          log.info("Sent Type 33 RSA plain authentication response (\(plainAuthBody.count) bytes)")
 
-@@ -207,7 +217,6 @@
+@@ -207,7 +217,6 @@ public struct MacAuthenticator: Authenticator, Sendable {
              throw VNCProtocolError.protocolViolation("Unexpected RSA key response length")
          }
          let responseBody = try await connection.read(exactly: Int(responseLen))
@@ -247,7 +249,7 @@ diff --git a/Sources/RFBTransport/Crypto/MacAuthenticator.swift b/Sources/RFBTra
 
          guard responseBody.count >= 7 else {
              throw VNCProtocolError.authenticationFailed(
-@@ -226,17 +235,14 @@
+@@ -226,17 +235,14 @@ public struct MacAuthenticator: Authenticator, Sendable {
 
          log.debug("Server version: \(version), RSA key length: \(keyLen)")
 
@@ -268,9 +270,10 @@ diff --git a/Sources/RFBTransport/Crypto/MacAuthenticator.swift b/Sources/RFBTra
          }
          return (rsaKey, Data(derKeyData))
 diff --git a/Sources/RFBTransport/Session/AppleMediaRTPIngress.swift b/Sources/RFBTransport/Session/AppleMediaRTPIngress.swift
+index 1b923f3..9c6f5af 100644
 --- a/Sources/RFBTransport/Session/AppleMediaRTPIngress.swift
 +++ b/Sources/RFBTransport/Session/AppleMediaRTPIngress.swift
-@@ -73,6 +73,7 @@
+@@ -73,6 +73,7 @@ final class AppleMediaSRTPDecryptor: @unchecked Sendable {
      ) -> Disposition {
          if batchGeneration == activeGeneration { return .accept }
          if activeContexts.contains(where: { $0 === context }) { return .accept }
@@ -278,7 +281,7 @@ diff --git a/Sources/RFBTransport/Session/AppleMediaRTPIngress.swift b/Sources/R
          return activeContexts.isEmpty ? .drop : .reauthenticate
      }
 
-@@ -214,29 +215,56 @@
+@@ -214,29 +215,56 @@ final class AppleMediaSRTPDecryptor: @unchecked Sendable {
  /// Rebuilding through this store keeps the context for an unchanged key and
  /// creates one only for a key it has not seen.
  struct AppleMediaSRTPReceiveContextStore {
@@ -337,17 +340,18 @@ diff --git a/Sources/RFBTransport/Session/AppleMediaRTPIngress.swift b/Sources/R
          previous.removeAll(keepingCapacity: false)
      }
 diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTransport/Session/TransportSession.swift
+index e6dd17f..740d7f5 100644
 --- a/Sources/RFBTransport/Session/TransportSession.swift
 +++ b/Sources/RFBTransport/Session/TransportSession.swift
-@@ -1,6 +1,7 @@
- import Foundation
+@@ -2,6 +2,7 @@ import Foundation
  import RFBProtocol
  import Security
+ import Synchronization
 +import Network
 
  /// Per attempt. Only fixed labels are recorded, including on early teardown.
  public final class ProbeMilestones: @unchecked Sendable {
-@@ -412,8 +413,8 @@
+@@ -420,8 +421,8 @@ public actor TransportSession {
      /// when UDP media targets the TCP connection's resolved numeric peer.
      private let tlsIdentityHost: String
      private let port: UInt16
@@ -358,7 +362,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
      /// Share the screen or open a separate session when another user owns it.
      private let appleSessionPreference: AppleSessionPreference
      /// This connection logged in to a separate session. The Mac
-@@ -660,7 +661,7 @@
+@@ -701,7 +702,7 @@ public actor TransportSession {
      private var emittedAppleMediaControlDiagnostics = 0
      private var latestAppleMediaControlDiagnostic: String?
      private var appleSessionKey: Data?
@@ -367,7 +371,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
      private let probeSecurityPolicy: VNCSecurityPolicy
      private let milestones: ProbeMilestones?
      private let requiresProtectedHighPerformance: Bool
-@@ -670,14 +671,14 @@
+@@ -711,14 +712,14 @@ public actor TransportSession {
          (verifiedMediaControl, sentAppleMediaServerConfiguration && sentProtectedMediaKeys,
           probeDatagrams, probeVideoRTP, UInt64(appleMediaUnprotectFailures))
      }
@@ -386,7 +390,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
      }
      private var appleEncryptedControlChannel: AESCBCChannel?
      private var appleMediaComCryptionChannel: AppleComCryptionChannel?
-@@ -840,6 +841,19 @@
+@@ -886,6 +887,19 @@ public actor TransportSession {
      /// negotiator when its bit is present.
      private var appleMediaHDRStreams: [Bool] = []
      private var appleMediaUDPBindings: [AppleMediaUDPBinding] = []
@@ -406,7 +410,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
      private let appleMediaControlBufferLimit = 64 * 1024
 
      /// Memory backstop on the post-decrypt RFB reassembly buffer.
-@@ -928,6 +942,7 @@
+@@ -974,6 +988,7 @@ public actor TransportSession {
      }
 
      package func requestAppleClipboard(id: UInt32) async throws {
@@ -414,7 +418,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
          try await sendClientPayload(AppleClipboardProtocol.requestMessage(requestID: id))
      }
 
-@@ -1057,12 +1072,14 @@
+@@ -1104,12 +1119,14 @@ public actor TransportSession {
          requiresProtectedHighPerformance: Bool = false
      ) {
          self.appleSessionPreference = appleSessionPreference
@@ -431,7 +435,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
          self.appleMediaTilesPerFrameOverride = appleMediaTilesPerFrameOverride
          self.appleMediaBandwidthProfile = appleMediaBandwidthProfile
          #if DEBUG
-@@ -1144,7 +1161,42 @@
+@@ -1192,7 +1209,42 @@ public actor TransportSession {
      ///
      /// After a successful handshake, a background read loop is started that
      /// processes incoming server messages and emits events.
@@ -474,7 +478,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
          log.info("Starting connection")
 
          isDisconnecting = false
-@@ -1191,16 +1243,22 @@
+@@ -1239,16 +1291,22 @@ public actor TransportSession {
 
          // Establish TCP
          if requiresProtectedHighPerformance {
@@ -502,15 +506,15 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
              appleMediaRemoteHost = Self.selectAppleMediaRemoteHost(
                  dialHost: dialHost,
                  connectedPeer: connectedPeer)
-@@ -1460,6 +1518,7 @@
+@@ -1516,6 +1574,7 @@ public actor TransportSession {
 
      /// Sends magnification and its lifecycle envelope in input order.
      public func sendMagnifyEvent(_ event: AppleMagnifyEvent) async throws {
 +        try requireProtectedInput()
-         guard AppleMagnifyEvent.isSupported(
-             serverVersion: stateMachine.negotiatedVersion,
-             capabilities: appleServerCapabilities
-@@ -1508,6 +1567,7 @@
+         var event = event
+         event.x = streamScaling.desktopCoordinate(event.x)
+         event.y = streamScaling.desktopCoordinate(event.y)
+@@ -1567,6 +1626,7 @@ public actor TransportSession {
      /// Send clipboard content as richly as the server's clipboard protocol
      /// allows; legacy servers get the plain text, or nothing for images.
      public func sendClipboard(_ content: ClipboardContent) async throws {
@@ -518,7 +522,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
          if Self.shouldUseApplePackedClipboard(
              capabilities: appleServerCapabilities) {
              // Compressing a large image must not hold the actor's read loop.
-@@ -1540,15 +1600,18 @@
+@@ -1599,15 +1659,18 @@ public actor TransportSession {
      }
 
      public var supportsAppleFileUpload: Bool {
@@ -539,7 +543,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
          try await sendClientPayload(message)
      }
 
-@@ -1556,12 +1619,14 @@
+@@ -1615,12 +1678,14 @@ public actor TransportSession {
          // These legacy pasteboard commands are part of Apple's RFB 3.889
          // dialect in both Standard and High Performance sessions. The newer
          // command bitmap is not authoritative for them and may omit them.
@@ -556,7 +560,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
              || extendedClipboard != nil
      }
 
-@@ -1571,6 +1636,7 @@
+@@ -1630,6 +1695,7 @@ public actor TransportSession {
      }
 
      private func requestRemoteClipboard(forChangeNotice: Bool) async throws {
@@ -564,7 +568,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
          guard supportsRemoteClipboardRequest else { return }
          if let extendedClipboard {
              let announced = extendedClipboard.announcedFormats ?? []
-@@ -1600,6 +1666,7 @@
+@@ -1659,6 +1725,7 @@ public actor TransportSession {
      /// Enable or disable automatic remote-clipboard updates: Apple's server
      /// notices, or requesting each ExtendedClipboard notify.
      public func setSharedClipboardEnabled(_ enabled: Bool) async throws {
@@ -572,7 +576,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
          guard supportsRemoteSharedClipboardControl else { return }
          if extendedClipboard != nil {
              sharedClipboardEnabled = enabled
-@@ -1627,7 +1694,8 @@
+@@ -1686,7 +1753,8 @@ public actor TransportSession {
      /// curtain bit clear forever, which is a correct "no", not a decode bug.
      /// Verified against a real Mac 2026-07-24.
      public var supportsCurtainMode: Bool {
@@ -582,7 +586,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
              && lastAppleRemoteSessionState?.curtainToggleAvailable == true
      }
 
-@@ -1640,6 +1708,7 @@
+@@ -1699,6 +1767,7 @@ public actor TransportSession {
          _ enabled: Bool,
          message: String
      ) async throws {
@@ -590,7 +594,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
          guard supportsCurtainMode else { return }
          try await sendClientPayload(
              AppleCurtainProtocol.sessionVisibilityMessage(
-@@ -2139,6 +2208,9 @@
+@@ -2236,6 +2305,9 @@ public actor TransportSession {
      private func performHandshake() async throws {
          // Step 1: Read server protocol version (12 bytes)
          let versionData = try await readControlChannel(exactly: ProtocolVersion.wireSize)
@@ -600,7 +604,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
          let serverVersion = try ProtocolVersion(data: versionData)
          milestones?.add("RFB version received")
          log.info("Server version: \(serverVersion)")
-@@ -2215,6 +2287,12 @@
+@@ -2312,6 +2384,12 @@ public actor TransportSession {
          }
 
          let typesData = try await readControlChannel(exactly: count)
@@ -613,7 +617,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
          let types = typesData.map { SecurityType(rawValue: $0) }
          milestones?.add("Security types received")
          log.info("Server offers security types: \(types)")
-@@ -2323,6 +2401,9 @@
+@@ -2420,6 +2498,9 @@ public actor TransportSession {
 
      private func performAuthentication(_ securityType: SecurityType) async throws {
          let authenticator: Authenticator
@@ -623,7 +627,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
 
          switch securityType {
          case .vncAuthentication:
-@@ -2334,7 +2415,7 @@
+@@ -2431,7 +2512,7 @@ public actor TransportSession {
              )
          case .macAuthentication:
              if requiresProtectedHighPerformance {
@@ -632,7 +636,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
                        probeSecurityPolicy == .macAuthentication,
                        ProcessInfo.processInfo.environment["ROOTSHELL_VNC_TYPE33_DH"] == nil,
                        ProcessInfo.processInfo.environment["ROOTSHELL_VNC_TYPE33_SRP"] == nil else {
-@@ -2376,7 +2457,12 @@
+@@ -2473,7 +2554,12 @@ public actor TransportSession {
                  "Unsupported security type for authentication: \(securityType)")
          }
 
@@ -645,7 +649,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
          appleSessionKey = authResult.appleSessionKey
          if securityType == .appleSRP { milestones?.add("Apple SRP server proof verified") }
          if securityType == .macAuthentication { milestones?.add("Mac Authentication accepted") }
-@@ -2652,6 +2738,7 @@
+@@ -2758,6 +2844,7 @@ public actor TransportSession {
 
                  let typeData = try await readControlChannel(exactly: 1)
                  let messageType = typeData[typeData.startIndex]
@@ -653,7 +657,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
 
                  switch messageType {
                  case 0: // FramebufferUpdate
-@@ -4147,6 +4234,7 @@
+@@ -4313,6 +4400,7 @@ public actor TransportSession {
              // Send the media stream answer as a pseudo-encoding response
              dumpAppleMediaClientRecordIfRequested(answer.wireBytes())
              try await sendControlChannel(answer.wireBytes())
@@ -661,7 +665,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
              if answer.accepted {
                  let isInitialAcceptance = !acceptedAppleMediaStream
                  acceptedAppleMediaStream = true
-@@ -4161,6 +4249,11 @@
+@@ -4328,6 +4416,11 @@ public actor TransportSession {
                  sentAppleMediaPostAcceptViewerInfo = false
                  sentAppleMediaPostAnswerViewerInfo = false
                  sentAppleMediaAutoFrameUpdate = false
@@ -673,31 +677,27 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
                  rebuildAppleMediaSRTPContexts()
                  if let key = appleSessionKey, appleEncryptedControlChannel == nil {
                      appleEncryptedControlChannel = try? AESCBCChannel(sendKey: key, recvKey: key)
-@@ -5585,8 +5678,15 @@
+@@ -5924,8 +6017,18 @@ public actor TransportSession {
      ) async throws {
-         if let channel = appleMediaComCryptionChannel {
-             try await sendControlChannel { [self] in
-+                if requiresProtectedHighPerformance {
-+                    guard verifiedMediaControl, protectedEpoch.confirmed, protectedEpoch.cipher === channel,
-+                          appleMediaClientPacketID < UInt32.max - 1 else { throw ProtectedControlEpoch.invalid }
-+                }
-                 // Build and encrypt at our turn, with the channel current then.
-                 let payload = try build()
-+                if requiresProtectedHighPerformance, payload.count > AppleComCryptionChannel.maxPayloadPerRecord {
-+                    throw ProtectedControlEpoch.invalid
-+                }
-                 dumpAppleMediaClientRecordIfRequested(payload)
-                 let current = appleMediaComCryptionChannel ?? channel
-                 var framed = Data()
-@@ -5597,6 +5697,7 @@
-             }
-             return
+         // Even plain media control must build at the serialized write
+         // boundary. Some builders activate a new display request generation.
++        let epoch = appleMediaComCryptionChannel
+         try await sendControlChannel { [self] in
+-            try frameAppleMediaControlPayload(build())
++            if requiresProtectedHighPerformance {
++                guard let epoch, epoch === appleMediaComCryptionChannel,
++                      verifiedMediaControl, protectedEpoch.confirmed, protectedEpoch.cipher === epoch,
++                      appleMediaClientPacketID < UInt32.max - 1 else { throw ProtectedControlEpoch.invalid }
++            }
++            let payload = try build()
++            if requiresProtectedHighPerformance, payload.count > AppleComCryptionChannel.maxPayloadPerRecord {
++                throw ProtectedControlEpoch.invalid
++            }
++            return try frameAppleMediaControlPayload(payload)
          }
-+        guard !requiresProtectedHighPerformance else { throw ProtectedControlEpoch.invalid }
-         let payload = try build()
-         dumpAppleMediaClientRecordIfRequested(payload)
+     }
 
-@@ -5662,8 +5763,65 @@
+@@ -6000,8 +6103,65 @@ public actor TransportSession {
          appleEncryptedControlChannel = try AESCBCChannel(sendKey: key, recvKey: key)
      }
 
@@ -763,7 +763,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
          dumpAppleMediaTCPChunkIfRequested(chunk)
          drainedAppleMediaControlBytes += chunk.count
          appleMediaControlBuffer.append(chunk)
-@@ -5784,11 +5942,25 @@
+@@ -6101,11 +6261,25 @@ public actor TransportSession {
          }
      }
 
@@ -789,7 +789,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
 
              switch messageType {
              case 0:
-@@ -6117,6 +6289,18 @@
+@@ -6438,6 +6612,18 @@ public actor TransportSession {
          var offerReader = MessageReader(data: offerData)
          let offer = try AppleMediaStreamOffer(reader: &offerReader)
          milestones?.add("Media offer parsed")
@@ -808,7 +808,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
          if !isAppleMediaComCryptionTransition(offer.rawPayload) {
              // DisplayInfo2 is authoritative for the stream display count; keep
              // the offer-field interpretation only for old virtual-display servers.
-@@ -6941,7 +7125,7 @@
+@@ -7262,7 +7448,7 @@ public actor TransportSession {
      /// is the recovery of last resort when the initial bootstrap was damaged
      /// on a server that never re-sends an IDR for FIR.
      public func restartAppleMediaStream() async {
@@ -817,9 +817,9 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
          do {
              // Must go through the payload dispatcher, not the raw channel.
              // Once the media stream is accepted the control channel carries
-@@ -6962,10 +7146,11 @@
+@@ -7283,10 +7469,11 @@ public actor TransportSession {
      private func sendAppleMediaServerConfigurationIfNeeded() async throws {
-         guard !sentAppleMediaServerConfiguration else { return }
+         guard !appleMediaInUse, !sentAppleMediaServerConfiguration else { return }
          if requiresProtectedHighPerformance {
 -            guard verifiedMediaControl, appleMediaComCryptionChannel != nil else { return }
 -            // The initial UDP burst can precede completion of the control write.
@@ -833,7 +833,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
          }
 
          let configuration = try appleMediaServerConfigurationMessage()
-@@ -6973,7 +7158,16 @@
+@@ -7294,7 +7481,16 @@ public actor TransportSession {
              appleMediaRateController = makeAppleMediaRateController()
          }
          rebuildAppleMediaSRTPContexts()
@@ -850,7 +850,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
          sentAppleMediaServerConfiguration = true
          milestones?.add("Media configuration sent")
          log.debug("Sent Apple media server configuration message length=\(configuration.count)")
-@@ -7217,7 +7411,8 @@
+@@ -7552,7 +7748,8 @@ public actor TransportSession {
          // No 1103 offer preceded this: password-only Macs and servers that
          // skip the 1103 exchange (wayshare) enter High Performance here.
          let entersThroughMessageOne = !acceptedAppleMediaStream
@@ -860,7 +860,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
              milestones?.add("Media setup without protected offer")
              throw VNCProtocolError.protocolViolation("The Mac did not negotiate protected media control")
          }
-@@ -7246,16 +7441,24 @@
+@@ -7581,16 +7778,24 @@ public actor TransportSession {
          appleMediaHDRStreams = appleMediaServerHDRStreams(from: message.body)
              ?? [virtualDisplayHDR]
 
@@ -889,7 +889,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
 
          if entersThroughMessageOne {
              // Keyed Apple authentication publishes an earlier encoding-1103
-@@ -7442,6 +7645,12 @@
+@@ -7779,6 +7984,12 @@ public actor TransportSession {
      /// type-1 port message announce ports in either order, and closing a socket
      /// the server still targets leaves video sent to an unreachable port.
      private func startAppleMediaStreamUDPIfNeeded(bindings: [AppleMediaUDPBinding]) async throws {
@@ -902,7 +902,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
          for binding in bindings where !appleMediaUDPBindings.contains(binding) {
              // Claim before suspending so a reentrant call cannot open it twice.
              appleMediaUDPBindings.append(binding)
-@@ -7524,6 +7733,18 @@
+@@ -7867,6 +8078,18 @@ public actor TransportSession {
          // machine). Network.framework does not reliably expose SO_REUSEPORT,
          // which is why the previous unconnected listener never received on
          // loopback.
@@ -921,7 +921,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
          let channel: PosixUDPChannel
          if let datagramProvider {
              milestones?.add("Opening direct UDP")
-@@ -7533,8 +7754,9 @@
+@@ -7876,8 +8099,9 @@ public actor TransportSession {
                  binding.localPort ?? binding.remotePort)
              channel = PosixUDPChannel(
                  adoptingConnectedDescriptor: fd,
@@ -932,7 +932,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
              channel = PosixUDPChannel(
                  localPort: binding.localPort,
                  remoteHost: appleMediaRemoteHost,
-@@ -7543,13 +7765,21 @@
+@@ -7886,13 +8110,21 @@ public actor TransportSession {
                  enableReusePort: true
              )
          }
@@ -959,7 +959,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
          continuation?.yield(.appleMediaUDPStarted(localPort: actualPort))
          log.debug("Started Apple media UDP localPort=\(actualPort) remotePort=\(binding.remotePort)")
 
-@@ -7578,7 +7808,7 @@
+@@ -7921,7 +8153,7 @@ public actor TransportSession {
              }
          }
          udpReadTasks.append(readTask)
@@ -968,7 +968,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
      }
 
      /// An empty Receiver Report with no SRTCP trailer: the peer discards it,
-@@ -7758,6 +7988,18 @@
+@@ -8101,6 +8333,18 @@ public actor TransportSession {
      }
 
      private func stopAppleMediaUDP() async {
@@ -987,7 +987,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
          appleMediaRTPReorderFlushTask?.cancel()
          appleMediaRTPReorderFlushTask = nil
          appleMediaRTPReorderScheduledDeadlineNanos = nil
-@@ -7860,8 +8102,8 @@
+@@ -8203,8 +8447,8 @@ public actor TransportSession {
                    viewerToServer.count >= 46,
                    let receiveContext = try? appleMediaSRTPReceiveContexts.context(
                      forMediaKey: serverToViewer),
@@ -998,7 +998,7 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
              else { return }
              appleMediaSRTPContexts.append(receiveContext)
              appleMediaFeedbackRoutes.append(AppleMediaFeedbackRoute(
-@@ -7890,10 +8132,10 @@
+@@ -8233,10 +8477,10 @@ public actor TransportSession {
             appleMediaAudioLocalSSRC != 0,
             let audioContext = try? appleMediaSRTPReceiveContexts.context(
                  forMediaKey: keys.audioServerToViewer),
@@ -1014,9 +1014,10 @@ diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTr
              appleMediaAudioFeedbackRoute = AppleMediaFeedbackRoute(
                  receiveContext: audioContext,
 diff --git a/Tests/RFBTransportTests/Support/ScriptedHighPerformanceMac.swift b/Tests/RFBTransportTests/Support/ScriptedHighPerformanceMac.swift
+index 89c0db6..9a66d0a 100644
 --- a/Tests/RFBTransportTests/Support/ScriptedHighPerformanceMac.swift
 +++ b/Tests/RFBTransportTests/Support/ScriptedHighPerformanceMac.swift
-@@ -231,7 +231,7 @@
+@@ -238,7 +238,7 @@ final class ScriptedHighPerformanceMac: @unchecked Sendable {
 
      /// VNC password login, ServerInit with the command list, and the session
      /// question answered with "share the screen".
@@ -1025,7 +1026,7 @@ diff --git a/Tests/RFBTransportTests/Support/ScriptedHighPerformanceMac.swift b/
          var data = ProtocolVersion.apple.wireBytes()
          data.append(contentsOf: [1, SecurityType.vncAuthentication.rawValue])
          data.append(Data(repeating: 0x5a, count: 16)) // challenge
-@@ -267,7 +267,7 @@
+@@ -274,7 +274,7 @@ final class ScriptedHighPerformanceMac: @unchecked Sendable {
      }
 
      /// SRTP as in RFC 3711 with AES_256_CM_HMAC_SHA1_80, rollover counter 0.
@@ -1034,7 +1035,7 @@ diff --git a/Tests/RFBTransportTests/Support/ScriptedHighPerformanceMac.swift b/
          let masterKey = [UInt8](key.prefix(32))
          let masterSalt = [UInt8](key.dropFirst(32).prefix(14))
          func derive(_ label: UInt8, _ length: Int) -> [UInt8] {
-@@ -312,7 +312,7 @@
+@@ -319,7 +319,7 @@ final class ScriptedHighPerformanceMac: @unchecked Sendable {
  }
 
  /// The Mac's ends of the media socket pairs, by port.
@@ -1043,8 +1044,8 @@ diff --git a/Tests/RFBTransportTests/Support/ScriptedHighPerformanceMac.swift b/
      private let lock = NSLock()
      private var descriptors: [UInt16: Int32] = [:]
 
-@@ -335,6 +335,19 @@
-         XCTAssertEqual(sent, data.count, "port \(port)")
+@@ -353,6 +353,19 @@ private final class MediaSockets: @unchecked Sendable {
+         return found
      }
 
 +    func assertNoPlainReports() {

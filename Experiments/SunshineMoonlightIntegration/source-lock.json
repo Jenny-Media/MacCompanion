@@ -10,10 +10,10 @@
     },
     "ios_openssl_source": {
       "license": "Apache-2.0",
-      "sha256": "a8f84a39918ec6415ce765d9b429d313ba97b8143169c172e734b9514464f5b2",
+      "sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03",
       "upstreamSource": "https://openssl-library.org/source/",
-      "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.8/openssl-3.5.8.tar.gz",
-      "version": "3.5.8"
+      "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
+      "version": "3.5.10"
     },
     "macos_ffmpeg": {
       "build_deps_revision": "a1fe2841cbc0d8c4501a1006d2d1cb88f219cc8c",

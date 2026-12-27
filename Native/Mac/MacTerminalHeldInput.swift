@@ -34,7 +34,9 @@ struct MacTerminalHeldInput {
                 let fields = String(flag) + ";" + String(decoding: numbers[1], as: UTF8.self)
                     + ";" + String(decoding: numbers[2], as: UTF8.self)
                 let release = prefix + (sgr ? [60] : []) + Array(fields.utf8) + [sgr ? 109 : 77]
-                mouse(flags: flags, released: released, release: release, releasedButton: releasedButton)
+                // Unlike legacy releases, an SGR 'm' carries its own button identity.
+                let reportedButton = sgr && flags & 3 != 3 ? flags & 3 : nil
+                mouse(flags: flags, released: released, release: release, releasedButton: releasedButton ?? reportedButton)
             }
             return true
         }

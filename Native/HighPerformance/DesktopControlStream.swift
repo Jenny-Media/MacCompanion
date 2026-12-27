@@ -117,6 +117,9 @@ final class DesktopControlStream: Sendable {
     }
 
     func cancel() { driver.cancel() }
+    var failedRemotely: Bool {
+        get async { await driver.onLoop { $0.failedRemotely } }
+    }
     func close() async {
         cancel()
         await driver.join()
@@ -164,6 +167,7 @@ final class DesktopControlStream: Sendable {
         var setup: Instant?
         var channel: Channel?
         var terminal: Failure?
+        private(set) var failedRemotely = false
         var handler: (@Sendable (Failure) -> Void)?
 
         init(target: SocketAddress, deadline: Instant, budget: Duration, live: @escaping @Sendable () -> Bool) {
@@ -216,6 +220,7 @@ final class DesktopControlStream: Sendable {
 
         private func finish(_ reason: Failure, remote: Bool = false) {
             guard terminal == nil else { return }
+            failedRemotely = remote && !locallyClosed
             // A failed dial or an active I/O operation reports its own error.
             // Only idle loss on an established connection needs a callback.
             let notify = remote && consumed && !connecting && !locallyClosed && openCompletion == nil

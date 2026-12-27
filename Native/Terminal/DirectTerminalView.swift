@@ -1,7 +1,71 @@
-#if os(iOS) && MACCOMPANION_VNC_DEVELOPMENT
-import SwiftUI
+#if (os(iOS) || os(visionOS)) && MACCOMPANION_VNC_DEVELOPMENT
 import SwiftTerm
 import UIKit
+import Synchronization
+
+/// SwiftTerm parses a feed inline but normally posts the resulting replies to
+/// the main queue. Drain these replies after parsing releases the terminal lock,
+/// while the session still knows they belong to this feed and this PTY.
+/// User input continues through SwiftTerm's separate input sender.
+@MainActor class DirectTerminalFrontend: TerminalView {
+    private nonisolated let replies = Mutex<[[UInt8]]?>(nil)
+    @MainActor private final class ReportSink {
+        nonisolated init() {}
+        weak var view: DirectTerminalFrontend?
+    }
+    private nonisolated let resizeSink = ReportSink()
+    private(set) var sendingResizeReport = false
+
+    func feedRemoteOutput(_ bytes: ArraySlice<UInt8>) {
+        // A remote feed must enable DECSET 2048 before layout can report.
+        if resizeSink.view == nil { resizeSink.view = self }
+        replies.withLock { $0 = [] }
+        feed(byteArray: bytes)
+        let pending = replies.withLock { buffer in
+            defer { buffer = nil }
+            return buffer ?? []
+        }
+        for reply in pending { terminalDelegate?.send(source: self, data: reply[...]) }
+    }
+
+    nonisolated override func send(source: Terminal, data: ArraySlice<UInt8>) {
+        if Thread.isMainThread, replies.withLock({ buffer in
+            guard buffer != nil else { return false }
+            buffer?.append(Array(data))
+            return true
+        }) { return }
+        // DECSET 2048 also emits reports from layout, outside a remote feed.
+        // Inspect only the emulator callback. User keys and accessory paste
+        // enter via send(data:) and must never acquire reply privileges.
+        if Self.isResizeReport(data) {
+            let bytes = Array(data), sink = resizeSink
+            DispatchQueue.main.async {
+                guard let view = sink.view else { return }
+                view.sendingResizeReport = true
+                defer { view.sendingResizeReport = false }
+                view.terminalDelegate?.send(source: view, data: bytes[...])
+            }
+        } else {
+            super.send(source: source, data: data)
+        }
+    }
+
+    private nonisolated static func isResizeReport(_ data: ArraySlice<UInt8>) -> Bool {
+        guard data.last == 116, data.count <= 96 else { return false } // t
+        let csi = data.first == 0x9b ? 1 : 2
+        guard csi == 1 || data.starts(with: [0x1b, 0x5b]) else { return false }
+        let body = data.dropFirst(csi).dropLast()
+        guard body.starts(with: [52, 56, 59]) else { return false } // 48;
+        let dimensions = body.dropFirst(3).split(separator: 59, omittingEmptySubsequences: false)
+        return dimensions.count == 4 && dimensions.allSatisfy {
+            !$0.isEmpty && $0.allSatisfy { (48...57).contains($0) }
+        }
+    }
+}
+#endif
+
+#if os(iOS) && MACCOMPANION_VNC_DEVELOPMENT
+import SwiftUI
 import Observation
 
 /// One ephemeral form owner; never used as the live SSH recovery owner.
@@ -538,7 +602,7 @@ private struct TerminalSurface: UIViewControllerRepresentable {
     static func dismantleUIViewController(_ controller: TerminalController, coordinator: ()) { controller.textComposer.invalidate(); controller.session.received = nil; controller.session.prepareTerminal = nil; controller.session.toggleKeyboard = nil; controller.session.reloadKeyboard = nil; controller.session.suspendInput = nil; controller.session.finishControlsCustomization = nil }
 }
 
-@MainActor final class SessionTerminalView: TerminalView {
+@MainActor final class SessionTerminalView: DirectTerminalFrontend {
     var focusChanged: ((Bool) -> Void)?
     var keyboardState = TerminalKeyboardState()
     weak var keyboardBar: TerminalKeyboardBar?
@@ -561,8 +625,9 @@ private struct TerminalSurface: UIViewControllerRepresentable {
     private var modifiedText: [UInt8]?
     private var modifiedTextEncoded = false
     var keyEncoding: TerminalKeyEncoding {
-        .init(flags: getTerminal().keyboardEnhancementFlags, applicationCursor: getTerminal().applicationCursor,
-              backspaceSendsControlH: backspaceSendsControlH)
+        let input = terminalInputStateSnapshot()
+        return .init(flags: input?.keyboardEnhancementFlags ?? [], applicationCursor: input?.applicationCursor == true,
+              backspaceSendsControlH: backspaceKeySendsControlH)
     }
     func sendKey(_ key: TerminalKeyInput, modifiers: TerminalModifiers = []) {
         send(data: keyEncoding.bytes(key, modifiers: modifiers)[...])
@@ -604,20 +669,32 @@ private struct TerminalSurface: UIViewControllerRepresentable {
     }
     /// Buffer one explicit accessory action so its encoded bytes are admitted
     /// together. Ordinary system typing keeps the existing delegate path.
-    @discardableResult func performCustomInput(feedbackKind: String? = "key", ignoringFramingBytes: Int = 0, _ action: () -> Void) -> Bool {
+    @discardableResult func performCustomInput(feedbackKind: String? = "key", _ action: () -> Void) -> Bool {
         guard !inputReserved(), customInputBytes == nil, let epoch = customInputEpoch() else { return false }
         customInputBytes = []
         action()
         let bytes = customInputBytes ?? []
         customInputBytes = nil
-        guard bytes.count > ignoringFramingBytes, customInputEpoch() == epoch, admitCustomInput(bytes) else { return false }
+        guard !bytes.isEmpty, customInputEpoch() == epoch, admitCustomInput(bytes) else { return false }
         if let feedbackKind { keyboardBar?.keyFeedback.feedback(feedbackKind) }
         return true
     }
     func pasteWithFeedback(feedbackKind: String? = "key") {
-        // Retain SwiftTerm's single clipboard read and selection bookkeeping.
-        let framing = getTerminal().bracketedPasteMode ? "\u{1b}[200~\u{1b}[201~".utf8.count : 0
-        if performCustomInput(feedbackKind: feedbackKind, ignoringFramingBytes: framing, { super.paste(nil) }) { resetModifiers() }
+        // SwiftTerm's native paste now posts a delegate callback after this
+        // action returns. Keep one clipboard read and one admitted input batch.
+        let accepted = performCustomInput(feedbackKind: feedbackKind) {
+            guard let text = UIPasteboard.general.string, !text.isEmpty else { return }
+            let bracketed = terminalInputStateSnapshot()?.bracketedPasteMode == true
+            // Match SwiftTerm's control filtering, preserving the accessory's LF bytes.
+            let blocked = TerminalPasteControls.fixedDisallowedBytes
+                .union(TerminalPasteControls.approximateTerminalControlBytes)
+            let payload = text.utf8.prefix(DirectTerminalSession.maximumQueuedInputBytes + 1)
+                .map { blocked.contains($0) ? UInt8(32) : $0 }
+            if bracketed { send(txt: "\u{1b}[200~") }
+            send(data: payload[...])
+            if bracketed { send(txt: "\u{1b}[201~") }
+        }
+        if accepted { resetModifiers() }
     }
     func resetModifiers() { keyboardState.reset(); controlModifier = false; metaModifier = false; keyboardBar?.refresh() }
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -635,18 +712,13 @@ private struct TerminalSurface: UIViewControllerRepresentable {
     }
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         let accepted = takeAdmittedPresses(presses)
-        // SwiftTerm's release handler also cancels its global repeat timer.
-        // Even an otherwise harmless rejected key-up must not reach it.
+        // Rejected key-ups must not retire an admitted key's repeat or Kitty event.
         if !accepted.isEmpty { super.pressesEnded(accepted, with: event) }
     }
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         let accepted = takeAdmittedPresses(presses)
-        let hardware = Set(accepted.filter { $0.key != nil })
-        let other = accepted.subtracting(hardware)
-        // UIKit cancellation must retire SwiftTerm's repeat and modifier state
-        // just as a normal release does. Repeated endpoints are ignored.
-        if !hardware.isEmpty { super.pressesEnded(hardware, with: event) }
-        if !other.isEmpty { super.pressesCancelled(other, with: event) }
+        // SwiftTerm now balances repeat, modifier and Kitty state on cancellation.
+        if !accepted.isEmpty { super.pressesCancelled(accepted, with: event) }
     }
     private func takeAdmittedPresses(_ presses: Set<UIPress>) -> Set<UIPress> {
         Set(presses.filter { press in
@@ -676,7 +748,7 @@ private struct TerminalSurface: UIViewControllerRepresentable {
     override func deleteBackward() {
         guard !inputReserved() else { return }
         let modifiers = keyboardState.consume()
-        let ordinary = modifiers.isEmpty || (modifiers == .shift && getTerminal().keyboardEnhancementFlags.isEmpty)
+        let ordinary = modifiers.isEmpty || (modifiers == .shift && keyboardEnhancementFlags.isEmpty)
         deletingModifiers = ordinary || markedTextRange != nil ? nil : modifiers
         deletionEncoded = false
         defer { deletingModifiers = nil; deletionEncoded = false; keyboardBar?.refresh() }
@@ -780,7 +852,7 @@ private struct TerminalSurface: UIViewControllerRepresentable {
             prepareForPTY(session.outputGeneration)
             let supportedCommand = terminal.keyEncoding.supportsCommand
             feedingRemoteOutput = true
-            terminal.feed(byteArray: bytes[...])
+            terminal.feedRemoteOutput(bytes[...])
             feedingRemoteOutput = false
             if supportedCommand != terminal.keyEncoding.supportsCommand {
                 keyboardBar.refresh()
@@ -913,7 +985,7 @@ private struct TerminalSurface: UIViewControllerRepresentable {
         let packets: [[UInt8]]
         do {
             schedule = try item.terminalSchedule()
-            packets = item.hasSequenceWait ? [] : try item.terminalSequence(encoding: terminal.keyEncoding, bracketedPaste: terminal.getTerminal().bracketedPasteMode)
+            packets = item.hasSequenceWait ? [] : try item.terminalSequence(encoding: terminal.keyEncoding, bracketedPaste: terminal.terminalInputStateSnapshot()?.bracketedPasteMode == true)
         } catch {
             session.textSendNotice = .init(reason: .inputPaused, title: "Shortcut unavailable", message: "This shortcut is too large or contains an unsupported step. Nothing was sent.")
             return
@@ -965,13 +1037,13 @@ private struct TerminalSurface: UIViewControllerRepresentable {
             if item.hasSequenceWait {
                 accepted = terminal.admitCustomPlan(schedule, { [weak self] index in
                     guard let self, item.resolvedSteps.indices.contains(index) else { return nil }
-                    return try? item.resolvedSteps[index].terminalBytes(encoding: terminal.keyEncoding, bracketedPaste: terminal.getTerminal().bracketedPasteMode)
+                    return try? item.resolvedSteps[index].terminalBytes(encoding: terminal.keyEncoding, bracketedPaste: terminal.terminalInputStateSnapshot()?.bracketedPasteMode == true)
                 }, current, { progress.move(to: $0) }, completed)
             } else {
                 // Keep the no-wait packet path, but reserve the same input owner.
                 accepted = terminal.admitCustomSequence(packets, { [weak self] in
                     guard let self, current() else { return false }
-                    return (try? item.terminalSequence(encoding: terminal.keyEncoding, bracketedPaste: terminal.getTerminal().bracketedPasteMode)) == packets
+                    return (try? item.terminalSequence(encoding: terminal.keyEncoding, bracketedPaste: terminal.terminalInputStateSnapshot()?.bracketedPasteMode == true)) == packets
                 }, { progress.move(to: $0) }, completed)
             }
             keyboardBar.refresh()
@@ -1035,7 +1107,7 @@ private struct TerminalSurface: UIViewControllerRepresentable {
             terminal.performCustomInput(feedbackKind: inputFeedback) {
                 terminal.resetModifiers()
                 if saved.kind == .text {
-                    let text = terminal.getTerminal().bracketedPasteMode ? "\u{1b}[200~" + saved.text + "\u{1b}[201~" : saved.text
+                    let text = terminal.terminalInputStateSnapshot()?.bracketedPasteMode == true ? "\u{1b}[200~" + saved.text + "\u{1b}[201~" : saved.text
                     terminal.send(data: Array(text.utf8)[...])
                 } else {
                     terminal.sendShortcut(saved)
@@ -1149,7 +1221,7 @@ private struct TerminalSurface: UIViewControllerRepresentable {
                     complete(.rejected, "The Terminal session ended. Nothing was sent."); return
                 }
                 terminal.resetModifiers()
-                session.sendComposedText(prepared.terminalBytes(bracketedPaste: terminal.getTerminal().bracketedPasteMode),
+                session.sendComposedText(prepared.terminalBytes(bracketedPaste: terminal.terminalInputStateSnapshot()?.bracketedPasteMode == true),
                                          generation: generation, completion: complete)
             })
             if let initialText { textComposer.draft.edit(initialText) }
@@ -1265,7 +1337,7 @@ private struct TerminalSurface: UIViewControllerRepresentable {
         super.viewDidLayoutSubviews()
         keyboardBar.layoutIfNeeded(); keyboardBar.layoutRows()
         controls.setNeedsLayout(); controls.layoutIfNeeded()
-        let grid = terminal.getTerminal()
+        let grid = terminal.terminalDimensions
         sizeChanged(source: terminal, newCols: grid.cols, newRows: grid.rows)
     }
     private func configureKeyboard() {
@@ -1452,8 +1524,13 @@ private struct TerminalSurface: UIViewControllerRepresentable {
         // Keep the interactive grid in the unobscured viewport. Extra space
         // above it is for scrollback, not additional rows hidden by system UI.
         let rows = max(2, Int(floor((source.bounds.height - source.contentInset.top) / cell)))
-        let grid = source.getTerminal()
-        if grid.rows != rows { grid.resize(cols: newCols, rows: rows); source.setNeedsDisplay() }
+        if source.terminalDimensions.rows != rows {
+            // Use SwiftTerm's layout path. Its explicit resize command also
+            // performs DECSTR, which clears modes negotiated by the running PTY.
+            let viewport = CGSize(width: source.bounds.width, height: max(2 * cell, source.bounds.height - source.contentInset.top))
+            source.processSizeChange(newSize: viewport)
+            source.setNeedsDisplay()
+        }
         guard reportedGrid?.columns != newCols || reportedGrid?.rows != rows else { return }
         reportedGrid = (newCols, rows); session.resize(columns: newCols, rows: rows)
     }
@@ -1463,7 +1540,7 @@ private struct TerminalSurface: UIViewControllerRepresentable {
         defer { resettingPTY = false }
         if presentedViewController is UIAlertController { dismiss(animated: false) }
         textComposer.invalidate(); controls.cancelSlideForLayoutChange(); controls.close()
-        let retired = terminal, grid = terminal.getTerminal()
+        let retired = terminal, grid = terminal.terminalDimensions
         let columns = grid.cols, rows = grid.rows, style = retired.overrideUserInterfaceStyle
         let inset = retired.contentInset
         retired.retireInput()
@@ -1477,7 +1554,7 @@ private struct TerminalSurface: UIViewControllerRepresentable {
         keyboardBar = TerminalKeyboardBar(terminal: terminal, preferences: .init())
         installTerminalSurface()
         terminal.contentInset = inset; terminal.overrideUserInterfaceStyle = style
-        terminal.getTerminal().resize(cols: columns, rows: rows)
+        terminal.resize(cols: columns, rows: rows)
         configureKeyboard()
         controls.buttonAnchorView = keyboardBar.menuAnchor; view.bringSubviewToFront(controls)
         paletteIsDark = nil; reportedGrid = nil; updatePalette()
@@ -1485,8 +1562,9 @@ private struct TerminalSurface: UIViewControllerRepresentable {
         view.setNeedsLayout(); view.layoutIfNeeded()
     }
     func send(source: TerminalView, data: ArraySlice<UInt8>) {
-        guard source === terminal, (!customizingControls || feedingRemoteOutput), !resettingPTY, preparedGeneration == session.outputGeneration else { return }
-        if feedingRemoteOutput { session.send(Array(data), source: .emulatorReply) }
+        let reply = feedingRemoteOutput || terminal.sendingResizeReport
+        guard source === terminal, (!customizingControls || reply), !resettingPTY, preparedGeneration == session.outputGeneration else { return }
+        if reply { session.send(Array(data), source: .emulatorReply) }
         else { session.send(terminal.encodeOutput(data)) }
     }
     func setTerminalTitle(source: TerminalView, title: String) {}

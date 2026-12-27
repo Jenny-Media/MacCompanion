@@ -31,7 +31,7 @@
     },
     "SwiftTerm": {
       "url": "https://github.com/migueldeicaza/SwiftTerm.git",
-      "revision": "5d14406844143538cd8f8851d2d8a67c1fe443e5"
+      "revision": "2ac12e98beadedc67cd56e622285a38f369075b8"
     }
   },
   "targets": {

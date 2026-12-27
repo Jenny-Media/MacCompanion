@@ -345,7 +345,7 @@ struct MacTerminalSurface: NSViewRepresentable {
         view.effectiveAppearance.performAsCurrentDrawingAppearance {
             view.nativeForegroundColor = .textColor; view.nativeBackgroundColor = .textBackgroundColor
         }
-        if session.connecting && !view.wasConnecting { view.releaseHeldInput(); view.getTerminal().resetToInitialState() }
+        if session.connecting && !view.wasConnecting { view.releaseHeldInput(); view.resetToInitialState() }
         view.wasConnecting = session.connecting
         if session.connected, view.window?.isKeyWindow == true, view.window?.firstResponder == nil { view.window?.makeFirstResponder(view) }
     }
@@ -382,13 +382,20 @@ struct MacTerminalSurface: NSViewRepresentable {
 }
 
 @MainActor final class MacRemoteTerminalSurface: TerminalView {
+    @MainActor private final class ReportSink {
+        weak var surface: MacRemoteTerminalSurface?
+    }
+    private nonisolated let reportSink = ReportSink()
+
     override init(frame: CGRect, font: NSFont?) {
         super.init(frame: frame, font: font)
-        getTerminal().semanticPromptClickBehavior = .disabled
+        reportSink.surface = self
+        semanticPromptClickBehavior = .disabled
     }
     required init?(coder: NSCoder) {
         super.init(coder: coder)
-        getTerminal().semanticPromptClickBehavior = .disabled
+        reportSink.surface = self
+        semanticPromptClickBehavior = .disabled
     }
     weak var session: DirectTerminalSession?
     var accessAllowed: () -> Bool = { DirectAppLockV1.shared.canAccess }
@@ -438,7 +445,7 @@ struct MacTerminalSurface: NSViewRepresentable {
     func admitGeneratedOutput(_ data: ArraySlice<UInt8>) -> Bool {
         let mouse = MacTerminalMouseReport.contains(data)
         guard (!mouse && protocolOutputDepth > 0) || admitsInput else { return false }
-        guard heldInput.observe(data, keyboardEvents: protocolOutputDepth == 0 && getTerminal().keyboardEnhancementFlags.contains(.reportEvents),
+        guard heldInput.observe(data, keyboardEvents: protocolOutputDepth == 0 && keyboardEnhancementFlags.contains(.reportEvents),
                                 releasedButton: releasedButton) else {
             session?.failNativeInputAdmission(); return false
         }
@@ -478,17 +485,17 @@ struct MacTerminalSurface: NSViewRepresentable {
     private var admitsAction: Bool { session?.connected == true && accessAllowed() && window?.isKeyWindow == true }
     func sendText(_ text: String) {
         guard admitsAction, !text.isEmpty, text.utf8.count <= 65536 else { return }
-        let payload = getTerminal().bracketedPasteMode ? "\u{1b}[200~" + text + "\u{1b}[201~" : text
+        let payload = terminalInputStateSnapshot()?.bracketedPasteMode == true ? "\u{1b}[200~" + text + "\u{1b}[201~" : text
         session?.send(Array(payload.utf8))
     }
     func sendAccessory(_ key: TerminalAccessoryKey) {
         guard admitsAction else { return }
-        session?.send(key.bytes(applicationCursor: getTerminal().applicationCursor))
+        session?.send(key.bytes(applicationCursor: terminalInputStateSnapshot()?.applicationCursor == true))
     }
     func perform(_ action: VNCQuickAction) {
         guard admitsAction, action.valid, action.enabled, action.compatible(with: .terminal) else { return }
         switch action.kind {
-        case .shortcut: if DirectProAccess.shared.hasPro { session?.send(action.terminalBytes(applicationCursor: getTerminal().applicationCursor)) }
+        case .shortcut: if DirectProAccess.shared.hasPro { session?.send(action.terminalBytes(applicationCursor: terminalInputStateSnapshot()?.applicationCursor == true)) }
         case .text: if DirectProAccess.shared.hasPro { sendText(action.text) }
         case .paste: if let text = NSPasteboard.general.string(forType: .string) { sendText(text) }
         case .interrupt: session?.send([3])
@@ -521,12 +528,23 @@ struct MacTerminalSurface: NSViewRepresentable {
         super.mouseUp(with: event)
     }
     override func mouseDragged(with event: NSEvent) { guard admitsInput else { return }; super.mouseDragged(with: event) }
-    override func send(source: Terminal, data: ArraySlice<UInt8>) {
+    // Preserve the event's button and admission context for synchronous
+    // AppKit reports. The parser can also issue protocol replies off-main.
+    nonisolated override func send(source: Terminal, data: ArraySlice<UInt8>) {
+        let sink = reportSink
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { sink.surface?.forwardTerminalReport(data) }
+        } else {
+            let bytes = Array(data)
+            DispatchQueue.main.async { sink.surface?.forwardTerminalReport(bytes[...]) }
+        }
+    }
+    private func forwardTerminalReport(_ data: ArraySlice<UInt8>) {
         guard admitsInput || !MacTerminalMouseReport.contains(data) else { return }
         protocolOutputDepth += 1; defer { protocolOutputDepth -= 1 }
         if let corrected = MacTerminalMouseReport.correctingSGRRelease(data, button: releasedButton) {
-            super.send(source: source, data: corrected[...])
-        } else { super.send(source: source, data: data) }
+            terminalDelegate?.send(source: self, data: corrected[...])
+        } else { terminalDelegate?.send(source: self, data: data) }
     }
 }
 #endif

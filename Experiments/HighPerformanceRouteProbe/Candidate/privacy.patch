@@ -1,7 +1,8 @@
 diff --git a/Sources/RFBProtocol/Logging/VNCDiagnostics.swift b/Sources/RFBProtocol/Logging/VNCDiagnostics.swift
+index 9c1b180..7adb5cb 100644
 --- a/Sources/RFBProtocol/Logging/VNCDiagnostics.swift
 +++ b/Sources/RFBProtocol/Logging/VNCDiagnostics.swift
-@@ -3,15 +3,8 @@
+@@ -3,15 +3,8 @@ import Foundation
  /// Central policy for diagnostics that may expose remote-screen contents,
  /// credentials, input, endpoints, or raw protocol/media bytes.
  package enum VNCDiagnostics {
@@ -20,9 +21,10 @@ diff --git a/Sources/RFBProtocol/Logging/VNCDiagnostics.swift b/Sources/RFBProto
      package static func value(
          for key: String,
 diff --git a/Sources/RFBProtocol/Logging/VNCLogger.swift b/Sources/RFBProtocol/Logging/VNCLogger.swift
+index c534fb8..ade0922 100644
 --- a/Sources/RFBProtocol/Logging/VNCLogger.swift
 +++ b/Sources/RFBProtocol/Logging/VNCLogger.swift
-@@ -39,59 +39,16 @@
+@@ -39,59 +39,16 @@ public enum VNCLogLevel: Int, Sendable, Comparable, CaseIterable {
      }
  }
 
@@ -89,9 +91,10 @@ diff --git a/Sources/RFBProtocol/Logging/VNCLogger.swift b/Sources/RFBProtocol/L
 
      // MARK: - Subsystem
 diff --git a/Tests/RFBProtocolTests/VNCDiagnosticsTests.swift b/Tests/RFBProtocolTests/VNCDiagnosticsTests.swift
+index 4ae70fb..421a334 100644
 --- a/Tests/RFBProtocolTests/VNCDiagnosticsTests.swift
 +++ b/Tests/RFBProtocolTests/VNCDiagnosticsTests.swift
-@@ -2,23 +2,12 @@
+@@ -2,23 +2,12 @@ import XCTest
  @testable import RFBProtocol
 
  final class VNCDiagnosticsTests: XCTestCase {
@@ -116,7 +119,7 @@ diff --git a/Tests/RFBProtocolTests/VNCDiagnosticsTests.swift b/Tests/RFBProtoco
          XCTAssertFalse(VNCDiagnostics.allowsSensitiveDiagnostics)
          XCTAssertFalse(VNCDiagnostics.isEnabled(
              "ROOTSHELL_VNC_TRACE_PROTOCOL_BYTES",
-@@ -26,7 +15,6 @@
+@@ -26,7 +15,6 @@ final class VNCDiagnosticsTests: XCTestCase {
          XCTAssertNil(VNCDiagnostics.value(
              for: "ROOTSHELL_VNC_DUMP_MEDIA_TCP",
              environment: environment))

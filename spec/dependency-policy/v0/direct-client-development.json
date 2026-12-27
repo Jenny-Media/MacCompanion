@@ -3,21 +3,33 @@
   "releaseAdmitted": false,
   "vendorPackage": "Native/Dependencies/Citadel",
   "sourceLockPath": "Native/Terminal/source-lock.json",
-  "sourceLockSHA256": "67614b13df5ad6b92407785016f17c67c68e5660a496c112952309b08f9f35f2",
+  "sourceLockSHA256": "fc20cda97ea24c9ba02de406fbc14deb9c76d3b28af59dd53ab5beb8802be6cc",
   "resolvedLockfilePath": "Native/Terminal/Package.resolved",
-  "resolvedLockfileSHA256": "29b3df8602d0787d62a02e930de45b40f6a7644e9b6c5ccd2cd3d368aa5dc1c2",
+  "resolvedLockfileSHA256": "a5b1cfca4719cf7212e85b13280aa507b33e78bb648a9c38af21cd0b75d75927",
   "uikitSwiftTermPressEndpoint": {
     "path": "Sources/SwiftTerm/iOS/iOSTerminalView.swift",
-    "originalSHA256": "1ab65491906c029d3581e674f63e4d748f08a6f8a85595b2bd26ca4567625ab4",
-    "adaptedSHA256": "3cbf6998cdac334e05dbeaaba2f3cddc06dcd8eeae8ede66360d9acdd6893919",
-    "originalDeclaration": "public override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?)",
-    "adaptedDeclaration": "open override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?)",
-    "purpose": "Allow the native iOS and visionOS wrappers to retire cancelled hardware keys and reject releases for unadmitted presses. No frontend implementation or package pin change. All other source modifications remain rejected."
+    "originalSHA256": "47c464090ef4130712ed1e28ab6ab4d18ac958bc07440c0208d72f27b0c81cf4",
+    "adaptedSHA256": "458e1c0089a9eecd462a4035f1e032354b6578bddabfeccf7d9bf8aef1bc8da1",
+    "purpose": "Allow native iOS and visionOS wrappers to forward only admitted key releases and cancellations to SwiftTerm. No implementation changes.",
+    "declarations": {
+      "public override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?)": "open override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?)",
+      "public override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?)": "open override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?)"
+    },
+    "layout": {
+      "path": "Sources/SwiftTerm/Apple/AppleTerminalView.swift",
+      "originalSHA256": "13dddfcb801d4d27943113156d0c120bda47380bb35be4e14a9372f463f6f7b1",
+      "adaptedSHA256": "bdb4560692ac8e66d41bba4800b5fac9982505f747f481a6d1bf07b3697bc590",
+      "declarations": {
+        "    func processSizeChange (newSize: CGSize) -> Bool {": "    public func processSizeChange (newSize: CGSize) -> Bool {",
+        "    var backspaceKeySendsControlH: Bool {": "    public var backspaceKeySendsControlH: Bool {"
+      },
+      "purpose": "Expose the existing inset-aware resize entry point and negotiated Backspace setting to the native frontend."
+    }
   },
   "xcodeCloud": {
     "projectFiles": {
-      "Native/iOSCloud/project.json": "03714c5a67b15544922db66bc9d0d7b0f7ee1ad34ed4cd6ad648eb2663fc5069",
-      "Native/iOSCloud/MacCompanionCloud.xcodeproj/project.pbxproj": "460146d8e55c8bd660e260637b2bb9fdbf21c5a2180803e85f42f8864807d571"
+      "Native/iOSCloud/project.json": "5ea0da6180fab5124b89a2a633f37ad19683c2ded1b79831ecd981edcc4490d6",
+      "Native/iOSCloud/MacCompanionCloud.xcodeproj/project.pbxproj": "c09d5b564f3a35c2ee532e3d5d7cb235e541b08624138c68dfd1e5b3c38091f7"
     },
     "resolvedLockfilePath": "Native/iOSCloud/MacCompanionCloud.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved",
     "unusedPinsAllowedToBeOmitted": [

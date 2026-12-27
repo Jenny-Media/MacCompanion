@@ -1,27 +1,27 @@
 {
   "profile": "ios.hpRouteProbe.v1",
-  "engineRevision": "d77ebf5fc8a4bc72e9219d0fe1a8df4dd033f1ce",
+  "engineRevision": "d92ebd12b8c68cc24ac29361a0e60b5236758dae",
   "candidateSHA256": {
-    "Package.swift": "2747d9f7dd3a835519d1e402d5af84f35ea947bf12078a67914cd0d248c66baf",
-    "Package.resolved": "5eae90ea2e87ecd6dabeffa4ee184f1722c8298447574c049dacb7bc4e5ac51a",
+    "Package.swift": "4b459833d03a68ff19a52a7c4aba6aae26d5ce9b16c11d3b86b3bc86e81e491a",
+    "Package.resolved": "a45e9ac2dba8082cc10b03b877e27e3dd246afdf5eef46d2bd0370e646938b83",
     "LICENSE": "a262166dbf148a28d773f62b48decef801c7c7f319fe3429f3bafe16ade12be1",
-    "protection.patch": "4f7e9a438532f4e1d5120a85b0aaecaf29b123a91c7969fde7553b9163068857",
-    "transport.patch": "f959adb09f4d8a77bb3e9fd9751e99f717bb5ed4ac986050dcda8ede42350e63",
+    "protection.patch": "297a76e24da307c906b8ecbe386dc5ee2e641f2c56b333469f2fa45a9678f9cb",
+    "transport.patch": "018de56e32f6780db4e0d422b15e3b75bbc894145a990d6ea7b5f91a18f4c89b",
     "ProtectedTransport.swift": "db45655f5d90a8e69efcb2421f7b85962a64c8e1249e362d5cb65c077fa3e0de",
     "DesktopRSAEnvelope.swift": "dac9928f0dce68bcc7486570b164cfc0867632727d9f96e7e15424d1ce05a17c",
     "DesktopReplayWindow.swift": "c49d091647ab3f79574dbdfea675f95dc16c95a347c59f7f35bb406fd813d47c",
-    "Sources": "abd48c0507f6ce93434d1541662b542dde86f91874d8e57628650b490d23aca3",
-    "Tests": "351b999eb44f4485b9f631c0a24375e9128d704262540807425f18e03be5c6f0",
-    "video.patch": "dc7e62ad13b95ddfa30e58b85d39ef364ed2f52e1c2897b156cb0afb480f72ca",
+    "Sources": "ee3e2915e06569d3468f750cb525e5d870029d79c605ec594d7e51080bfe5a07",
+    "Tests": "c7644fb7d510a7f0cf24921569cdddc10750243862defc517def6984407ff811",
+    "video.patch": "fa5dd3a4afd613e35bb463778f3573e0f37f97807055730e21118ca50d90273e",
     "TaggedVideoTests.swift": "d9f548d6a1150ed365405d81adc6489ec5e73a389219a9624875387d43cf3f48",
     "DesktopVideoUpdates.swift": "7446438fbac9a47e543b52ba3cd2cbc54ca2ad8eb53d8d315209d64b8a9f0152",
     "DesktopHEVCDecoder.swift": "5c7ca945fb761256935d7f72bfcb82701a32668f977e610526294f118644b959",
-    "delivery.patch": "a56856eb576505be1b1ad7edb9b9fd634d5b4ddcec55c06b344a8a7fe82d5660",
+    "delivery.patch": "4e05e13e5c1a3e5621bf1d1de0bdd16f49da601bc51c24fb1788c497d59215ab",
     "ProtectedTransportTests.swift": "6aa5e79d4ca8aec64935a6379d885837e27faca14c9bb57793cde8b2c9c32935",
-    "privacy.patch": "04233c45f7785e673a252e002ab3a7def98fccbb4e0e83e9a4263b822e615208",
-    "control.patch": "f4826d49403e8574c05d9a3ad93c1d334169a1d016e68d32105f0265675da209",
+    "privacy.patch": "943871a4008baeeaba4ecdda0a5101853c508403d61c94c2da0e573986801cb3",
+    "control.patch": "c0a544d0e4aa4837f2aba09cd13195bee9c6f441143320766c6fac6bf4d23ff9",
     "ControlSocketTests.swift": "667220938a96ab8df08c96554baa6f7f9f15c645a2d2f6808a58c154041ce2e5",
-    "DesktopControlStream.swift": "dad030098a447a371b6394733d77b78d79a503981039786451c73db2a958d2ee",
+    "DesktopControlStream.swift": "1bb159cd11dafdf39d143358cc5f323e37557fa11c4331aa8f8491b0834476a3",
     "DesktopRFBControl.swift": "6c3be1d1c7871b294d51566d5bc4d76abdccd6057e35a08d8523f7c0c9d6238a",
     "ScreenSharingKeyQuery.swift": "3545aeceb589813a15e5a2c911a34a517e27ab6b5e5842fb71944b81ef8b5868"
   },
@@ -1866,7 +1866,7 @@
         "outcome": "peer"
       }
     },
-    "packageSHA256": "0e81c56b5daf9263ae194b7ff23113ac16cfc8472e2c0300d610a98672dee668",
+    "packageSHA256": "650151db24e34fbdfdc3dbf2e39043e875bf946b739ac83c9c0285ac42539880",
     "initialProtection": "120000010001000100000001",
     "initialViewer": "2100003e0001000000020000000600000002000000000000001a0000000300000001b0000c03b0000000004000000000000000000000000000000000000000000000",
     "initialUpdate": "0a000001",
@@ -1938,7 +1938,7 @@
         ]
       }
     },
-    "patchSHA256": "1fce0437a3e44ff4bfe8845fdbdf1b8529044cc6673e56561ebd45d68d6786a3",
+    "patchSHA256": "d1c8a8cffe28dcbaeb5e26eed8d7dbea29b13abaa1b4e1b58300e617d52e00a7",
     "picture": {
       "width": 2560,
       "height": 1600,
@@ -2591,6 +2591,14 @@
       "configurations": 0,
       "displayRequests": 0,
       "cases": {
+        "closedBeforeBusy": {
+          "attempted": [
+            5900
+          ],
+          "adopted": [],
+          "checks": 0,
+          "standard": false
+        },
         "firstBusy": {
           "attempted": [
             5900
@@ -4259,10 +4267,10 @@
       }
     ],
     "sha256": {
-      "hooks.patch": "dd93369254406e7d10412880716fda0fb6350eb048a676b9029c5191285d7a19",
+      "hooks.patch": "5184264c9858d3c7ea0a733539817988e8004b648d90988f9b8a1940bc0cd67f",
       "ProbeDisplaySequence.swift": "754790a7474a5913bb9ed7de3625be7df68ed0bd7c5a21123e5ff719c8e43e6f",
       "DisplayObservationTests.swift": "040397055e23a3d32d713001f9a64898d44859d7bee00a2108c123a1f3640dbd",
-      "Package.resolved": "7b1c4344a4c0111a1a9fc5f3c58e6cdf34d5bd856b3e9e00d11d17067da24a86"
+      "Package.resolved": "9fa165a834b51ce0aa5363451b4ccd40989ae914568e8da3fa2d5ad4e1af9d5d"
     }
   }
 }

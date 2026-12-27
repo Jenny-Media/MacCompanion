@@ -10,6 +10,10 @@ from pathlib import Path
 import subprocess
 
 
+def generator_sources(package: Path):
+    return sorted((package / 'Sources/SwiftTermBuildInfoGenerator').glob('*.swift'))
+
+
 def prepare(derived_data: Path, *, transforms=None):
     root = Path(__file__).resolve().parents[1]
     pin = json.loads((root / 'Native/Terminal/source-lock.json').read_text())['SwiftTerm']['revision']
@@ -19,5 +23,5 @@ def prepare(derived_data: Path, *, transforms=None):
     destination = derived_data / 'Build/Products/Debug/SwiftTermBuildInfoGenerator'
     destination.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(['xcrun', '--sdk', 'macosx', 'swiftc', '-parse-as-library',
-                    str(package / 'Sources/SwiftTermBuildInfoGenerator/BuildInfoGenerator.swift'),
+                    *generator_sources(package),
                     '-o', str(destination)], check=True)

@@ -68,12 +68,23 @@ def validate():
     policy = json.loads(POLICY.read_text())
     assert set(policy) == {'profile', 'releaseAdmitted', 'vendorPackage', 'sourceLockPath', 'sourceLockSHA256', 'resolvedLockfilePath', 'resolvedLockfileSHA256', 'uikitSwiftTermPressEndpoint', 'xcodeCloud'}
     adaptation = policy['uikitSwiftTermPressEndpoint']
-    assert set(adaptation) == {'path', 'originalSHA256', 'adaptedSHA256', 'originalDeclaration', 'adaptedDeclaration', 'purpose'}
+    assert set(adaptation) == {'path', 'originalSHA256', 'adaptedSHA256', 'declarations', 'purpose', 'layout'}
     assert adaptation['path'] == 'Sources/SwiftTerm/iOS/iOSTerminalView.swift'
-    assert adaptation['originalDeclaration'] == 'public override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?)'
-    assert adaptation['adaptedDeclaration'] == adaptation['originalDeclaration'].replace('public', 'open', 1)
-    for name in ['originalSHA256', 'adaptedSHA256']:
-        assert len(adaptation[name]) == 64 and all(c in '0123456789abcdef' for c in adaptation[name])
+    methods = ('pressesEnded', 'pressesCancelled')
+    signature = 'override func {}(_ presses: Set<UIPress>, with event: UIPressesEvent?)'
+    assert adaptation['declarations'] == {
+        'public ' + signature.format(method): 'open ' + signature.format(method) for method in methods
+    }
+    layout = adaptation['layout']
+    assert set(layout) == {'path', 'originalSHA256', 'adaptedSHA256', 'declarations', 'purpose'}
+    assert layout['path'] == 'Sources/SwiftTerm/Apple/AppleTerminalView.swift'
+    declaration = '    func processSizeChange (newSize: CGSize) -> Bool {'
+    backspace = '    var backspaceKeySendsControlH: Bool {'
+    assert layout['declarations'] == {declaration: declaration.replace('func', 'public func', 1),
+                                      backspace: backspace.replace('var', 'public var', 1)}
+    for rule in (adaptation, layout):
+        for name in ['originalSHA256', 'adaptedSHA256']:
+            assert len(rule[name]) == 64 and all(c in '0123456789abcdef' for c in rule[name])
     assert policy['profile'] == 'maccompanion.direct-client-development-dependencies.v2'
     assert policy['releaseAdmitted'] is False and policy['vendorPackage'] == VENDOR
     assert policy['resolvedLockfilePath'] == RESOLVED and policy['sourceLockPath'] == 'Native/Terminal/source-lock.json'

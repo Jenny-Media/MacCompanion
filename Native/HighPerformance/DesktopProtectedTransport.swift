@@ -30,7 +30,7 @@ import RFBTransport
     }
     typealias Handler = @MainActor @Sendable (Progress) async throws -> Void
     typealias Current = @MainActor @Sendable () -> Bool
-    typealias Media = @MainActor @Sendable (SocketAddress, Int) throws -> Int32
+    typealias Media = @MainActor @Sendable (SocketAddress, Int) async throws -> Int32
 
     private let session: TransportSession
     private(set) var rejectedStep: TransportSession.RejectedStep?
@@ -291,7 +291,9 @@ import RFBTransport
                         print("DesktopControl \(step?.rawValue ?? category)")
 #endif
                         break
-                    case .disconnected:
+                    // A busy Mac will not send a usable media offer on this
+                    // connection. Retire it through the normal cleanup path.
+                    case .appleMediaInUse, .disconnected:
                         let step = await session.rejectedStep
                         self?.rejectedStep = step
 #if MACCOMPANION_DEVICE_TRIAL
@@ -648,6 +650,9 @@ import RFBTransport
             }
             await stream.close()
             if let picture { await Task.detached(priority: .userInitiated) { picture.stop() }.value }
+            // An Apple FIN can reach the stream before the engine finishes
+            // draining the last control record. Never hand off that failure.
+            if check != nil, await stream.failedRemotely { return false }
             return safe
         }
         retirement = task

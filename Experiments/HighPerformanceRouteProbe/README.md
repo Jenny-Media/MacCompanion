@@ -12,10 +12,10 @@ Use a Mac with stable Xcode, XcodeGen, a paired development iPhone and an
 existing signing profile. The generator reads the SSH bridge and authentication
 delegates from Mac Companion main at
 `e0254635377d8941411294b0329527d9056825a8` independently of later app
-changes. The lockfile
-comes from the experimental branch at
-`ce98a221bf210287121cfff36dde0fba1a613a75` with the unused SwiftTerm pin
-removed. Fetch that object if missing. The patch adapts that branch's
+changes. The engine shares the direct client's package revisions.
+The two additional offline dependencies (NIO SSL and NIO Transport Services)
+come from the experimental branch at
+`ce98a221bf210287121cfff36dde0fba1a613a75`. Fetch that object if missing. The patch adapts that branch's
 protection checks to the pinned upstream engine and adds aggregate
 instrumentation, including a refusal to choose another console session.
 

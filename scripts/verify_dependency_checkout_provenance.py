@@ -112,11 +112,21 @@ class CheckoutProvenanceTests(unittest.TestCase):
         source = self.checkout / name
         source.parent.mkdir(parents=True)
         old = 'public override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?)'
-        new = old.replace('public', 'open', 1)
-        before = (old + ' {}\n').encode()
-        after = before.replace(old.encode(), new.encode())
+        declarations = {signature: signature.replace('public', 'open', 1)
+                        for signature in (old, old.replace('pressesEnded', 'pressesCancelled'))}
+        before = ''.join(key + ' {}\n' for key in declarations).encode()
+        after = ''.join(value + ' {}\n' for value in declarations.values()).encode()
         source.write_bytes(before)
-        git(self.checkout, 'add', name)
+        layout = 'Sources/SwiftTerm/Apple/AppleTerminalView.swift'
+        declaration = '    func processSizeChange (newSize: CGSize) -> Bool {'
+        adapted = declaration.replace('func', 'public func', 1)
+        backspace = '    var backspaceKeySendsControlH: Bool {'
+        public_backspace = backspace.replace('var', 'public var', 1)
+        original_layout = declaration + '\n' + backspace
+        adapted_layout = adapted + '\n' + public_backspace
+        (self.checkout / layout).parent.mkdir()
+        (self.checkout / layout).write_text(original_layout)
+        git(self.checkout, 'add', name, layout)
         git(self.checkout, 'commit', '--quiet', '-m', 'Synthetic UIKit endpoint')
         revision = git(self.checkout, 'rev-parse', 'HEAD')
         self.pins[0]['identity'] = 'swiftterm'; self.pins[0]['state']['revision'] = revision
@@ -128,10 +138,25 @@ class CheckoutProvenanceTests(unittest.TestCase):
         policy = root / 'spec/dependency-policy/v0/direct-client-development.json'
         policy.parent.mkdir(parents=True)
         policy.write_text(json.dumps({'uikitSwiftTermPressEndpoint': {
-            'path': name, 'originalDeclaration': old, 'adaptedDeclaration': new,
+            'path': name, 'declarations': declarations,
+            'layout': {'path': layout, 'declarations': {declaration: adapted, backspace: public_backspace},
+                       'originalSHA256': hashlib.sha256(original_layout.encode()).hexdigest(),
+                       'adaptedSHA256': hashlib.sha256(adapted_layout.encode()).hexdigest()},
             'originalSHA256': hashlib.sha256(before).hexdigest(),
             'adaptedSHA256': hashlib.sha256(after).hexdigest()}}))
         return root, source, before, after
+
+    def test_frontend_rejects_unreviewed_cancellation_access(self):
+        root, source, before, _ = self.frontend_adaptation()
+        policy = root / 'spec/dependency-policy/v0/direct-client-development.json'
+        data = json.loads(policy.read_text())
+        declarations = data['uikitSwiftTermPressEndpoint']['declarations']
+        del declarations[next(key for key in declarations if 'pressesCancelled' in key)]
+        policy.write_text(json.dumps(data))
+        with patch('prepare_uikit_swiftterm.ROOT', root):
+            with self.assertRaisesRegex(RuntimeError, 'Unexpected SwiftTerm access policy'):
+                prepare_frontend(self.packages.parent, pins=self.pins)
+        self.assertEqual(source.read_bytes(), before)
 
     def test_frontend_adaptation_is_idempotent_and_post_build_check_never_rewrites_source(self):
         root, source, before, after = self.frontend_adaptation()

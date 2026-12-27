@@ -377,7 +377,7 @@ private final class InputTestScroll: NSEvent {
 
         allowed = true; window.makeFirstResponder(view)
         view.feed(text: "\u{1b}[>10u\u{1b}[?1000h\u{1b}[?1006h")
-        XCTAssertTrue(view.getTerminal().keyboardEnhancementFlags.contains(.reportEvents))
+        XCTAssertTrue(view.keyboardEnhancementFlags.contains(.reportEvents))
         func key(_ type: NSEvent.EventType, repeatKey: Bool = false) throws -> NSEvent {
             try XCTUnwrap(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0,
                 windowNumber: window.windowNumber, context: nil, characters: "\u{f700}", charactersIgnoringModifiers: "\u{f700}", isARepeat: repeatKey, keyCode: 126))
@@ -567,7 +567,7 @@ private final class InputTestScroll: NSEvent {
         window.contentView = semanticView; window.inputKeyWindow = true
         window.makeFirstResponder(semanticView)
         semanticView.feed(text: "\u{1b}]133;A;cl=line\u{7}>\u{1b}]133;B\u{7}hello")
-        let terminal = semanticView.getTerminal()
+        let terminal = semanticView.terminalDimensions
         let point = NSPoint(x: 1.5 * semanticView.frame.width / CGFloat(terminal.cols),
                             y: semanticView.frame.height - 0.5 * semanticView.frame.height / CGFloat(terminal.rows))
         let down = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 0,

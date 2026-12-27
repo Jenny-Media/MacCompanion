@@ -159,9 +159,17 @@ import NIOSSH
         XCTAssertTrue(mount.fields.isEmpty)
     }
     func testStandaloneFilesReopensWithTerminalSignInAndWaitsWhenItChanges() async throws {
+        let previousMac = UserDefaults.standard.string(forKey: "direct-free-mac-v1")
+        let previousKey = UserDefaults.standard.string(forKey: "direct-free-key-v1")
+        defer {
+            UserDefaults.standard.set(previousMac, forKey: "direct-free-mac-v1")
+            UserDefaults.standard.set(previousKey, forKey: "direct-free-key-v1")
+        }
         for usesKey in [false, true] {
             let key = usesKey ? TerminalSSHKey.create() : nil
             let keyID = try key.map { try TerminalKeyLibraryStore.add($0, name: "Synthetic Files Reopen") }
+            // A reused simulator may already have another key selected for free access.
+            if let keyID { DirectProAccess.shared.chooseFreeKey(keyID) }
             defer { if let keyID { try? TerminalKeyLibraryStore.delete(keyID) } }
             let hostKey = NIOSSHPrivateKey(ed25519Key: .init())
             let probe = FilesDirectoryTestProbe()
@@ -188,22 +196,35 @@ import NIOSSH
             let endpoint = DirectConnectionEndpoint(address: "127.0.0.1", port: mac.sshPort)
             XCTAssertEqual(files.activeEndpoint, endpoint)
             XCTAssertNil(files.attemptingAddress)
-            let mount = try CompanionFilesMount(DirectFilesView(mac: mac, session: files, retainWhenDismissed: true))
+            func filesHost() -> StandaloneFilesHost {
+                StandaloneFilesHost(rootView: DirectFilesView(mac: mac, session: files, retainWhenDismissed: true))
+            }
+            let mount = try CompanionFilesMount(controller: filesHost())
             defer { mount.close() }
+
+            // Changing the root before UIKit finishes presenting it can leave
+            // an appearance transition unfinished when SwiftUI tears it down.
+            func waitForAppearance() async throws {
+                try await waitForRecovery("Files presentation") {
+                    (mount.window.rootViewController as? StandaloneFilesHost)?.appeared == true
+                }
+            }
+            try await waitForAppearance()
 
             func dismissAndInterrupt() async throws {
                 mount.hide()
                 await Task.yield()
                 NotificationCenter.default.post(name: DirectClientPlatformV1.didEnterBackground, object: nil)
-                try await wait { files.phase == .interrupted && !DirectMacConnections.shared.isActive(mac.id) }
+                try await waitForRecovery("Files interruption") { files.phase == .interrupted && !DirectMacConnections.shared.isActive(mac.id) }
                 XCTAssertNil(files.activeEndpoint)
                 XCTAssertNil(files.attemptingAddress)
             }
 
             try await dismissAndInterrupt()
             let passwordAttempts = probe.authentications, keyAttempts = probe.keyAuthentications
-            mount.show(DirectFilesView(mac: mac, session: files, retainWhenDismissed: true))
-            try await wait { !files.busy && (probe.authentications > passwordAttempts || probe.keyAuthentications > keyAttempts) }
+            mount.window.rootViewController = filesHost()
+            try await waitForAppearance()
+            try await waitForRecovery("Files reauthentication") { !files.busy && (probe.authentications > passwordAttempts || probe.keyAuthentications > keyAttempts) }
             XCTAssertEqual(files.phase, .ready, files.message ?? files.status)
             XCTAssertEqual(files.activeEndpoint, endpoint)
             XCTAssertEqual(files.account, "synthetic")
@@ -218,8 +239,9 @@ import NIOSSH
             changed.keyID = nil
             changed.keyUsername = ""
             try DirectMacAccessStore.save(changed, id: mac.id, replacing: try DirectMacAccessStore.load(mac.id))
-            mount.show(DirectFilesView(mac: mac, session: files, retainWhenDismissed: true))
-            try await wait { files.message?.contains("previous Files sign-in changed") == true }
+            mount.window.rootViewController = filesHost()
+            try await waitForAppearance()
+            try await waitForRecovery("changed Files sign-in") { files.message?.contains("previous Files sign-in changed") == true }
             XCTAssertEqual(files.phase, .interrupted)
             XCTAssertFalse(files.busy)
             XCTAssertEqual(probe.authentications + probe.keyAuthentications, beforeChange)
@@ -549,6 +571,14 @@ import NIOSSH
                     })
             }
         }.background(DirectConnectionPanelAnchor(host: panel).frame(width: 0, height: 0))
+    }
+}
+
+@MainActor private final class StandaloneFilesHost: UIHostingController<DirectFilesView> {
+    private(set) var appeared = false
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        appeared = true
     }
 }
 

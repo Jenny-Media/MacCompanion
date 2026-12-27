@@ -26,7 +26,7 @@ import UIKit
         let controller = ShortcutOutputController(session: session, customize: {})
         controller.loadViewIfNeeded()
         controller.terminal.feed(text: "\u{1b}[>\(flags)u")
-        XCTAssertEqual(controller.terminal.getTerminal().keyboardEnhancementFlags.rawValue, flags)
+        XCTAssertEqual(controller.terminal.keyboardEnhancementFlags.rawValue, flags)
         controller.output = []
         return controller
     }

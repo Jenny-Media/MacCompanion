@@ -6,6 +6,8 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from build_cache import BuildSession, compiler_workspace, toolchain_identity, write_if_changed
 from prepare_runtime import prepare
+from prepare_swiftterm_build_tool import generator_sources
+from prepare_uikit_swiftterm import prepare as prepare_frontend
 
 def run(*args, **kwargs):
     return subprocess.run([str(a) for a in args], check=True, **kwargs)
@@ -57,15 +59,15 @@ def main():
             run('xcodebuild','-project',out/'DynamicResolutionPrototype.xcodeproj','-scheme','ResolutionPrototype','-derivedDataPath',out/'DerivedData','-clonedSourcePackagesDirPath',out/'SourcePackages','-onlyUsePackageVersionsFromResolvedFile','-resolvePackageDependencies',stdout=stream,stderr=subprocess.STDOUT)
         # Match the normal builder's Xcode 27 workaround: the pinned generator
         # must be a host executable in Debug, not an iOS executable.
-        from dependency_checkout_provenance import verify_source_checkout
         tool_source=out/'SourcePackages/checkouts/SwiftTerm'
-        verify_source_checkout(tool_source,json.loads((ROOT/'Native/Terminal/source-lock.json').read_text())['SwiftTerm']['revision'])
+        prepare_frontend(out)
         tool=out/'DerivedData/Build/Products/Debug/SwiftTermBuildInfoGenerator';tool.parent.mkdir(parents=True,exist_ok=True)
-        run('xcrun','--sdk','macosx','swiftc','-parse-as-library',tool_source/'Sources/SwiftTermBuildInfoGenerator/BuildInfoGenerator.swift','-o',tool)
+        run('xcrun','--sdk','macosx','swiftc','-parse-as-library',*generator_sources(tool_source),'-o',tool)
         log=out/'build.log'
         with log.open('w') as stream:
             run('xcodebuild','-project',out/'DynamicResolutionPrototype.xcodeproj','-scheme','ResolutionPrototype','-configuration','Debug','-sdk',a.sdk,'-destination','generic/platform=iOS Simulator' if a.sdk=='iphonesimulator' else 'generic/platform=iOS','-derivedDataPath',out/'DerivedData','-clonedSourcePackagesDirPath',out/'SourcePackages','-onlyUsePackageVersionsFromResolvedFile','-skipPackagePluginValidation','ARCHS=arm64','ONLY_ACTIVE_ARCH=YES','build',stdout=stream,stderr=subprocess.STDOUT)
         app=out/'DerivedData/Build/Products'/('Debug-iphonesimulator' if a.sdk=='iphonesimulator' else 'Debug-iphoneos')/'Screen Resolution Lab.app'
+        prepare_frontend(out, verify_only=True)
         if inputs!=prototype_inputs(): raise RuntimeError('Prototype sources changed during build; rebuild final sources')
         if any(sha(ROOT/name)!=digest for name,digest in report['inputs'].items()): raise RuntimeError('Normal sources changed during prototype build')
         if json.loads(package_lock.read_text())['pins']!=json.loads((ROOT/'Native/Terminal/Package.resolved').read_text())['pins']: raise RuntimeError('Dependency pins changed during prototype build')

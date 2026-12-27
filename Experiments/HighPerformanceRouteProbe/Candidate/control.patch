@@ -1,16 +1,12 @@
 diff --git a/Package.swift b/Package.swift
+index fb8a121..dc6dcf9 100644
 --- a/Package.swift
 +++ b/Package.swift
-@@ -101,7 +101,11 @@
-         ),
-         .testTarget(
-             name: "RFBTransportTests",
--            dependencies: ["RFBRendering", "RFBTransport", "RFBProtocol", .product(name: "BigInt", package: "BigInt")],
-+            dependencies: [
-+                "RFBRendering", "RFBTransport", "RFBProtocol",
-+                .product(name: "BigInt", package: "BigInt"),
+@@ -104,6 +104,7 @@ let package = Package(
+             dependencies: [
+                 "RFBTransport", "RFBProtocol", "RFBRendering", "rootshellVNC",
+                 .product(name: "BigInt", package: "BigInt"),
 +                .product(name: "NIO", package: "swift-nio"),
-+            ],
+             ],
              swiftSettings: [.swiftLanguageMode(.v6)]
          ),
-         .testTarget(

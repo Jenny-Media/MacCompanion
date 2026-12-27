@@ -45,9 +45,10 @@ The dependency is for the loopback host only, not the app. Build the client usin
 tmux and Zellij default to installed binaries and are required. Herdr defaults to
 an installed binary, or a reviewed explicit path; its test skips when unavailable.
 The runner never downloads or installs a binary. `--include-ui-regressions`
-adds five existing toolbar, number-row, palette and native-editing cases to the
-nineteen terminal cases (24 total). The number-row test waits for UIKit menu
-transitions and the resulting action rather than assuming a fixed animation delay. Record release hashes alongside
+adds seven toolbar, number-row, palette, paste and native-editing cases to the
+25 terminal cases (32 total). The two paste cases set and clear the QA simulator's
+clipboard using synthetic text. The number-row test waits for the UIKit menu
+transition and checks the resulting action. Record release hashes alongside
 test evidence when providing a downloaded executable.
 
 ## Isolation and evidence
@@ -73,7 +74,7 @@ test evidence when providing a downloaded executable.
   remain under the build evidence's `QA/` directory. Inspect individual test,
   failure and skip results; exit code zero alone does not certify support.
   The runner also selects the existing first-trust/PTY/lifecycle and changed-key
-  rejection regressions. It verifies the intended 19 or 24 cases from the xcresult
+  rejection regressions. It verifies the intended 22 or 27 cases from the xcresult
   summary, requires zero expected failures, and records executable SHA256 hashes. Timeout attachments contain only the
   dedicated synthetic test screen, never a user's terminal session.
 

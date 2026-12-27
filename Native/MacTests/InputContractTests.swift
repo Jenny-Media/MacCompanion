@@ -29,6 +29,14 @@ import Foundation
         precondition(held.observe(Array("\u{1b}[<0;12;21M".utf8)[...], keyboardEvents: false))
         precondition(held.observe(Array("\u{1b}[<32;14;22M".utf8)[...], keyboardEvents: false))
         precondition(held.releaseAll().packets == [Array("\u{1b}[<0;14;22m".utf8)])
+        // SGR releases identify the button even outside AppKit's primary mouseUp.
+        for auxiliary in [1, 2] {
+            for event in ["0;12;21M", "\(auxiliary);14;22M", "\(auxiliary);14;22m"] {
+                precondition(held.observe(Array(("\u{1b}[<" + event).utf8)[...], keyboardEvents: false))
+            }
+            precondition(held.releaseAll().packets == [Array("\u{1b}[<0;12;21m".utf8)])
+            count += 1
+        }
         for key in 1...256 { precondition(held.observe(Array("\u{1b}[\(key)u".utf8)[...], keyboardEvents: true)) }
         precondition(!held.observe(Array("\u{1b}[257u".utf8)[...], keyboardEvents: true))
         precondition(held.releaseAll().packets.count == 256)

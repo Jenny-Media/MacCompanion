@@ -120,6 +120,7 @@ import RFBTransport
     }
 #if targetEnvironment(simulator)
     private var loopbackSocket: ((SocketAddress, Int) throws -> DesktopMediaSocket)?
+    var beforeLoopbackBind: ((DesktopControlStream) async throws -> Void)?
     var firstCreationFailure: OSStatus?
     var pictureForTesting: DesktopProtectedPicture? { transport?.pictureForTesting }
 #endif
@@ -781,6 +782,12 @@ import RFBTransport
                     self.fail(.unknown)
                 }, openMedia: { [weak self] remote, local in
                     guard let self, live() else { throw CancellationError() }
+#if targetEnvironment(simulator)
+                    if let before = self.beforeLoopbackBind, let stream = self.control {
+                        try await before(stream)
+                        guard live() else { throw CancellationError() }
+                    }
+#endif
                     var descriptor: Int32?
                     // Do not seal the epoch in a provider callback. The
                     // engine must finish adopting or releasing the socket

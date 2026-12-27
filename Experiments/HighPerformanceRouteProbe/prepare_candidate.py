@@ -31,7 +31,15 @@ def profile():
 
 def lockfile(package):
     source = json.loads(subprocess.check_output(['git', 'show', LOCK_SOURCE], cwd=ROOT))
-    pins = [pin for pin in source['pins'] if pin['identity'] in DEPENDENCIES]
+    # Share the app's revisions. Only the offline engine tests need NIO TLS
+    # and Transport Services from the historical cloud project.
+    shared = json.loads(regular_bytes(ROOT / 'Native/Terminal/Package.resolved'))
+    selected = {p['identity']: p for p in source['pins']
+                if p['identity'] in {'swift-nio-ssl', 'swift-nio-transport-services'}}
+    selected.update({p['identity']: p for p in shared['pins'] if p['identity'] in DEPENDENCIES})
+    if selected.keys() != DEPENDENCIES:
+        raise SystemExit('Incomplete engine dependency lock.')
+    pins = selected.values()
     lock = {'originHash': hashlib.sha256(package).hexdigest(),
             'pins': sorted(pins, key=lambda pin: pin['identity']), 'version': 3}
     return (json.dumps(lock, indent=2, sort_keys=True, separators=(',', ' : ')) + '\n').encode()

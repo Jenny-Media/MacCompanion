@@ -167,10 +167,10 @@ struct DirectQuickActionsEditor: View {
                 .frame(maxWidth: .infinity).accessibilityIdentifier("quick-actions-preview")
             #else
             VStack(spacing: 4) {
-                ForEach(visible) { action in
+                ForEach(visible) { (action: VNCQuickAction) in
                     Button { if canEdit { selected = action.id } } label: {
                         DirectQuickActionLabel(action: action).padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                            .background(selected == action.id ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                            .background(selected == action.id ? Color.accentColor.opacity(0.18) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
                     }.buttonStyle(.plain).allowsHitTesting(canEdit)
                         .accessibilityIdentifier("preview-action-" + action.id.uuidString)
                         .accessibilityHint(canEdit ? "Select to edit. No input is sent to your Mac." : "Quick action in your session")

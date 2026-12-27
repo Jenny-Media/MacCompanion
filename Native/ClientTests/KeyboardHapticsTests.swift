@@ -603,7 +603,7 @@ private final class KeyboardMenuSession: CompanionVNCSession {
             try withFeedback { defaults, feedback in
                 let controller = terminal(feedback), terminal = controller.terminal
                 if bracketed { terminal.feed(text: "\u{1b}[?2004h") }
-                XCTAssertEqual(terminal.getTerminal().bracketedPasteMode, bracketed)
+                XCTAssertEqual(terminal.terminalInputStateSnapshot()?.bracketedPasteMode == true, bracketed)
                 terminal.keyboardState.toggle(.alt)
                 UIPasteboard.general.items = []
                 terminal.pasteWithFeedback()
