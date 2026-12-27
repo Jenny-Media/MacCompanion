@@ -48,6 +48,8 @@ def main():
         if args.include_ui_regressions:
             for identifier in [
                 'AppearanceTests/testTerminalPaletteIsIndependentAndFollowsAppWhenSelectedWithoutNewSession',
+                'KeyboardHapticsTests/testTerminalPasteFeedbackRequiresContentAndPreservesNativeBracketedPaste',
+                'KeyboardHapticsTests/testTerminalQuickActionProducerWaitsForAdmissionAndEmptyPasteStaysSilent',
                 'TerminalDuoLayoutTests/testHostedTerminalDockFollowsKeyboardAcrossPaletteChanges',
                 'TerminalDuoLayoutTests/testPersistentBarTogglesKeyboardAndKeepsFixedControlsWithScrollableKeys',
                 'TerminalDuoLayoutTests/testNumbersRowVisibilityAppliesImmediatelyAndRestoresAcrossSessions',
@@ -69,8 +71,8 @@ def main():
         if extracted.returncode == 0:
             summary = json.loads(extracted.stdout)
             (args.output / 'xctest-summary.json').write_text(json.dumps(summary, indent=2) + '\n')
-    # 17 compatibility cases, three real tools and two SSH integration cases.
-    expected_count = 30 if args.include_ui_regressions else 25
+    # 20 compatibility cases, three real tools and two SSH integration cases.
+    expected_count = 32 if args.include_ui_regressions else 25
     tests_ok = (summary.get('result') == 'Passed' and summary.get('totalTestCount') == expected_count
                 and summary.get('expectedFailures') == 0 and summary.get('failedTests') == 0 and summary.get('skippedTests') == (0 if 'herdr' in tools else 1))
     status = {'simulator': args.simulator, 'runnerExitCode': result.returncode, 'cleanupVerified': cleanup_ok,
