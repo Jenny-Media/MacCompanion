@@ -111,6 +111,17 @@ class CloudProjectTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'PiP'):
                 verify_archive(package)
 
+    def test_live_policy_checks_generated_package_before_manifest_evaluation(self):
+        import validate_dependency_policy as policy
+        with tempfile.TemporaryDirectory() as folder:
+            package = Path(folder) / 'HPTransportQA'
+            package.mkdir()
+            (package / 'Package.swift').write_text('unapproved manifest')
+            with patch('prepare_cloud_transport.PACKAGE', package), patch.object(policy, 'dump_package') as dump:
+                with self.assertRaisesRegex(ValueError, 'App Store policy'):
+                    policy.live_snapshot()
+                dump.assert_not_called()
+
     def test_packages_match_normal_pins(self):
         lock = CLOUD / 'MacCompanionCloud.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved'
         actual = {p['identity']: p for p in json.loads(lock.read_text())['pins']}
