@@ -11,8 +11,8 @@ target nor its private login store is a product dependency.
 
 Rollback uses the Standard project, package pins and viewer without any
 High Performance development flags, renderer, adapter or engine. Verify the
-generated and cloud projects, inspect both unstripped Standard development
-executables and run the hosted viewer and SSH tests in that configuration.
+generated Standard project, inspect its unstripped development executable
+and run the hosted viewer and SSH tests in that configuration.
 A hosted test build that includes the experimental renderer alone is useful
 for presentation tests but cannot establish rollback. No data migration or
 remembered engine choice is required.
@@ -28,8 +28,11 @@ fallback and teardown rules below. No wire formats or decisions change.
 Exclude simulator and trial hooks, diagnostic logging and test targets.
 Require matching distribution profiles, package pins, license and debug
 symbols. The Standard rollback archive must omit the package and renderer.
-Default development and cloud builds stay Standard. Creating a candidate or
-distributing it internally does not approve it for customer distribution.
+Default development builds stay Standard. Xcode Cloud archives the same
+optimized High Performance App Store configuration with automatic signing,
+the pinned transport and the PiP background declaration. Internal TestFlight
+delivery and subsequent manual selection for App Review use the same upload.
+Creating or testing a candidate does not approve customer distribution.
 
 ## One action and one owner
 
@@ -1348,7 +1351,7 @@ TestFlight Internal Only development archive. The latter must use its own
 device-only flag, the same pinned transport and the same per-attempt rules.
 Exclude Debug, console tracing, simulator hooks and the probe application.
 Require Internal Only export with no external beta or production promotion.
-The default archive and cloud project remain Standard.
+The cloud archive uses the separate App Store configuration above.
 Never include a test address, hostname or address digest in its configuration.
 Every attempt belongs to the Mac the user selected. Require the app's
 normal SSH host validation for that Mac UUID, including first-use approval.

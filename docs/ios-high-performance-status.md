@@ -1,6 +1,7 @@
 # Automatic High Performance readiness
 
-Updated 20 December 2026. The shipping client still uses Standard. The
+The [Xcode Cloud archive](xcode-cloud.md) uses the High Performance App Store
+configuration. Standard remains the development default and rollback. The
 [conditional route contract](../spec/capability-protocol/v0/ios-high-performance.md)
 starts with no admitted configurations. Key and engine choices must be made
 again on each new launch. No changes to the macOS handoff, legacy grants or
@@ -34,7 +35,7 @@ All signed archives require matching OpenSSL source symbols. Verify
 `archive-report.json`, the archive and `AppStoreUpload.plist` before a
 separately authorized upload. An App Store candidate can be tested internally
 without submitting it for review. Customer release still requires signoff.
-The default project and Xcode Cloud remain Standard. The original
+The default local development project remains Standard. The original
 `--high-performance-transport` option still produces Internal Only builds.
 
 | Phase | Evidence and outstanding checks |
@@ -74,7 +75,7 @@ identity and `--high-performance-transport` pointing to the verified candidate.
 It checks the pinned library, license, matching app symbols and signatures.
 The app uses `MACCOMPANION_INTERNAL_HP_BETA` without Debug diagnostics.
 Only use the generated `InternalOnlyUpload.plist` for an authorized upload.
-The default archive, external beta and Xcode Cloud remain Standard.
+Xcode Cloud uses the separate production selector for its archive.
 
 For local development the
 [device builder](../scripts/verify_high_performance_device.py) defaults
@@ -1366,12 +1367,11 @@ point restricted to their local synthetic SSH peer.
 
 ## Hosted High Performance checks
 
-Only the private [simulator](../scripts/verify_terminal_pro_simulator.py)
-and [generic device](../scripts/verify_high_performance_device.py) QA
-projects include [the native development sources](../Native/HighPerformance)
-and define `MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT`. Neither the Standard project
-nor the cloud project includes the experiment, candidate engine or this
-gate. All production configurations remain ineligible. The
+The [simulator](../scripts/verify_terminal_pro_simulator.py) and
+[generic device](../scripts/verify_high_performance_device.py) QA projects
+share [the native sources](../Native/HighPerformance) with App Store candidates.
+Release archives use the dedicated production selector. Standard builds
+exclude the renderer and engine. The
 [indexed cases](../spec/fixtures/ios-high-performance-v1.json) are consumed
 by [hosted tests](../Experiments/NormalVNCViewportQA/HighPerformanceRouteTests.swift).
 The positive eligibility inputs come from tests only.
@@ -1503,8 +1503,8 @@ to one virtual display, adaptive video up to 60 fps, type 33 and mandatory
 protection. The local package excludes the upstream TCP and proxy code.
 It uses the existing pinned BigInt. No NIOSSL, NIOTransportServices, audio
 player, upstream viewer or offline test hook is required. The separate
-decoder-only verifier remains available. The release and cloud graphs
-have no dependency on either package.
+decoder-only verifier remains available. Cloud and local High Performance
+release archives link the approved transport and rendering subset.
 
 [Adaptive feedback](../Experiments/HighPerformanceRouteProbe/EVIDENCE.md#adaptive-video-feedback)
 was checked at the simulated Mac. In the protected viewer, a three-packet

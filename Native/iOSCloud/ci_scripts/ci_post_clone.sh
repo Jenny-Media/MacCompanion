@@ -16,3 +16,4 @@ if ! brew list --versions python@3.14 >/dev/null; then
 fi
 "$(brew --prefix python@3.14)/libexec/bin/python3" "$maccompanion_cloud_repository/scripts/build_cloud_ios_dependencies.py" \
   --workspace "${CI_WORKSPACE_PATH:?Xcode Cloud workspace is required}/maccompanion-native"
+"$(brew --prefix python@3.14)/libexec/bin/python3" "$maccompanion_cloud_repository/scripts/prepare_cloud_transport.py"

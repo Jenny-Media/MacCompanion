@@ -7,6 +7,7 @@ from pathlib import Path
 from dependency_checkout_provenance import verify_checkouts
 from prepare_swiftterm_build_tool import prepare
 from prepare_uikit_swiftterm import prepare as prepare_frontend
+from prepare_cloud_transport import verify_package
 from verify_direct_client_dependencies import validate as validate_policy
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,6 +54,7 @@ def main():
     parser.add_argument('--derived-data', type=Path, required=True)
     parser.add_argument('--verify-only', action='store_true')
     args = parser.parse_args()
+    verify_package()
     configure(args.derived_data, Path.home() / 'Library/org.swift.swiftpm/security',
               verify_only=args.verify_only)
 

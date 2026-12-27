@@ -335,8 +335,15 @@ def dump_package(package_path: Path) -> dict[str, Any]:
 
 
 def live_snapshot() -> dict[str, Any]:
+    from prepare_cloud_transport import PACKAGE, verify_package
     from verify_direct_client_dependencies import validate
     development_packages, _ = validate()
+    # Cloud preparation materializes a local package in an otherwise clean
+    # checkout. Admit only the byte-exact store tree, before SwiftPM could
+    # evaluate its manifest. The legacy graph stays unchanged.
+    if PACKAGE.exists() or PACKAGE.is_symlink():
+        verify_package(PACKAGE)
+        development_packages.add(PACKAGE.relative_to(REPOSITORY).as_posix())
     manifests = sorted(
         path
         for path in REPOSITORY.rglob("Package.swift")

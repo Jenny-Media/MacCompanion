@@ -15,7 +15,8 @@ delegates from Mac Companion main at
 changes. The engine shares the direct client's package revisions.
 The two additional offline dependencies (NIO SSL and NIO Transport Services)
 come from the experimental branch at
-`ce98a221bf210287121cfff36dde0fba1a613a75`. Fetch that object if missing. The patch adapts that branch's
+`ce98a221bf210287121cfff36dde0fba1a613a75`. The generator carries those two
+pins so shallow checkouts reproduce the same indexed lock. The patch adapts that branch's
 protection checks to the pinned upstream engine and adds aggregate
 instrumentation, including a refusal to choose another console session.
 
@@ -78,7 +79,7 @@ motion and restoration with the operator.
 ## Offline candidate
 
 Use a separate scratch path on a Mac with stable Xcode. The same upstream
-clone and historical lock object described above are required. No device,
+clone described above is required. No device,
 signing, host information or SSH access is needed. SwiftPM may need to
 download the pinned dependencies on its first build.
 
