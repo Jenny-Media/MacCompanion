@@ -21,7 +21,7 @@
     "privacy.patch": "943871a4008baeeaba4ecdda0a5101853c508403d61c94c2da0e573986801cb3",
     "control.patch": "c0a544d0e4aa4837f2aba09cd13195bee9c6f441143320766c6fac6bf4d23ff9",
     "ControlSocketTests.swift": "667220938a96ab8df08c96554baa6f7f9f15c645a2d2f6808a58c154041ce2e5",
-    "DesktopControlStream.swift": "dad030098a447a371b6394733d77b78d79a503981039786451c73db2a958d2ee",
+    "DesktopControlStream.swift": "1bb159cd11dafdf39d143358cc5f323e37557fa11c4331aa8f8491b0834476a3",
     "DesktopRFBControl.swift": "6c3be1d1c7871b294d51566d5bc4d76abdccd6057e35a08d8523f7c0c9d6238a",
     "ScreenSharingKeyQuery.swift": "3545aeceb589813a15e5a2c911a34a517e27ab6b5e5842fb71944b81ef8b5868"
   },
@@ -2591,6 +2591,14 @@
       "configurations": 0,
       "displayRequests": 0,
       "cases": {
+        "closedBeforeBusy": {
+          "attempted": [
+            5900
+          ],
+          "adopted": [],
+          "checks": 0,
+          "standard": false
+        },
         "firstBusy": {
           "attempted": [
             5900

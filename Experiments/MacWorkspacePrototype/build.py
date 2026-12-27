@@ -18,6 +18,7 @@ EXPERIMENT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / 'scripts'))
 from build_cache import BuildSession, compiler_workspace, toolchain_identity, write_if_changed
 from dependency_checkout_provenance import verify_checkouts
+from prepare_swiftterm_build_tool import generator_sources
 from build_direct_macos import source_inputs as native_source_inputs
 
 
@@ -123,7 +124,7 @@ def main():
         generator = work / 'DerivedData/Build/Products/Debug/SwiftTermBuildInfoGenerator'
         generator.parent.mkdir(parents=True, exist_ok=True)
         run('xcrun', '--sdk', 'macosx', 'swiftc', '-parse-as-library',
-            packages / 'checkouts/SwiftTerm/Sources/SwiftTermBuildInfoGenerator/BuildInfoGenerator.swift',
+            *generator_sources(packages / 'checkouts/SwiftTerm'),
             '-o', generator, log=work / 'generator.log')
         run(*common, '-configuration', 'Debug', '-destination', 'generic/platform=macOS',
             '-skipPackagePluginValidation', 'build', log=work / 'build.log')

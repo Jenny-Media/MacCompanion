@@ -2614,7 +2614,7 @@ extension DesktopSSHTransportTests {
         let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
         let profile = vectors.iosTransportQA.portHandoff
         XCTAssertGreaterThan(profile.mediaBudgetMS, 10000)
-        XCTAssertEqual(Set(profile.cases.keys), ["firstBusy", "secondBusy", "unclassified", "changedOffer",
+        XCTAssertEqual(Set(profile.cases.keys), ["firstBusy", "secondBusy", "closedBeforeBusy", "unclassified", "changedOffer",
             "revokedAtBind", "cleanupRefused", "changedViewer", "lateFailure", "noHandoff",
             "cancelledProvider", "queuedPacket", "partialControl"])
         for name in profile.cases.keys.sorted() {
@@ -6175,6 +6175,18 @@ extension DesktopSSHTransportTests {
                     return socket
                 }, isCurrent: { authorized })
             start = startup
+            if name == "closedBeforeBusy" {
+                startup.beforeLoopbackBind = { stream in
+                    let channel = try await tcp.connection()
+                    try await channel.close().get()
+                    // Observe the FIN on the client before returning the bind error.
+                    let deadline = ContinuousClock.now + .seconds(2)
+                    while !(await stream.failedRemotely) {
+                        guard ContinuousClock.now < deadline else { throw POSIXError(.ETIMEDOUT) }
+                        try await Task.sleep(for: .milliseconds(1))
+                    }
+                }
+            }
             startup.firstCreationFailure = decoderTrial?.status
             XCTAssertFalse(child.remote.isActive)
             XCTAssertEqual(tcp.accepted, 0)

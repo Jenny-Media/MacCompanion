@@ -109,6 +109,61 @@ import Citadel
         }
     }
 
+    func testCompactViewportReportsTheEmulatedGridToSSH() async throws {
+        try await withHarness { rig in
+            let view = rig.controller.terminal
+            let cell = view.caretFrame.height
+            XCTAssertGreaterThan(cell, 0)
+            let original = view.contentInset
+            defer { view.contentInset = original }
+            view.contentInset.top = view.bounds.height - cell
+            let grid = view.terminalDimensions
+            rig.controller.sizeChanged(source: view, newCols: grid.cols, newRows: grid.rows)
+            XCTAssertEqual(view.terminalDimensions.rows, 2)
+            try await terminalWait("two-row SSH minimum") { rig.record.sizes.contains([grid.cols, 2]) }
+        }
+    }
+
+    func testBackspaceModeMatchesNativeAndCustomKeys() async throws {
+        try await withHarness { rig in
+            let view = rig.controller.terminal
+            for (mode, byte) in [("h", UInt8(8)), ("l", UInt8(127))] {
+                rig.record.clearReceived()
+                try await rig.record.emit("\u{1b}[?67" + mode + "\u{1b}[6n")
+                try await terminalWait("backarrow mode applied") { rig.record.received.last == 82 }
+                rig.record.clearReceived()
+                view.deleteBackward()
+                view.performCustomInput { view.sendKey(.backspace) }
+                try await terminalWait("both backspaces") { rig.record.received.count >= 2 }
+                XCTAssertEqual(rig.record.received, [byte, byte])
+            }
+        }
+    }
+
+    func testInBandResizeSurvivesShortcutWait() async throws {
+        try await withHarness { rig in
+            let view = rig.controller.terminal
+            try await rig.record.emit("\u{1b}[?2048h\u{1b}[6n")
+            try await terminalWait("resize mode applied") { rig.record.received.last == 82 }
+            rig.record.clearReceived()
+            let epoch = try XCTUnwrap(rig.session.customInputEpoch)
+            defer { rig.session.cancelSequence(epoch: epoch) }
+            XCTAssertTrue(rig.session.sendSequencePlan([.wait(3000), .input(1)], epoch: epoch,
+                resolve: { _ in [97] }, stillValid: { true }, progress: { _ in }, completion: { _ in }))
+            let grid = view.terminalDimensions
+            view.contentInset.top += 2 * view.caretFrame.height
+            rig.controller.sizeChanged(source: view, newCols: grid.cols, newRows: grid.rows)
+            let resized = view.terminalDimensions
+            XCTAssertLessThan(resized.rows, grid.rows)
+            let prefix = "\u{1b}[48;\(resized.rows);\(resized.cols);"
+            try await terminalWait("in-band resize while user input is reserved", seconds: 2) {
+                let output = String(decoding: rig.record.received, as: UTF8.self)
+                return output.contains(prefix) && output.contains("t")
+            }
+            XCTAssertTrue(rig.session.isSendingCustomSequence)
+        }
+    }
+
     func testViewportInsetResizeKeepsNegotiatedInputModes() async throws {
         let seed = try vectors().modeSeed
         try await withHarness { rig in

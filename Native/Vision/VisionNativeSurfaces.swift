@@ -865,7 +865,8 @@ struct VisionTerminalSurface: UIViewRepresentable {
             view?.feedRemoteOutput(bytes[...])
         }
         func send(source: TerminalView, data: ArraySlice<UInt8>) {
-            if protocolDepth > 0 { session.send(Array(data), source: .emulatorReply); return }
+            guard let view, source === view else { return }
+            if protocolDepth > 0 || view.sendingResizeReport { session.send(Array(data), source: .emulatorReply); return }
             guard focus.available else { return }
             guard held.observe(data, keyboardEvents: source.keyboardEnhancementFlags.contains(.reportEvents)) else { session.failNativeInputAdmission(); return }
             session.send(Array(data))

@@ -18,11 +18,12 @@
     "layout": {
       "path": "Sources/SwiftTerm/Apple/AppleTerminalView.swift",
       "originalSHA256": "13dddfcb801d4d27943113156d0c120bda47380bb35be4e14a9372f463f6f7b1",
-      "adaptedSHA256": "763a1afca2cd572b4eb6977bb1a3b38f839f9376f25a2997a0a3b98c0e52a3e7",
+      "adaptedSHA256": "bdb4560692ac8e66d41bba4800b5fac9982505f747f481a6d1bf07b3697bc590",
       "declarations": {
-        "    func processSizeChange (newSize: CGSize) -> Bool {": "    public func processSizeChange (newSize: CGSize) -> Bool {"
+        "    func processSizeChange (newSize: CGSize) -> Bool {": "    public func processSizeChange (newSize: CGSize) -> Bool {",
+        "    var backspaceKeySendsControlH: Bool {": "    public var backspaceKeySendsControlH: Bool {"
       },
-      "purpose": "Use the existing layout entry point for inset-adjusted viewports without a terminal soft reset."
+      "purpose": "Expose the existing inset-aware resize entry point and negotiated Backspace setting to the native frontend."
     }
   },
   "xcodeCloud": {

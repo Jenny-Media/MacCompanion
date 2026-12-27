@@ -9,8 +9,16 @@ import Synchronization
 /// User input continues through SwiftTerm's separate input sender.
 @MainActor class DirectTerminalFrontend: TerminalView {
     private nonisolated let replies = Mutex<[[UInt8]]?>(nil)
+    @MainActor private final class ReportSink {
+        nonisolated init() {}
+        weak var view: DirectTerminalFrontend?
+    }
+    private nonisolated let resizeSink = ReportSink()
+    private(set) var sendingResizeReport = false
 
     func feedRemoteOutput(_ bytes: ArraySlice<UInt8>) {
+        // A remote feed must enable DECSET 2048 before layout can report.
+        if resizeSink.view == nil { resizeSink.view = self }
         replies.withLock { $0 = [] }
         feed(byteArray: bytes)
         let pending = replies.withLock { buffer in
@@ -26,7 +34,32 @@ import Synchronization
             buffer?.append(Array(data))
             return true
         }) { return }
-        super.send(source: source, data: data)
+        // DECSET 2048 also emits reports from layout, outside a remote feed.
+        // Inspect only the emulator callback. User keys and accessory paste
+        // enter via send(data:) and must never acquire reply privileges.
+        if Self.isResizeReport(data) {
+            let bytes = Array(data), sink = resizeSink
+            DispatchQueue.main.async {
+                guard let view = sink.view else { return }
+                view.sendingResizeReport = true
+                defer { view.sendingResizeReport = false }
+                view.terminalDelegate?.send(source: view, data: bytes[...])
+            }
+        } else {
+            super.send(source: source, data: data)
+        }
+    }
+
+    private nonisolated static func isResizeReport(_ data: ArraySlice<UInt8>) -> Bool {
+        guard data.last == 116, data.count <= 96 else { return false } // t
+        let csi = data.first == 0x9b ? 1 : 2
+        guard csi == 1 || data.starts(with: [0x1b, 0x5b]) else { return false }
+        let body = data.dropFirst(csi).dropLast()
+        guard body.starts(with: [52, 56, 59]) else { return false } // 48;
+        let dimensions = body.dropFirst(3).split(separator: 59, omittingEmptySubsequences: false)
+        return dimensions.count == 4 && dimensions.allSatisfy {
+            !$0.isEmpty && $0.allSatisfy { (48...57).contains($0) }
+        }
     }
 }
 #endif
@@ -594,7 +627,7 @@ private struct TerminalSurface: UIViewControllerRepresentable {
     var keyEncoding: TerminalKeyEncoding {
         let input = terminalInputStateSnapshot()
         return .init(flags: input?.keyboardEnhancementFlags ?? [], applicationCursor: input?.applicationCursor == true,
-              backspaceSendsControlH: backspaceSendsControlH)
+              backspaceSendsControlH: backspaceKeySendsControlH)
     }
     func sendKey(_ key: TerminalKeyInput, modifiers: TerminalModifiers = []) {
         send(data: keyEncoding.bytes(key, modifiers: modifiers)[...])
@@ -636,20 +669,32 @@ private struct TerminalSurface: UIViewControllerRepresentable {
     }
     /// Buffer one explicit accessory action so its encoded bytes are admitted
     /// together. Ordinary system typing keeps the existing delegate path.
-    @discardableResult func performCustomInput(feedbackKind: String? = "key", ignoringFramingBytes: Int = 0, _ action: () -> Void) -> Bool {
+    @discardableResult func performCustomInput(feedbackKind: String? = "key", _ action: () -> Void) -> Bool {
         guard !inputReserved(), customInputBytes == nil, let epoch = customInputEpoch() else { return false }
         customInputBytes = []
         action()
         let bytes = customInputBytes ?? []
         customInputBytes = nil
-        guard bytes.count > ignoringFramingBytes, customInputEpoch() == epoch, admitCustomInput(bytes) else { return false }
+        guard !bytes.isEmpty, customInputEpoch() == epoch, admitCustomInput(bytes) else { return false }
         if let feedbackKind { keyboardBar?.keyFeedback.feedback(feedbackKind) }
         return true
     }
     func pasteWithFeedback(feedbackKind: String? = "key") {
-        // Retain SwiftTerm's single clipboard read and selection bookkeeping.
-        let framing = terminalInputStateSnapshot()?.bracketedPasteMode == true ? "\u{1b}[200~\u{1b}[201~".utf8.count : 0
-        if performCustomInput(feedbackKind: feedbackKind, ignoringFramingBytes: framing, { super.paste(nil) }) { resetModifiers() }
+        // SwiftTerm's native paste now posts a delegate callback after this
+        // action returns. Keep one clipboard read and one admitted input batch.
+        let accepted = performCustomInput(feedbackKind: feedbackKind) {
+            guard let text = UIPasteboard.general.string, !text.isEmpty else { return }
+            let bracketed = terminalInputStateSnapshot()?.bracketedPasteMode == true
+            // Match SwiftTerm's control filtering, preserving the accessory's LF bytes.
+            let blocked = TerminalPasteControls.fixedDisallowedBytes
+                .union(TerminalPasteControls.approximateTerminalControlBytes)
+            let payload = text.utf8.prefix(DirectTerminalSession.maximumQueuedInputBytes + 1)
+                .map { blocked.contains($0) ? UInt8(32) : $0 }
+            if bracketed { send(txt: "\u{1b}[200~") }
+            send(data: payload[...])
+            if bracketed { send(txt: "\u{1b}[201~") }
+        }
+        if accepted { resetModifiers() }
     }
     func resetModifiers() { keyboardState.reset(); controlModifier = false; metaModifier = false; keyboardBar?.refresh() }
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -1482,7 +1527,7 @@ private struct TerminalSurface: UIViewControllerRepresentable {
         if source.terminalDimensions.rows != rows {
             // Use SwiftTerm's layout path. Its explicit resize command also
             // performs DECSTR, which clears modes negotiated by the running PTY.
-            let viewport = CGSize(width: source.bounds.width, height: source.bounds.height - source.contentInset.top)
+            let viewport = CGSize(width: source.bounds.width, height: max(2 * cell, source.bounds.height - source.contentInset.top))
             source.processSizeChange(newSize: viewport)
             source.setNeedsDisplay()
         }
@@ -1517,8 +1562,9 @@ private struct TerminalSurface: UIViewControllerRepresentable {
         view.setNeedsLayout(); view.layoutIfNeeded()
     }
     func send(source: TerminalView, data: ArraySlice<UInt8>) {
-        guard source === terminal, (!customizingControls || feedingRemoteOutput), !resettingPTY, preparedGeneration == session.outputGeneration else { return }
-        if feedingRemoteOutput { session.send(Array(data), source: .emulatorReply) }
+        let reply = feedingRemoteOutput || terminal.sendingResizeReport
+        guard source === terminal, (!customizingControls || reply), !resettingPTY, preparedGeneration == session.outputGeneration else { return }
+        if reply { session.send(Array(data), source: .emulatorReply) }
         else { session.send(terminal.encodeOutput(data)) }
     }
     func setTerminalTitle(source: TerminalView, title: String) {}

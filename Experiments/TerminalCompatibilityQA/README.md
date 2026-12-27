@@ -46,7 +46,7 @@ tmux and Zellij default to installed binaries and are required. Herdr defaults t
 an installed binary, or a reviewed explicit path; its test skips when unavailable.
 The runner never downloads or installs a binary. `--include-ui-regressions`
 adds five existing toolbar, number-row, palette and native-editing cases to the
-22 terminal cases (27 total). The number-row test waits for UIKit menu
+25 terminal cases (30 total). The number-row test waits for UIKit menu
 transitions and the resulting action rather than assuming a fixed animation delay. Record release hashes alongside
 test evidence when providing a downloaded executable.
 

@@ -79,7 +79,9 @@ def validate():
     assert set(layout) == {'path', 'originalSHA256', 'adaptedSHA256', 'declarations', 'purpose'}
     assert layout['path'] == 'Sources/SwiftTerm/Apple/AppleTerminalView.swift'
     declaration = '    func processSizeChange (newSize: CGSize) -> Bool {'
-    assert layout['declarations'] == {declaration: declaration.replace('func', 'public func', 1)}
+    backspace = '    var backspaceKeySendsControlH: Bool {'
+    assert layout['declarations'] == {declaration: declaration.replace('func', 'public func', 1),
+                                      backspace: backspace.replace('var', 'public var', 1)}
     for rule in (adaptation, layout):
         for name in ['originalSHA256', 'adaptedSHA256']:
             assert len(rule[name]) == 64 and all(c in '0123456789abcdef' for c in rule[name])

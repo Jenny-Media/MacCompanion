@@ -120,8 +120,12 @@ class CheckoutProvenanceTests(unittest.TestCase):
         layout = 'Sources/SwiftTerm/Apple/AppleTerminalView.swift'
         declaration = '    func processSizeChange (newSize: CGSize) -> Bool {'
         adapted = declaration.replace('func', 'public func', 1)
+        backspace = '    var backspaceKeySendsControlH: Bool {'
+        public_backspace = backspace.replace('var', 'public var', 1)
+        original_layout = declaration + '\n' + backspace
+        adapted_layout = adapted + '\n' + public_backspace
         (self.checkout / layout).parent.mkdir()
-        (self.checkout / layout).write_text(declaration)
+        (self.checkout / layout).write_text(original_layout)
         git(self.checkout, 'add', name, layout)
         git(self.checkout, 'commit', '--quiet', '-m', 'Synthetic UIKit endpoint')
         revision = git(self.checkout, 'rev-parse', 'HEAD')
@@ -135,9 +139,9 @@ class CheckoutProvenanceTests(unittest.TestCase):
         policy.parent.mkdir(parents=True)
         policy.write_text(json.dumps({'uikitSwiftTermPressEndpoint': {
             'path': name, 'declarations': declarations,
-            'layout': {'path': layout, 'declarations': {declaration: adapted},
-                       'originalSHA256': hashlib.sha256(declaration.encode()).hexdigest(),
-                       'adaptedSHA256': hashlib.sha256(adapted.encode()).hexdigest()},
+            'layout': {'path': layout, 'declarations': {declaration: adapted, backspace: public_backspace},
+                       'originalSHA256': hashlib.sha256(original_layout.encode()).hexdigest(),
+                       'adaptedSHA256': hashlib.sha256(adapted_layout.encode()).hexdigest()},
             'originalSHA256': hashlib.sha256(before).hexdigest(),
             'adaptedSHA256': hashlib.sha256(after).hexdigest()}}))
         return root, source, before, after

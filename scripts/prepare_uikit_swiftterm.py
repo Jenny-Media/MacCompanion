@@ -23,12 +23,14 @@ def prepare(derived_data: Path, *, pins=None, allow_cloud_transport=False, verif
     declarations = [f'public override func {method}(_ presses: Set<UIPress>, with event: UIPressesEvent?)'
                     for method in endpoints]
     layout = '    func processSizeChange (newSize: CGSize) -> Bool {'
+    backspace = '    var backspaceKeySendsControlH: Bool {'
     files = {}
     for name, rule, changes in (
         ('Sources/SwiftTerm/iOS/iOSTerminalView.swift', policy,
          {old: old.replace('public', 'open', 1) for old in declarations}),
         ('Sources/SwiftTerm/Apple/AppleTerminalView.swift', policy['layout'],
-         {layout: layout.replace('func', 'public func', 1)}),
+         {layout: layout.replace('func', 'public func', 1),
+          backspace: backspace.replace('var', 'public var', 1)}),
     ):
         if rule['path'] != name or rule['declarations'] != changes:
             raise RuntimeError(f'Unexpected SwiftTerm access policy for {name}.')
