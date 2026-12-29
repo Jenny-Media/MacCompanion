@@ -2,6 +2,48 @@
 import Foundation
 import RFBTransport
 
+/// Fixed labels for the first rejected display check. No server strings or
+/// display identifiers cross the viewer's numeric counters boundary.
+enum DesktopDisplayFailure: Int, CaseIterable {
+    case flags = 1, state, resize, missingOriginal, changedOriginal, originalState
+    case initialFlags3, initialFlags5, initialFlags7, initialDouble, initialScale, replacement
+
+    init?(_ step: TransportSession.RejectedStep?) {
+        switch step {
+        case .displayFlags: self = .flags
+        case .displayState: self = .state
+        case .unexpectedResize: self = .resize
+        case .missingOriginal: self = .missingOriginal
+        case .changedOriginal: self = .changedOriginal
+        case .originalState: self = .originalState
+        case .initialVirtualFlags3: self = .initialFlags3
+        case .initialVirtualFlags5: self = .initialFlags5
+        case .initialVirtualFlags7: self = .initialFlags7
+        case .initialVirtualDouble: self = .initialDouble
+        case .initialVirtualScale: self = .initialScale
+        case .replacement: self = .replacement
+        default: return nil
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .flags: "149-F · The Mac reported unsupported display flags."
+        case .state: "149-S · The display report didn’t match the current setup step."
+        case .resize: "149-R · The Mac sent an unexpected screen resize."
+        case .missingOriginal: "149-M · The original desktop size was unavailable."
+        case .changedOriginal: "149-C · The original desktop changed between physical and virtual."
+        case .originalState: "149-O · The original desktop was reported after the session changed."
+        case .initialFlags3: "149-H3 · The initial 1× desktop had unexpected display flags."
+        case .initialFlags5: "149-H5 · The initial 1× desktop had unexpected display flags."
+        case .initialFlags7: "149-H7 · The initial 1× desktop had unexpected display flags."
+        case .initialDouble: "149-D · The Mac reported a 2× virtual display before one was requested."
+        case .initialScale: "149-X · The initial virtual desktop had an unsupported size or scale."
+        case .replacement: "149-V · The virtual display didn’t match the requested transition."
+        }
+    }
+}
+
 /// Optional, one-shot observation of a coordinator action. No log sink,
 /// address, session ID, error description or frame data crosses this API.
 @MainActor final class DesktopLaunchMetrics {
@@ -92,10 +134,10 @@ import RFBTransport
         if offsets[.controlVerified] == nil { return 125 }
         if offsets[.udpReady] == nil { return 126 }
         if offsets[.layoutConfirmed] == nil {
+            if DesktopDisplayFailure(rejection) != nil { return 149 }
             switch rejection {
             case .displayEnvelope, .displayVersion, .displayCount, .displayLength: return 147
             case .displayPoints, .displayPixels, .originalSize: return 148
-            case .displayFlags, .displayState, .originalState, .replacement: return 149
             case .answerEnvelope, .answerSequence, .answerStreams, .answerMarker, .answerHeader,
                  .answerTag, .answerAudio, .answerVideo: return 150
             default: return 127
@@ -104,6 +146,17 @@ import RFBTransport
         if offsets[.videoAccepted] == nil { return 128 }
         if offsets[.decoded] == nil { return 129 }
         return 130
+    }
+
+    func failureCounters(rejection: TransportSession.RejectedStep?) -> [String: Int] {
+        let stage = failureStage(rejection: rejection)
+        var counters = ["failureStage": stage]
+#if MACCOMPANION_DEVICE_TRIAL || targetEnvironment(simulator)
+        if stage == 149, let issue = DesktopDisplayFailure(rejection) {
+            counters["displayFailure"] = issue.rawValue
+        }
+#endif
+        return counters
     }
 
     func finish(_ outcome: Outcome) {

@@ -1412,6 +1412,12 @@ Sharing setup errors distinct from failures opening SSH. These labels
 never authorize a retry, a trust change or a fallback.
 Use only fixed eligibility reasons, aggregate stages and timings in a local
 development console. The trial may show a fixed failure reason for the
-current attempt on the existing recovery screen. Do not store diagnostics
+current attempt on the existing recovery screen. For stage 149, distinguish
+unsupported flags, display sequencing, the original desktop and a rejected
+replacement. For an unexpected initial virtual desktop, distinguish the
+known extra flag combinations at 1×, an unrequested 2× layout and other
+scaling. Use only fixed local labels on the failure card and in its summary.
+These observations do not change layout acceptance, fallback or cleanup.
+Do not store diagnostics
 on the device or display remote error text. Brightness has no role in admission or teardown.
 No production admission, release flag or persistent choice follows.

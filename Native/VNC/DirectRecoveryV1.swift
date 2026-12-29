@@ -1527,7 +1527,8 @@ struct TerminalServerTrustView: View {
     @objc init(ready: Bool, video: Bool, inputOnly: Bool, virtualDisplay: Bool, size: CGSize,
                displayCount: Int, addresses: [String], activeAddress: String?,
                sshPort: Int, screenPort: Int, stage: NSNumber?, macName: String?, username: String?,
-               peerIP: String?, hadFrame: Bool, progress: DirectConnectionProgressState? = nil, startupWait: DesktopStartupWait = .unknown) {
+               peerIP: String?, hadFrame: Bool, progress: DirectConnectionProgressState? = nil,
+               startupWait: DesktopStartupWait = .unknown, displayFailure: Int = 0) {
         let connected = ready && stage == nil
         self.technicalDetails = progress?.technicalDetails ?? .init()
         let attempts = progress?.attemptedAddresses ?? []
@@ -1536,17 +1537,20 @@ struct TerminalServerTrustView: View {
         self.routeReports = connected || stage != nil
             ? (progress?.routeReports ?? [:]).filter { addresses.contains($0.key) } : [:]
         self.stage = stage?.intValue
-        self.notice = stage.map {
+        let failure = stage.map {
             let usesSSHPort = $0.intValue == 10 || $0.intValue == 11 || (110...115).contains($0.intValue)
             return DirectRecoveryBridgeV1.desktopNotice(stage: $0.intValue, hadFrame: hadFrame,
-                port: usesSSHPort ? sshPort : screenPort, startupWait: startupWait)
+                port: usesSSHPort ? sshPort : screenPort, startupWait: startupWait, displayFailure: displayFailure)
         }
+        self.notice = failure
         self.macName = macName
         self.username = username
         self.peerIP = peerIP
-        self.failureReason = stage.map {
-            DirectRecoveryBridgeV1.desktopSummaryReason(stage: $0.intValue, hadFrame: hadFrame, startupWait: startupWait)
-        }
+        if let stage = stage?.intValue, let failure {
+            // Only locally authored reasons can disambiguate failures sharing a title.
+            let specificWait = (stage == 110 || (stage == 102 && !hadFrame)) && startupWait != .unknown
+            self.failureReason = specificWait || (123...150).contains(stage) ? failure.message : failure.title
+        } else { self.failureReason = nil }
         self.engine = connected ? (video ? "High Performance" : "Standard") : nil
         self.display = connected ? (inputOnly ? "Trackpad & Keyboard" :
             (virtualDisplay ? "Virtual Display" : "Mirror Mac Screen")) : nil
@@ -1645,7 +1649,8 @@ private struct DesktopConnectionSheet: View {
         default: return hadFrame ? .desktopDisconnected : .desktopUnavailable
         }
     }
-    fileprivate static func desktopNotice(stage: Int, hadFrame: Bool, port: Int, startupWait: DesktopStartupWait) -> DirectRecoveryNotice {
+    fileprivate static func desktopNotice(stage: Int, hadFrame: Bool, port: Int, startupWait: DesktopStartupWait,
+                                         displayFailure: Int = 0) -> DirectRecoveryNotice {
 #if MACCOMPANION_PROTECTED_TRANSPORT_QA && MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
         let videoMessage: String?
         switch stage {
@@ -1675,7 +1680,13 @@ private struct DesktopConnectionSheet: View {
         case 146: videoMessage = "SSH connected, but High Performance setup didn’t finish."
         case 147: videoMessage = "Mac Companion couldn’t read the display layout sent by the Mac."
         case 148: videoMessage = "The Mac reported inconsistent display dimensions."
-        case 149: videoMessage = "The Mac’s display state didn’t match the requested session."
+        case 149:
+#if MACCOMPANION_DEVICE_TRIAL || targetEnvironment(simulator)
+            videoMessage = DesktopDisplayFailure(rawValue: displayFailure)?.message ??
+                "149 · The Mac’s display state didn’t match the requested session."
+#else
+            videoMessage = "The Mac’s display state didn’t match the requested session."
+#endif
         case 150: videoMessage = "Mac Companion couldn’t confirm the Mac’s video settings."
         default: videoMessage = nil
         }
@@ -1720,14 +1731,9 @@ private struct DesktopConnectionSheet: View {
         }
         return .init(reason: reason, title: title, message: notice.message, details: notice.details)
     }
-    static func desktopSummaryReason(stage: Int, hadFrame: Bool, startupWait: DesktopStartupWait = .unknown) -> String {
-        let notice = desktopNotice(stage: stage, hadFrame: hadFrame, port: 0, startupWait: startupWait)
-        // Use only locally authored explanations for failures sharing a title.
-        let specificWait = (stage == 110 || (stage == 102 && !hadFrame)) && startupWait != .unknown
-        return specificWait || (123...150).contains(stage) ? notice.message : notice.title
-    }
-    @objc static func desktopDetails(stage: Int, hadFrame: Bool, port: Int, startupWait: DesktopStartupWait = .unknown) -> String {
-        let notice = desktopNotice(stage: stage, hadFrame: hadFrame, port: port, startupWait: startupWait)
+    @objc static func desktopDetails(stage: Int, hadFrame: Bool, port: Int, startupWait: DesktopStartupWait = .unknown,
+                                     snapshot: DesktopConnectionSnapshot? = nil) -> String {
+        let notice = snapshot?.notice ?? desktopNotice(stage: stage, hadFrame: hadFrame, port: port, startupWait: startupWait)
         return ([notice.title, notice.message] + notice.details.map { "\($0.name): \($0.value)" }).joined(separator: "\n")
     }
     @objc static func desktop(stage: Int, hadFrame: Bool, port: Int, startupWait: DesktopStartupWait = .unknown, textInterrupted: Bool,
@@ -1736,7 +1742,7 @@ private struct DesktopConnectionSheet: View {
                               edit: @escaping @MainActor @Sendable () -> Void,
                               verify: @escaping @MainActor @Sendable () -> Void) -> UIViewController {
         let modeFailure = (116...121).contains(stage)
-        let original = desktopNotice(stage: stage, hadFrame: hadFrame, port: port, startupWait: startupWait)
+        let original = snapshot.notice ?? desktopNotice(stage: stage, hadFrame: hadFrame, port: port, startupWait: startupWait)
         let notice = textInterrupted ? DirectRecoveryNotice(reason: original.reason, title: original.title,
             message: original.message + " Text may have been partially sent. Check your Mac before sending it again; input won’t be replayed.",
             severity: original.severity, details: original.details) : original

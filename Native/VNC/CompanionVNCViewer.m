@@ -1587,13 +1587,14 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     BOOL hadFrame = self.hasDesktopContent;
     NSInteger port = (stage == 10 || stage == 11 || (stage >= 110 && stage <= 115)) ? self.sshPort ?: 22 : self.servicePort ?: 5900;
     DesktopStartupWait wait = [self startupWaitForStage:stage];
-    UIViewController *card = [DirectRecoveryBridgeV1 desktopWithStage:stage hadFrame:hadFrame port:port startupWait:wait textInterrupted:self.textSendInterrupted snapshot:[self connectionSnapshotForStage:@(stage)] copySummary:^BOOL{
+    DesktopConnectionSnapshot *snapshot = [self connectionSnapshotForStage:@(stage)];
+    UIViewController *card = [DirectRecoveryBridgeV1 desktopWithStage:stage hadFrame:hadFrame port:port startupWait:wait textInterrupted:self.textSendInterrupted snapshot:snapshot copySummary:^BOOL{
         return weak.recoveryStage == stage && [weak copyFailureSummary];
     } retry:^{
         if (weak.displayHandoff.failedPreset) [weak restartDisplayModePreset:weak.displayHandoff.failedPreset.integerValue];
         else [weak start];
     } edit:^{ [weak editRecoveryLogin]; } verify:^{ [weak showRecoveryVerification]; }];
-    NSString *details = [DirectRecoveryBridgeV1 desktopDetailsWithStage:stage hadFrame:hadFrame port:port startupWait:wait];
+    NSString *details = [DirectRecoveryBridgeV1 desktopDetailsWithStage:stage hadFrame:hadFrame port:port startupWait:wait snapshot:snapshot];
     [self showRecoveryController:card overFrame:hadFrame stage:stage details:details];
 }
 - (void)recordRoute:(NSString *)address outcome:(CompanionVNCRouteResult)outcome elapsedMS:(NSInteger)elapsedMS {
@@ -4983,7 +4984,9 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
         activeAddress:self.activeConnectionAddress sshPort:self.sshPort ?: 22 screenPort:self.servicePort ?: 5900
         stage:stage
         macName:self.macName username:self.attemptUsername peerIP:self.connectionPeerIP hadFrame:self.hasDesktopContent
-        progress:self.connectionProgress startupWait:[self startupWaitForStage:stage.integerValue]];
+        progress:self.connectionProgress startupWait:[self startupWaitForStage:stage.integerValue]
+        displayFailure:stage.integerValue == 149 && [self.latestCounters[@"failureStage"] integerValue] == 149
+            ? [self.latestCounters[@"displayFailure"] integerValue] : 0];
 }
 - (BOOL)copyFailureSummary {
     if (!self.connectionForegroundAvailable || !self.loginIssueDetails.length || !self.recoveryController) return NO;

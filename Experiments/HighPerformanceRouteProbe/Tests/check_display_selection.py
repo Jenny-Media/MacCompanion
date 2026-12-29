@@ -83,7 +83,11 @@ final class Session {
     let lastSentRemoteDisplaySize: Size? = Size()
     let captureReport: Bool? = true
 
-    func rejected(_ step: RejectedStep) -> ProtectedControlEpoch { .invalid }
+    var firstRejection: RejectedStep?
+    func rejected(_ step: RejectedStep) -> ProtectedControlEpoch {
+        if firstRejection == nil { firstRejection = step }
+        return .invalid
+    }
     func exchange(_ file: String, number: Int, prefix: UInt16, suffix: String = "",
                   offers: [UInt16] = [], header: Int = 20, mutation: String = "") throws {
         var packet = try Data(contentsOf: URL(fileURLWithPath: file))
@@ -309,13 +313,21 @@ for mirror in [false, true] {
         try s.accept(rules.virtual[0], virtual: true)
         precondition(s.hasVirtualLayout && s.alternateSize == nil)
     }
-    for mutation in ["locked", "extraFlags", "pointOrigin", "pixelOrigin", "extent", "late",
-                     "stale", "changed", "unrequested2x", "partial", "wrongScale", "unverified"] {
+    let failures: [String: Session.RejectedStep] = [
+        "locked": .displayFlags, "flags3": .initialVirtualFlags3, "flags5": .initialVirtualFlags5,
+        "flags7": .initialVirtualFlags7, "pointOrigin": .displayPoints, "pixelOrigin": .displayPixels,
+        "extent": .originalSize, "late": .originalState, "stale": .originalState,
+        "changed": .changedOriginal, "unrequested2x": .initialVirtualDouble, "partial": .displayEnvelope,
+        "wrongScale": .initialVirtualScale, "unverified": .displayState
+    ]
+    for (mutation, reason) in failures {
         let bad = nativeSession(mirror)
         var p = headless
         switch mutation {
         case "locked": p[18+17] |= 8
-        case "extraFlags": p[18+17] |= 4
+        case "flags3": p[18+17] |= 2
+        case "flags5": p[18+17] |= 4
+        case "flags7": p[18+17] |= 6
         case "pointOrigin": p[18+41] = 1
         case "pixelOrigin": p[18+51] = 1
         case "extent": bad.fbWidth -= 2
@@ -332,10 +344,11 @@ for mirror in [false, true] {
         }
         do { try bad.readLayout(p); fatalError(mutation) }
         catch Session.ProtectedControlEpoch.invalid {}
+        precondition(bad.firstRejection == reason, mutation)
         precondition(!bad.hasVirtualLayout && bad.alternateSize == nil)
     }
 }
-print("Headless native Mirror, covered virtual transition and 24 invalid variants passed.")
+print("Headless native Mirror, covered virtual transition and 28 invalid variants with fixed reasons passed.")
 let selections = URL(fileURLWithPath: CommandLine.arguments[4])
 let cases = try FileManager.default.contentsOfDirectory(at: selections, includingPropertiesForKeys: nil)
 precondition(cases.count == 5)

@@ -2757,6 +2757,64 @@ extension DesktopSSHTransportTests {
         }
     }
 
+    func testDisplayFailureCodesAppearOnTheCollapsedLoginCard() throws {
+        let viewer = CompanionVNCViewer()
+        viewer.preventsAutomaticConnection = true
+        viewer.loadViewIfNeeded()
+        defer { viewer.stop() }
+        let login = try XCTUnwrap(viewer.value(forKey: "loginDetailsModel") as? DesktopLoginDetails)
+        let trace = DesktopLaunchMetrics(start: .now) { _ in }
+        trace.mark(.desktopAccepted)
+        trace.mark(.controlVerified)
+        XCTAssertEqual(trace.failureCounters(rejection: .displayState), ["failureStage": 126])
+        trace.mark(.udpReady)
+        let cases = [
+            ("149-F", trace.failureCounters(rejection: .displayFlags)),
+            ("149-S", trace.failureCounters(rejection: .displayState)),
+            ("149-R", trace.failureCounters(rejection: .unexpectedResize)),
+            ("149-M", trace.failureCounters(rejection: .missingOriginal)),
+            ("149-C", trace.failureCounters(rejection: .changedOriginal)),
+            ("149-O", trace.failureCounters(rejection: .originalState)),
+            ("149-H3", trace.failureCounters(rejection: .initialVirtualFlags3)),
+            ("149-H5", trace.failureCounters(rejection: .initialVirtualFlags5)),
+            ("149-H7", trace.failureCounters(rejection: .initialVirtualFlags7)),
+            ("149-D", trace.failureCounters(rejection: .initialVirtualDouble)),
+            ("149-X", trace.failureCounters(rejection: .initialVirtualScale)),
+            ("149-V", trace.failureCounters(rejection: .replacement))
+        ]
+        XCTAssertEqual(cases.count, DesktopDisplayFailure.allCases.count)
+        for (code, counters) in cases {
+            XCTAssertEqual(counters["failureStage"], 149)
+            viewer.session.stateHandler?("Disconnected", counters)
+            XCTAssertFalse(login.expanded)
+            let snapshot = try XCTUnwrap(login.snapshot)
+            let notice = try XCTUnwrap(snapshot.notice)
+            XCTAssertTrue(notice.connectionMessage.hasPrefix(code + " · "), code)
+            XCTAssertTrue(snapshot.summary.contains(notice.connectionMessage))
+            let details = try XCTUnwrap(viewer.value(forKey: "loginIssueDetails") as? String)
+            XCTAssertTrue(details.contains(notice.connectionMessage))
+            XCTAssertTrue(details.contains("Stage: 149"))
+            if code == "149-H5" {
+                let card = DirectConnectionNotice(notice: notice).frame(width: 320)
+                    .padding().background(Color(uiColor: .systemGroupedBackground))
+                let preview = XCTAttachment(image: try XCTUnwrap(ImageRenderer(content: card).uiImage))
+                preview.name = "Synthetic display failure before expanding details"
+                preview.lifetime = .keepAlways
+                add(preview)
+            }
+        }
+        for counters in [["failureStage": 149], ["failureStage": 149, "displayFailure": 999]] {
+            viewer.session.stateHandler?("Disconnected", counters)
+            let fallback = try XCTUnwrap(login.snapshot?.notice?.connectionMessage)
+            XCTAssertTrue(fallback.hasPrefix("149 · "))
+            XCTAssertFalse(fallback.contains("999"))
+        }
+        trace.mark(.layoutConfirmed)
+        XCTAssertEqual(trace.failureCounters(rejection: .replacement), ["failureStage": 128])
+        viewer.session.stateHandler?("Disconnected", trace.failureCounters(rejection: .replacement))
+        XCTAssertFalse(try XCTUnwrap(login.snapshot).summary.contains("149-"))
+    }
+
     func testLaunchMeasurementIsRelativeAndOneShot() async throws {
         let start = ContinuousClock.now - .seconds(4)
         var samples = [DesktopLaunchMetrics.Sample]()
