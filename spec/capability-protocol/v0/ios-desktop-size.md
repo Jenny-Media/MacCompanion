@@ -212,6 +212,12 @@ and this 1× layout cannot confirm it. Existing 2× virtual desktops keep
 their normal reuse and release behavior. Trackpad & Keyboard retains its
 input-only initialization and never requests a virtual display.
 
+When a known desktop changes between native and virtual, retire its pixel
+coverage and queued frames even if the display ID and backing rectangle
+are unchanged. This includes Mirror before any resize request. Require a
+complete new image before admitting input. Repeated reports of the same
+desktop preserve partial coverage.
+
 The independent native handoff gate blocks all user input while receiving frames.
 A fresh Virtual Display connection to a verified Apple Screen Sharing protocol
 requests a single pixel at the origin to solicit display metadata. Retain that
@@ -528,6 +534,9 @@ physical catalogue without a standard DesktopSize rectangle. When there is no
 pending or awaiting explicit operation, accept its backing dimensions only if an
 ordinary validated version-5 body identifies All Displays with current ID
 UINT32_MAX, is nonvirtual, and follows this owner's validated physical catalogue.
+The previous layout must match the current framebuffer dimensions in every
+mode, including Mirror. Repeating an initial mismatched report cannot
+establish that match. A separate framebuffer size correction can establish it.
 Selected-catalogue normalization, preauthentication, virtual and selected-ID
 headers cannot authorize this recovery. Keep the existing framebuffer byte bound.
 

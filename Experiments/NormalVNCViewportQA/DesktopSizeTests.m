@@ -3749,8 +3749,8 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     XCTAssertTrue([session maintainDesktopBaseline:client now:NSProcessInfo.processInfo.systemUptime]);
     return [self takeFullImageRequestsFromPeer:peer client:client];
 }
-- (UIImage *)assertVirtualFramePresented:(CompanionVNCSession *)session client:(rfbClient *)client {
-    XCTestExpectation *fresh = [self expectationWithDescription:@"First complete virtual image presented"];
+- (UIImage *)assertFirstHandoffFramePresented:(CompanionVNCSession *)session client:(rfbClient *)client {
+    XCTestExpectation *fresh = [self expectationWithDescription:@"First complete handoff image presented"];
     __block UIImage *presented = nil;
     session.frameHandler = ^(UIImage *image) {
         XCTAssertEqual(CGImageGetWidth(image.CGImage), (size_t)client->width);
@@ -3908,7 +3908,7 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
         XCTAssertEqualObjects(session.diagnosticCounters[@"baselineReceivedPixels"], @0);
         if (requests != 1) { XCTFail(@"An idle peer needs a fresh full request to send the virtual image"); return; }
         client->GotFrameBufferUpdate(client, 0, 0, client->width, client->height);
-        [self assertVirtualFramePresented:session client:client];
+        [self assertFirstHandoffFramePresented:session client:client];
     }];
 }
 - (void)testDuplicateNewFBSizePreservesFirstVirtualImageStrips {
@@ -3933,7 +3933,7 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
             XCTAssertFalse(session.desktopFrameReady);
             XCTAssertFalse([session tryClickX:1 y:1 mask:1]);
         }
-        UIImage *image = [self assertVirtualFramePresented:session client:client];
+        UIImage *image = [self assertFirstHandoffFramePresented:session client:client];
         if (!image) return;
         NSData *pixels = CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider(image.CGImage)));
         NSUInteger expectedBytes = (NSUInteger)client->height * client->width * sizeof(uint32_t);
@@ -4013,6 +4013,78 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
         XCTAssertEqualObjects(@(fullRequests), policy[@"fullRefreshesWhileSizeMismatches"]);
     }];
 }
+- (void)testHeadlessMirrorRetiresVirtualPixelsAtTheSameSizeAndDisplayID {
+    NSDictionary *native = self.fixture[@"headlessDesktop"];
+    NSDictionary *virtual = @{@"bodyHex": native[@"sameSizeVirtualBodyHex"]};
+    int width = [native[@"pixelWidth"] intValue], height = [native[@"pixelHeight"] intValue];
+    int half = height / 2;
+    for (NSNumber *queuedFrame in @[@NO, @YES]) {
+        int pair[2]; XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+        rfbClient *client = rfbGetClient(8, 3, 4);
+        client->sock = pair[0]; client->width = width; client->height = height;
+        CompanionVNCSession *session = [CompanionVNCSession new];
+        [session configureClient:client]; XCTAssertTrue([session allocate:client]);
+        for (NSString *key in @[@"running", @"established", @"inputReady", @"appleGestureServer"])
+            [session setValue:@YES forKey:key];
+        session.displayHandoffInputBlocked = YES;
+        [self deliverLayout:virtual session:session client:client peer:pair[1]];
+        XCTAssertEqualObjects(session.diagnosticCounters[@"layoutVirtual"], @YES);
+        [session updatedX:0 y:0 width:width height:queuedFrame.boolValue ? height : half];
+        if (queuedFrame.boolValue) {
+            [session publishFrame:client];
+            XCTAssertTrue([[session valueForKey:@"framePending"] boolValue]);
+        }
+
+        [self deliverLayout:native session:session client:client peer:pair[1]];
+        XCTAssertEqualObjects(session.diagnosticCounters[@"layoutVirtual"], @NO);
+        XCTAssertEqualObjects(session.diagnosticCounters[@"baselineReceivedPixels"], @0);
+        [session updatedX:0 y:half width:width height:height - half];
+        [session publishFrame:client];
+        XCTestExpectation *drained = [self expectationWithDescription:@"Old and partial frames rejected"];
+        dispatch_async(dispatch_get_main_queue(), ^{ [drained fulfill]; });
+        [self waitForExpectations:@[drained] timeout:2];
+        XCTAssertEqualObjects(session.diagnosticCounters[@"presentedFrames"], @0);
+        XCTAssertFalse(session.desktopFrameReady);
+        XCTAssertFalse([session tryClickX:1 y:1 mask:1]);
+
+        // Repeated native metadata must preserve the new bottom half.
+        [self deliverLayout:native session:session client:client peer:pair[1]];
+        XCTAssertEqualObjects(session.diagnosticCounters[@"baselineReceivedPixels"], @(width * (height - half)));
+        [session updatedX:0 y:0 width:width height:half];
+        [session setValue:@0 forKey:@"lastFrame"];
+        [self assertFirstHandoffFramePresented:session client:client];
+        session.displayHandoffInputBlocked = NO;
+        XCTAssertTrue([session tryClickX:1 y:1 mask:1]);
+        [session finish:@"Disconnected"]; rfbClientCleanup(client); close(pair[1]);
+    }
+}
+- (void)testHeadlessMirrorWaitsForSizeCorrectionAfterRepeatedMismatchedLayout {
+    NSDictionary *native = self.fixture[@"headlessDesktop"];
+    int pair[2]; XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+    rfbClient *client = rfbGetClient(8, 3, 4);
+    client->sock = pair[0]; client->width = 2560; client->height = 1600;
+    CompanionVNCSession *session = [CompanionVNCSession new];
+    [session configureClient:client]; XCTAssertTrue([session allocate:client]);
+    for (NSString *key in @[@"running", @"established", @"inputReady", @"appleGestureServer"])
+        [session setValue:@YES forKey:key];
+    session.displayHandoffInputBlocked = YES;
+    XCTAssertTrue([session installDesktopReadService:client]);
+    for (int i = 0; i < 2; i++) {
+        [self deliverLayout:native session:session client:client peer:pair[1]];
+        XCTAssertEqual(client->width, 2560); XCTAssertEqual(client->height, 1600);
+        XCTAssertEqualObjects(session.diagnosticCounters[@"physicalLayoutAdoptions"], @0);
+        XCTAssertFalse([session tryClickX:1 y:1 mask:1]);
+    }
+    int width = [native[@"pixelWidth"] intValue], height = [native[@"pixelHeight"] intValue];
+    [self queueFramebufferResizeOnPeer:pair[1] width:width height:height extendedScreenID:nil];
+    XCTAssertTrue([session handleServerMessage:client]);
+    XCTAssertEqual(client->width, width); XCTAssertEqual(client->height, height);
+    XCTAssertFalse(session.desktopFrameReady);
+    [self presentFullImage:@"Corrected Mirror desktop" session:session client:client];
+    session.displayHandoffInputBlocked = NO;
+    XCTAssertTrue([session tryClickX:1 y:1 mask:1]);
+    [session finish:@"Disconnected"]; rfbClientCleanup(client); close(pair[1]);
+}
 - (void)testVirtualStartupSameSizeModeFlipRequiresFreshVirtualPixelsBeforeOriginalDeadline {
     NSDictionary *physical = self.fixture[@"layoutCases"][0], *virtual = self.fixture[@"layoutCases"][1];
     for (NSNumber *returnsToVirtual in @[@NO, @YES]) {
@@ -4047,7 +4119,7 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
                 XCTAssertEqualObjects([session valueForKey:@"virtualStartupDeadline"], @(deadline));
                 XCTAssertEqualObjects(session.diagnosticCounters[@"baselineReceivedPixels"], @0);
                 [session updatedX:0 y:0 width:width height:height];
-                [self assertVirtualFramePresented:session client:client];
+                [self assertFirstHandoffFramePresented:session client:client];
                 XCTAssertEqualObjects([session valueForKey:@"virtualStartupDeadline"], @0);
             } else {
                 XCTAssertFalse([session maintainDesktopBaseline:client now:deadline]);
@@ -4080,7 +4152,7 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
             XCTAssertFalse(session.desktopFrameReady);
             [session updatedX:0 y:client->height - 1 width:client->width height:1];
             if (presentInTime.boolValue) {
-                [self assertVirtualFramePresented:session client:client];
+                [self assertFirstHandoffFramePresented:session client:client];
                 NSLock *lock = [session valueForKey:@"lock"];
                 [lock lock];
                 BOOL expired = [session expireVirtualStartupIfNeededLocked:deadline];

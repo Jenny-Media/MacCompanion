@@ -2009,24 +2009,25 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     _automaticUpdatePending = YES;
     [_lock lock];
     BOOL wasWaitingForCorrection = [self waitingForStartupSizeCorrectionLocked];
-    // Repeating unverified startup metadata cannot establish the framebuffer dimensions.
+    // The previous catalogue must already match the framebuffer. Repeating
+    // mismatched startup metadata cannot establish that match, even in Mirror.
     BOOL previousPhysicalCatalogue = _coverageLayoutValid && _desktopCatalogueLayout.count > 0 && !_desktopResizeVirtualLayout
-        && (![self verifyingVirtualStartupSourceLocked]
-            || (_coverageLayout.width == _framebufferWidth && _coverageLayout.height == _framebufferHeight));
+        && _coverageLayout.width == _framebufferWidth && _coverageLayout.height == _framebufferHeight;
     BOOL physicalCatalogueRecovery = parsed && !selectedCatalogue && previousPhysicalCatalogue && !probeNewVirtual
         && CompanionVNCBE32((const uint8_t *)body.bytes + 10) == UINT32_MAX
         && _running && _established && _appleGestureServer && !_inputOnly && !_paused && !_stopping
         && !_desktopResizePending && !_desktopResizeAwaiting && (!_desktopResizeSelection || _desktopResizeDisplayID == 0);
-    BOOL probeVirtualChanged = encoding == 1105 && (_desktopResizeRequests > 0 || [self waitingForReplacementVirtualImageLocked])
-        && _desktopResizeVirtualLayout != probeNewVirtual;
-    // Once the virtual layout is confirmed, either direction of a mode change
-    // retires the old image, even when both displays have identical dimensions.
-    BOOL startupSourceChanged = [self verifyingVirtualStartupSourceLocked] && _desktopResizeVirtualLayout != probeNewVirtual
-        && (_virtualStartupDeadline > 0 || (probeNewVirtual && (decoded.count == 1 || _receivedPixels > 0)));
-    if (encoding == 1105) _desktopResizeVirtualLayout = probeNewVirtual;
     BOOL hadLayout = _coverageLayoutValid;
-    BOOL changed = hadLayout && (!parsed || _coverageLayout.width != decoded.width || _coverageLayout.height != decoded.height || _coverageLayout.count != decoded.count || memcmp(_coverageLayout.displays, decoded.displays, sizeof(CompanionVNCDisplay) * decoded.count) != 0);
-    changed = changed || probeVirtualChanged;
+    // A native desktop and a virtual display can share an ID and backing
+    // rectangle. Mirror must retire the old image even without a resize request.
+    BOOL virtualStartup = [self verifyingVirtualStartupSourceLocked]
+        && (_virtualStartupDeadline > 0 || (probeNewVirtual && (decoded.count == 1 || _receivedPixels > 0)));
+    BOOL modeChanged = encoding == 1105 && _desktopResizeVirtualLayout != probeNewVirtual
+        && (hadLayout || virtualStartup || _desktopResizeRequests > 0 || [self waitingForReplacementVirtualImageLocked]);
+    if (encoding == 1105) _desktopResizeVirtualLayout = probeNewVirtual;
+    BOOL changed = modeChanged || (hadLayout && (!parsed || _coverageLayout.width != decoded.width
+        || _coverageLayout.height != decoded.height || _coverageLayout.count != decoded.count
+        || memcmp(_coverageLayout.displays, decoded.displays, sizeof(CompanionVNCDisplay) * decoded.count) != 0));
     _coverageLayoutValid = parsed; if (parsed) _coverageLayout = decoded;
     // A display-info response can announce a new canvas without DesktopSize.
     // Explicit changes, matching replacement layouts, and validated All Displays recovery may adopt it.
@@ -2054,10 +2055,10 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     if (_virtualStartupDeadline == 0 && [self verifyingVirtualStartupSourceLocked] && !replacementLayout
         && ![self waitingForReplacementVirtualImageLocked]
         && !_desktopResizePending && !_desktopResizeAwaiting && _running && _established && !_stopping && !_inputOnly
-        && probeNewVirtual && decoded.count == 1 && (startupSourceChanged || changed || !_baselinePresented)) {
+        && probeNewVirtual && decoded.count == 1 && (changed || !_baselinePresented)) {
         [self armVirtualStartupDeadlineLocked];
     }
-    if (startupSourceChanged || (startsVirtualImage && replacementLayout)) {
+    if (modeChanged || (startsVirtualImage && replacementLayout)) {
         // Retire queued frames before another thread can see the new layout.
         _baselinePresented = NO; _presentationEpoch++;
     }
@@ -2096,7 +2097,7 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     _nativeGestureLayout = gestureLayout;
     BOOL waitingForCorrection = [self waitingForStartupSizeCorrectionLocked];
     [_lock unlock];
-    if ((changed || firstMatchingLayout || startsVirtualImage || startupSourceChanged) && _coverage.seen && !adoptedLayout) {
+    if ((changed || firstMatchingLayout || startsVirtualImage) && _coverage.seen && !adoptedLayout) {
         // Hot-plug/rearrangement also retires the old baseline without blanking its image.
         if (![self resetBaseline:client continuingSizeCorrection:wasWaitingForCorrection && waitingForCorrection]) _extensionFailed = YES;
         else _desktopRefreshPending = YES;

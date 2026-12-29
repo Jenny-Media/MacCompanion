@@ -15,11 +15,18 @@ assert hashlib.sha256(canonical).hexdigest() == entry['canonicalSHA256']
 checks = []
 native = fixture['headlessDesktop']
 raw = ','.join(str(x) for x in bytes.fromhex(native['bodyHex']))
+prior = ','.join(str(x) for x in bytes.fromhex(native['sameSizeVirtualBodyHex']))
 checks.extend([
     f'uint8_t native[]={{{raw}}}; CompanionVNCDisplayLayout headless;',
     'assert(CompanionVNCDecodeDisplayLayout(native,sizeof(native),&headless));',
     f'assert(headless.width=={native["pixelWidth"]} && headless.height=={native["pixelHeight"]});',
     'assert(CompanionVNCIsHeadlessDesktop(native,sizeof(native)));',
+    f'uint8_t prior[]={{{prior}}}; CompanionVNCDisplayLayout virtualLayout;',
+    'assert(CompanionVNCDecodeDisplayLayout(prior,sizeof(prior),&virtualLayout));',
+    'assert(!CompanionVNCIsHeadlessDesktop(prior,sizeof(prior)));',
+    'assert(CompanionVNCBE32(prior+14)==1 && CompanionVNCBE16(prior+2)*2==headless.width && CompanionVNCBE16(prior+4)*2==headless.height);',
+    'assert(virtualLayout.width==headless.width && virtualLayout.height==headless.height && virtualLayout.count==1);',
+    'assert(!memcmp(virtualLayout.displays,headless.displays,sizeof(CompanionVNCDisplay)));',
     'for(size_t n=0;n<sizeof(native);n++) assert(!CompanionVNCIsHeadlessDesktop(native,n));',
     'assert(!CompanionVNCIsHeadlessDesktop(native,sizeof(native)+1));',
     'assert(!CompanionVNCIsHeadlessDesktop(NULL,sizeof(native)));',
