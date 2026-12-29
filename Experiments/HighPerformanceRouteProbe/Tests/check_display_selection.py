@@ -314,7 +314,7 @@ for mirror in [false, true] {
         precondition(s.hasVirtualLayout && s.alternateSize == nil)
     }
     let failures: [String: Session.RejectedStep] = [
-        "locked": .displayFlags, "flags3": .initialVirtualFlags3, "flags5": .initialVirtualFlags5,
+        "locked": .displayFlags, "flags3": .initialVirtualFlags3,
         "flags7": .initialVirtualFlags7, "pointOrigin": .displayPoints, "pixelOrigin": .displayPixels,
         "extent": .originalSize, "late": .originalState, "stale": .originalState,
         "changed": .changedOriginal, "unrequested2x": .initialVirtualDouble, "partial": .displayEnvelope,
@@ -325,9 +325,8 @@ for mirror in [false, true] {
         var p = headless
         switch mutation {
         case "locked": p[18+17] |= 8
-        case "flags3": p[18+17] |= 2
-        case "flags5": p[18+17] |= 4
-        case "flags7": p[18+17] |= 6
+        case "flags3": p[18+17] = 3
+        case "flags7": p[18+17] = 7
         case "pointOrigin": p[18+41] = 1
         case "pixelOrigin": p[18+51] = 1
         case "extent": bad.fbWidth -= 2
@@ -348,7 +347,7 @@ for mirror in [false, true] {
         precondition(!bad.hasVirtualLayout && bad.alternateSize == nil)
     }
 }
-print("Headless native Mirror, covered virtual transition and 28 invalid variants with fixed reasons passed.")
+print("Headless flags \(headless[18+17]): native Mirror, covered virtual transition and 26 invalid variants passed.")
 let selections = URL(fileURLWithPath: CommandLine.arguments[4])
 let cases = try FileManager.default.contentsOfDirectory(at: selections, includingPropertiesForKeys: nil)
 precondition(cases.count == 5)
@@ -461,9 +460,10 @@ print("Media offer and both generations passed. Accepted \(accepted) valid answe
             case.mkdir(parents=True)
             for index, stage in ((0, 'initial'), (2, 'selected')):
                 (case / stage).write_bytes(bytes.fromhex(records[index]['plain']))
-        headless = Path(d) / 'headless'
-        headless.write_bytes(bytes.fromhex(transition['nativeMirror']['cases']['headless']['records'][0]['plain']))
-        subprocess.run([exe, fixtures / entry['path'], offer, answer, selections, headless, *composites], check=True)
+        for name in ('headless', 'headlessCombined'):
+            headless = Path(d) / name
+            headless.write_bytes(bytes.fromhex(transition['nativeMirror']['cases'][name]['records'][0]['plain']))
+            subprocess.run([exe, fixtures / entry['path'], offer, answer, selections, headless, *composites], check=True)
 
 
 if __name__ == '__main__':

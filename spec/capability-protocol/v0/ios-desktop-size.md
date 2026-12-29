@@ -203,7 +203,7 @@ uses that same bounded recovery once. No network/login retry, general reconnect
 loop, helper, UDP negotiation, new wire packet or host process control is added.
 Another connection can reset the host's idle exit timer; do not infer its source.
 
-For Standard, a single complete v5 record with flags exactly 1, coincident
+For Standard, a single complete v5 record with flags exactly 1 or 5, coincident
 full zero-origin point and pixel rectangles at 1× and native Mirror size
 bounds describes a headless native desktop. Apply the same framebuffer
 match and fresh-image requirements as for a physical desktop. Mirror must

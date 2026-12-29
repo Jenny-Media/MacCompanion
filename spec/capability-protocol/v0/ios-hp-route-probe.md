@@ -942,10 +942,11 @@ during either wait, cancellation, a partial greeting, a security byte or
 a rejected login must prevent any additional channel.
 
 For Virtual Display, reuse the first two records of each valid wide
-profile. The indexed `nativeMirror.cases.headless` starts with a single
-1920 × 1080 1× virtual-flagged native desktop. Mirror keeps this stream.
-`displayTransition.headlessVirtualFrames` continues the same first layout
-and answer with the requested 2× replacement and media negotiation.
+profile. The indexed `nativeMirror.cases.headless` and `headlessCombined`
+each start with a single 1920 × 1080 1× native desktop, with flags 1 and 5
+respectively. Mirror keeps this stream. Each corresponding entry under
+`displayTransition.headlessVirtualFrames` continues that layout and answer
+with the requested 2× replacement and media negotiation.
 `displayTransition.wideVirtualFrames` continues each encrypted
 chain using the same replacement messages as `after`. Send the four
 authenticated initial sources before expecting one display request.

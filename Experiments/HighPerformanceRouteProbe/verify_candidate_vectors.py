@@ -120,7 +120,7 @@ def verify_transition(example, epochs, transition, geometry, cursor):
     check(native['selectionMS'], 500, 'primary timeout')
     check(bytes.fromhex(native['request']), struct.pack('>B3xI', 13, 5), 'primary request')
     sizes = {'native5K': (5120, 2880), 'portrait5K': (2880, 5120), 'over5K': (5120, 2882),
-             'headless': (1920, 1080)}
+             'headless': (1920, 1080), 'headlessCombined': (1920, 1080)}
     declined = {'ambiguousOrigin', 'duplicateID', 'noReply'}
     selected = {'primary', 'primaryReordered', 'wrongSelector', 'changedGeometry', 'wrongExtent'}
     check(set(native['cases']), set(sizes) | declined | selected, 'native mirror coverage')
@@ -160,15 +160,18 @@ def verify_transition(example, epochs, transition, geometry, cursor):
     entry, = (f for f in fixtures if f['path'] == 'ios-dynamic-resolution-prototype-v1.json')
     layouts = json.loads((FIXTURES / entry['path']).read_bytes())
     catalogue = layouts['selectedCatalogueLayouts']['catalogueHex']
-    headless = native['cases']['headless']['records']
-    body = bytes.fromhex(headless[0]['plain'])[18:]
-    check(body.hex(), layouts['headlessDesktop']['bodyHex'], 'shared headless desktop')
-    check(struct.unpack_from('>5H4xIH', body), (5, 1920, 1080, 1920, 1080, 1, 1), 'headless header')
-    check(struct.unpack_from('>8H', body, 40), (0, 0, 1080, 1920) * 2, 'headless rectangles')
-    frames = transition['headlessVirtualFrames']
-    check(len(frames), len(transition['after']), 'headless replacement')
-    follow([dict(plain=r['plain'], frame=f) for r, f in zip(transition['after'], frames)],
-           bytes.fromhex(headless[1]['frame'])[-16:], 3)
+    profiles = {'headless': ('bodyHex', 1), 'headlessCombined': ('combinedBodyHex', 5)}
+    check(set(transition['headlessVirtualFrames']), set(profiles), 'headless profile coverage')
+    for name, (field, flags) in profiles.items():
+        records = native['cases'][name]['records']
+        body = bytes.fromhex(records[0]['plain'])[18:]
+        check(body.hex(), layouts['headlessDesktop'][field], 'shared headless desktop')
+        check(struct.unpack_from('>5H4xIH', body), (5, 1920, 1080, 1920, 1080, flags, 1), 'headless header')
+        check(struct.unpack_from('>8H', body, 40), (0, 0, 1080, 1920) * 2, 'headless rectangles')
+        frames = transition['headlessVirtualFrames'][name]
+        check(len(frames), len(transition['after']), 'headless replacement')
+        follow([dict(plain=r['plain'], frame=f) for r, f in zip(transition['after'], frames)],
+               bytes.fromhex(records[1]['frame'])[-16:], 3)
     check(set(mirror), {'single', 'multiple', 'fractional', 'truncated'} | wide, 'physical profiles')
     check(mirror['single'][:2], transition['before'], 'original capture')
     check(bytes.fromhex(transition['wideMirrorReply'])[8:12], struct.pack('>HH', 8144, 2134), 'wide ServerInit')

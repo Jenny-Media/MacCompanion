@@ -1431,8 +1431,14 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
 - (void)testDisplayMetadataAloneResizesTheCanvasAndFreshPixelsReopenInput {
     [self checkVirtualResizeAndFreshPixelsFrom:self.fixture[@"layoutCases"][0]];
 }
+- (NSArray<NSDictionary *> *)headlessLayouts {
+    NSDictionary *original = self.fixture[@"headlessDesktop"];
+    NSMutableDictionary *combined = [original mutableCopy];
+    combined[@"bodyHex"] = original[@"combinedBodyHex"];
+    return @[original, combined];
+}
 - (void)testHeadlessDesktopCannotConfirmAResizeUntilFreshVirtualPixelsArrive {
-    [self checkVirtualResizeAndFreshPixelsFrom:self.fixture[@"headlessDesktop"]];
+    for (NSDictionary *layout in self.headlessLayouts) [self checkVirtualResizeAndFreshPixelsFrom:layout];
 }
 - (void)checkVirtualResizeAndFreshPixelsFrom:(NSDictionary *)source {
     int pair[2]; XCTAssertEqual(socketpair(AF_UNIX,SOCK_STREAM,0,pair),0);
@@ -3247,10 +3253,12 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     [self checkVirtualStartupFromNativeLayout:self.fixture[@"monitorLayouts"][@"widePhysicalDesktop"]];
 }
 - (void)testHeadlessVirtualStartupRequestsItsOwnDisplayBeforeOldPixels {
-    [self checkVirtualStartupFromNativeLayout:self.fixture[@"headlessDesktop"]];
+    for (NSDictionary *layout in self.headlessLayouts) [self checkVirtualStartupFromNativeLayout:layout];
 }
 - (void)testHeadlessMirrorAndTrackpadUseTheNativeDesktop {
-    NSDictionary *source = self.fixture[@"headlessDesktop"];
+    for (NSDictionary *layout in self.headlessLayouts) [self checkHeadlessMirrorAndTrackpad:layout];
+}
+- (void)checkHeadlessMirrorAndTrackpad:(NSDictionary *)source {
     for (NSNumber *inputOnly in @[@NO, @YES]) {
         int pair[2]; XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
         CompanionVNCSession *session = [CompanionVNCSession new];
@@ -4014,7 +4022,9 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     }];
 }
 - (void)testHeadlessMirrorRetiresVirtualPixelsAtTheSameSizeAndDisplayID {
-    NSDictionary *native = self.fixture[@"headlessDesktop"];
+    for (NSDictionary *layout in self.headlessLayouts) [self checkHeadlessMirrorRetiresVirtualPixels:layout];
+}
+- (void)checkHeadlessMirrorRetiresVirtualPixels:(NSDictionary *)native {
     NSDictionary *virtual = @{@"bodyHex": native[@"sameSizeVirtualBodyHex"]};
     int width = [native[@"pixelWidth"] intValue], height = [native[@"pixelHeight"] intValue];
     int half = height / 2;
@@ -4059,7 +4069,9 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     }
 }
 - (void)testHeadlessMirrorWaitsForSizeCorrectionAfterRepeatedMismatchedLayout {
-    NSDictionary *native = self.fixture[@"headlessDesktop"];
+    for (NSDictionary *layout in self.headlessLayouts) [self checkHeadlessMirrorWaitsForSizeCorrection:layout];
+}
+- (void)checkHeadlessMirrorWaitsForSizeCorrection:(NSDictionary *)native {
     int pair[2]; XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
     rfbClient *client = rfbGetClient(8, 3, 4);
     client->sock = pair[0]; client->width = 2560; client->height = 1600;

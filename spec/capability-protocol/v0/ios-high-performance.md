@@ -695,10 +695,12 @@ source mapping and current media generation before decoding it.
 The initial desktop can also be the Mac's headless backing display. macOS
 can mark that desktop virtual even when no viewer has requested a display.
 Accept it as a native baseline only in generation one before any display
-request, with flags exactly 1, one complete v5 record, full zero-origin
+request, with flags exactly 1 or 5, one complete v5 record, full zero-origin
 point and pixel rectangles, equal point and pixel extents (1×), and an
 exact ServerInit match within the native Mirror size limits. Require the
-usual protected control and media checks. A repeat cannot change between
+usual protected control and media checks. The additional flag 4 can be set
+when macOS combines displays even on a single headless desktop. Flags 3
+and 7 remain ineligible. A repeat cannot change between
 physical and headless. Do not infer hardware presence or display ownership
 from an ID, persist this classification, or treat a 2× virtual layout as
 a native baseline.

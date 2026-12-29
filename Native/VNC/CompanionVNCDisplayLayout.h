@@ -17,8 +17,10 @@ static inline uint32_t CompanionVNCBE32(const uint8_t *p) {
 // A headless Mac can flag its native 1x desktop as virtual before any
 // viewer has created a display. It must never prove a requested 2x resize.
 static inline bool CompanionVNCIsHeadlessDesktop(const uint8_t *p, size_t n) {
-    if (!p || n != 76 || CompanionVNCBE16(p) != 5 ||
-        CompanionVNCBE32(p + 14) != 1 || CompanionVNCBE16(p + 18) != 1) return false;
+    if (!p || n != 76 || CompanionVNCBE16(p) != 5 || CompanionVNCBE16(p + 18) != 1) return false;
+    // A combined desktop can carry flag 4 even with just one backing display.
+    uint32_t flags = CompanionVNCBE32(p + 14);
+    if (flags != 1 && flags != 5) return false;
     uint16_t w = CompanionVNCBE16(p + 6), h = CompanionVNCBE16(p + 8);
     return w && h && !(w % 2) && !(h % 2) && w <= 5120 && h <= 5120 && (uint32_t)w * h <= 5120 * 2880
         && CompanionVNCBE16(p + 2) == w && CompanionVNCBE16(p + 4) == h
