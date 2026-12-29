@@ -222,6 +222,11 @@
       "hex": "0d00000000000005"
     }
   ],
+  "headlessDesktop": {
+    "pixelWidth": 1920,
+    "pixelHeight": 1080,
+    "bodyHex": "00050780043807800438ffffffff0000000100010000000000000000000000000000000000000029000000000438078000000000043807800000000000000000000000000000000000000000"
+  },
   "rotatedVirtualPresetLayout": {
     "preset": 2,
     "requestedPixels": [

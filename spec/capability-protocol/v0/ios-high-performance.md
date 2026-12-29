@@ -690,7 +690,25 @@ presentation requirement. No receiver can subsequently bind to that
 initial capture. Require separate evidence of the requested host layout,
 source mapping and current media generation before decoding it.
 
-### Initial physical layout for both display modes
+### Initial native layout for both display modes
+
+The initial desktop can also be the Mac's headless backing display. macOS
+can mark that desktop virtual even when no viewer has requested a display.
+Accept it as a native baseline only in generation one before any display
+request, with flags exactly 1, one complete v5 record, full zero-origin
+point and pixel rectangles, equal point and pixel extents (1×), and an
+exact ServerInit match within the native Mirror size limits. Require the
+usual protected control and media checks. A repeat cannot change between
+physical and headless. Do not infer hardware presence or display ownership
+from an ID, persist this classification, or treat a 2× virtual layout as
+a native baseline.
+
+Mirror can bind this native 1× source without creating or releasing a
+display. Virtual Display keeps it covered until the normal requested 2×
+replacement, fresh media exchange and source are verified. The baseline
+cannot acknowledge a request or resize, even at matching pixel dimensions.
+The initial physical layout requirements below include this narrowly
+defined headless case wherever the original capture is required.
 
 Before any virtual request, a protected v5 physical layout matching
 ServerInit can describe 1–16 monitors. A two-monitor physical body may
@@ -786,7 +804,7 @@ wake and still requires a clean control boundary and media shutdown.
 
 For the first virtual display only, permit a transition on the original
 protected control stream. Require the first media exchange to finish, a
-valid initial physical layout in protected version 5 DisplayInfo2, and one
+valid initial native layout in protected version 5 DisplayInfo2, and one
 staged display request. An outbound size or a local resize event cannot
 confirm the host. Require the virtual flag in a subsequent protected
 DisplayInfo2. The single-display High Performance path ignores both

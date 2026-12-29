@@ -303,6 +303,7 @@ struct PictureVectors: Decodable {
             let nativeMirror: NativeMirror
             let wideMirrorReply: String
             let wideVirtualFrames: [String: [String]]
+            let headlessVirtualFrames: [String]
             let mirrorBusyMS, mirrorReleaseMS: Int
             struct MirrorTrial: Decodable {
                 let busyMS, attempts: Int

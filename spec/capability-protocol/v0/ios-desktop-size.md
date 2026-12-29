@@ -203,6 +203,15 @@ uses that same bounded recovery once. No network/login retry, general reconnect
 loop, helper, UDP negotiation, new wire packet or host process control is added.
 Another connection can reset the host's idle exit timer; do not infer its source.
 
+For Standard, a single complete v5 record with flags exactly 1, coincident
+full zero-origin point and pixel rectangles at 1× and native Mirror size
+bounds describes a headless native desktop. Apply the same framebuffer
+match and fresh-image requirements as for a physical desktop. Mirror must
+not wait for its release. Virtual Display still requests its own preset,
+and this 1× layout cannot confirm it. Existing 2× virtual desktops keep
+their normal reuse and release behavior. Trackpad & Keyboard retains its
+input-only initialization and never requests a virtual display.
+
 The independent native handoff gate blocks all user input while receiving frames.
 A fresh Virtual Display connection to a verified Apple Screen Sharing protocol
 requests a single pixel at the origin to solicit display metadata. Retain that

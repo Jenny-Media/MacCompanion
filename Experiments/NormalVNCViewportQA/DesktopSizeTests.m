@@ -1429,15 +1429,25 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     [session setValue:@NO forKey:@"running"]; [session stop]; session.frameHandler=nil; rfbClientCleanup(client); close(pair[1]);
 }
 - (void)testDisplayMetadataAloneResizesTheCanvasAndFreshPixelsReopenInput {
+    [self checkVirtualResizeAndFreshPixelsFrom:self.fixture[@"layoutCases"][0]];
+}
+- (void)testHeadlessDesktopCannotConfirmAResizeUntilFreshVirtualPixelsArrive {
+    [self checkVirtualResizeAndFreshPixelsFrom:self.fixture[@"headlessDesktop"]];
+}
+- (void)checkVirtualResizeAndFreshPixelsFrom:(NSDictionary *)source {
     int pair[2]; XCTAssertEqual(socketpair(AF_UNIX,SOCK_STREAM,0,pair),0);
     CompanionVNCSession *session = [CompanionVNCSession new];
-    rfbClient *client = rfbGetClient(8,3,4); client->sock=pair[0]; client->width=1600; client->height=1600;
+    rfbClient *client = rfbGetClient(8,3,4); client->sock=pair[0];
+    client->width = [source[@"pixelWidth"] intValue]; client->height = [source[@"pixelHeight"] intValue];
     [session configureClient:client]; XCTAssertTrue([session allocate:client]);
-    [self deliverLayout:self.fixture[@"layoutCases"][0] session:session client:client peer:pair[1]];
+    [self deliverLayout:source session:session client:client peer:pair[1]];
     for (NSString *key in @[@"running",@"established",@"inputReady",@"appleGestureServer"]) [session setValue:@YES forKey:key];
     XCTAssertTrue([session requestDesktopSizeWidth:440 height:956]);
     [session setValue:@NO forKey:@"releaseInputRequested"]; XCTAssertTrue([session processDesktopSizeChange:client]);
     uint8_t bytes[196]; XCTAssertEqual(recv(pair[1],bytes,196,MSG_WAITALL),196);
+    [self deliverLayout:source session:session client:client peer:pair[1]];
+    XCTAssertEqualObjects(session.diagnosticCounters[@"probeLayoutSeen"], @NO);
+    XCTAssertFalse([session tryClickX:20 y:20 mask:1]);
     [self deliverLayout:self.fixture[@"layoutCases"][3] session:session client:client peer:pair[1]];
     XCTAssertEqual(client->width,1200); XCTAssertEqual(client->height,2600);
     XCTAssertEqualObjects(session.diagnosticCounters[@"probeLayoutResizes"],@1);
@@ -3234,6 +3244,51 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     [session finish:@"Disconnected"]; rfbClientCleanup(client); close(pair[1]);
 }
 - (void)testVirtualStartupRequestsResizeFromPhysicalMetadataBeforeAnyOldPixels {
+    [self checkVirtualStartupFromNativeLayout:self.fixture[@"monitorLayouts"][@"widePhysicalDesktop"]];
+}
+- (void)testHeadlessVirtualStartupRequestsItsOwnDisplayBeforeOldPixels {
+    [self checkVirtualStartupFromNativeLayout:self.fixture[@"headlessDesktop"]];
+}
+- (void)testHeadlessMirrorAndTrackpadUseTheNativeDesktop {
+    NSDictionary *source = self.fixture[@"headlessDesktop"];
+    for (NSNumber *inputOnly in @[@NO, @YES]) {
+        int pair[2]; XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+        CompanionVNCSession *session = [CompanionVNCSession new];
+        session.inputOnly = inputOnly.boolValue;
+        rfbClient *client = rfbGetClient(8, 3, 4);
+        client->sock = pair[0];
+        client->width = [source[@"pixelWidth"] intValue];
+        client->height = [source[@"pixelHeight"] intValue];
+        [session configureClient:client]; XCTAssertTrue([session allocate:client]);
+        for (NSString *key in @[@"running", @"established", @"inputReady", @"appleGestureServer"])
+            [session setValue:@YES forKey:key];
+        [self deliverLayout:source session:session client:client peer:pair[1]];
+        XCTAssertEqualObjects(session.diagnosticCounters[@"layoutVirtual"], @NO);
+        XCTAssertEqualObjects(session.diagnosticCounters[@"layoutCount"], @1);
+        XCTAssertFalse(session.desktopFrameReady);
+        if (inputOnly.boolValue) {
+            XCTAssertEqual(client->frameBuffer, NULL);
+            XCTAssertFalse([session requestDesktopSizePreset:2]);
+        } else {
+            XCTestExpectation *fresh = [self expectationWithDescription:@"Fresh native desktop"];
+            session.frameHandler = ^(UIImage *image) {
+                XCTAssertEqual(CGImageGetWidth(image.CGImage), 1920);
+                XCTAssertEqual(CGImageGetHeight(image.CGImage), 1080);
+                [fresh fulfill];
+            };
+            [session updatedX:0 y:0 width:client->width height:client->height];
+            [session publishFrame:client];
+            [self waitForExpectations:@[fresh] timeout:2];
+            XCTAssertTrue(session.desktopFrameReady);
+        }
+        XCTAssertTrue(session.connected);
+        XCTAssertTrue([session tryClickX:1919 y:1079 mask:1]);
+        XCTAssertEqualObjects(session.diagnosticCounters[@"probeRequestWritten"], @NO);
+        session.frameHandler = nil;
+        [session finish:@"Disconnected"]; rfbClientCleanup(client); close(pair[1]);
+    }
+}
+- (void)checkVirtualStartupFromNativeLayout:(NSDictionary *)source {
     int pair[2]; XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
     struct timeval timeout = {.tv_sec = 2};
     setsockopt(pair[1], SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
@@ -3243,7 +3298,6 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     [viewer prepareConnection];
     [viewer setValue:@YES forKey:@"restoreViewportPending"];
     CompanionVNCSession *session = viewer.session;
-    NSDictionary *source = self.fixture[@"monitorLayouts"][@"widePhysicalDesktop"];
     XCTAssertEqualObjects(self.fixture[@"displayModeHandoffPolicy"][@"virtualRequestBeforePhysicalPixels"], @YES);
     rfbClient *client = rfbGetClient(8, 3, 4);
     client->sock = pair[0]; client->width = [source[@"pixelWidth"] intValue]; client->height = [source[@"pixelHeight"] intValue];

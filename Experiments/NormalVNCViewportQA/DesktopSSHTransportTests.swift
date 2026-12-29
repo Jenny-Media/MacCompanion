@@ -5769,6 +5769,13 @@ extension DesktopSSHTransportTests {
         }
     }
 
+    func testHeadlessMirrorAndVirtualDisplayWithFiles() async throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
+        let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
+        try await checkProtectedStartup("headless", vectors: vectors, exercise: .mirror)
+        try await checkProtectedStartup("headless", vectors: vectors, exercise: .transition)
+    }
+
     func testVirtualDisplayFromMultipleMonitors() async throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
         let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
@@ -5832,7 +5839,14 @@ extension DesktopSSHTransportTests {
         let old = HighPerformanceVideo.Source(attempt: startup.owner.attempt,
             generation: startup.generation, layout: startup.layout)
         let wideFrames = rule.wideVirtualFrames[name]
-        let before = try wideFrames == nil ? rule.before : Array(XCTUnwrap(rule.mirror[name]).prefix(2))
+        let virtualFrames = name == "headless" ? rule.headlessVirtualFrames : wideFrames
+        let before: [PictureVectors.Profile.DisplayTransition.Record]
+        if virtualFrames != nil {
+            let native = try XCTUnwrap(name == "headless" ? rule.nativeMirror.cases[name]?.records : rule.mirror[name])
+            before = Array(native.prefix(2))
+        } else {
+            before = rule.before
+        }
         for record in before { try await write(record) }
         if initialVideoDelay > .zero {
             try await wait("UDP ready before delaying first video") { startup.phase == .waiting }
@@ -5894,8 +5908,8 @@ extension DesktopSSHTransportTests {
             let records: [PictureVectors.Profile.DisplayTransition.Record]
             if let replacementRecords {
                 records = try XCTUnwrap(vectors.iosTransportQA.geometryHandoff.records[replacementRecords])
-            } else if let wideFrames {
-                records = zip(rule.after, wideFrames).map { .init(plain: $0.plain, frame: $1) }
+            } else if let virtualFrames {
+                records = zip(rule.after, virtualFrames).map { .init(plain: $0.plain, frame: $1) }
             } else {
                 records = rule.after
             }
@@ -6058,7 +6072,7 @@ extension DesktopSSHTransportTests {
     func testPrimaryAnd5KMirror() async throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "ios-hp-route-probe-v1", withExtension: "json"))
         let vectors = try JSONDecoder().decode(PictureVectors.self, from: Data(contentsOf: url))
-        for name in vectors.iosTransportQA.displayTransition.nativeMirror.cases.keys.sorted() {
+        for name in vectors.iosTransportQA.displayTransition.nativeMirror.cases.keys.sorted() where name != "headless" {
             try await checkProtectedStartup(name, vectors: vectors, exercise: .mirror)
         }
     }
@@ -6096,7 +6110,7 @@ extension DesktopSSHTransportTests {
         let (_, query, reply, _) = try makePublicKeyQuery(temporary: key)
         let wideMirror = exercise == .mirror && name.hasPrefix("wide")
         let native = profile.displayTransition.nativeMirror
-        let trial = exercise == .mirror ? native.cases[name] : nil
+        let trial = exercise == .mirror || name == "headless" ? native.cases[name] : nil
         let peer = try PictureControlPeer(query: query, reply: reply, key: key, vectors: vectors, changed: name == "changedOffer",
                                           largeDesktop: exercise == .initial && name != "single",
                                           wideDesktop: wideMirror || (exercise == .transition && profile.displayTransition.wideVirtualFrames[name] != nil),
@@ -6300,7 +6314,7 @@ extension DesktopSSHTransportTests {
                         try await Task.sleep(for: .milliseconds(50))
                     }
                 }
-                if ["single", "replayed", "native5K", "portrait5K", "primary", "primaryReordered"].contains(name) {
+                if ["single", "headless", "replayed", "native5K", "portrait5K", "primary", "primaryReordered"].contains(name) {
                     for _ in 0..<50 {
                         if await startup.initialAudio != nil { break }
                         try await Task.sleep(for: .milliseconds(5))
@@ -6314,6 +6328,9 @@ extension DesktopSSHTransportTests {
                     XCTAssertTrue(startup.layout.fitsMirror)
                     let pixels: [Int]
                     switch name {
+                    case "headless":
+                        pixels = [1920, 1080]
+                        XCTAssertEqual(startup.layout.scale, 1)
                     case "primary", "primaryReordered": pixels = [5120, 2134]
                     case "native5K": pixels = [5120, 2880]
                     case "portrait5K": pixels = [2880, 5120]

@@ -13,6 +13,22 @@ fixture = json.loads((ROOT / 'spec/fixtures' / entry['path']).read_text())
 canonical = json.dumps(fixture, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
 assert hashlib.sha256(canonical).hexdigest() == entry['canonicalSHA256']
 checks = []
+native = fixture['headlessDesktop']
+raw = ','.join(str(x) for x in bytes.fromhex(native['bodyHex']))
+checks.extend([
+    f'uint8_t native[]={{{raw}}}; CompanionVNCDisplayLayout headless;',
+    'assert(CompanionVNCDecodeDisplayLayout(native,sizeof(native),&headless));',
+    f'assert(headless.width=={native["pixelWidth"]} && headless.height=={native["pixelHeight"]});',
+    'assert(CompanionVNCIsHeadlessDesktop(native,sizeof(native)));',
+    'for(size_t n=0;n<sizeof(native);n++) assert(!CompanionVNCIsHeadlessDesktop(native,n));',
+    'assert(!CompanionVNCIsHeadlessDesktop(native,sizeof(native)+1));',
+    'assert(!CompanionVNCIsHeadlessDesktop(NULL,sizeof(native)));',
+    'for(size_t i=0;i<sizeof(native);i++) { if ((i>=10 && i<14) || (i>=20 && i<40) || i>=56) continue;'
+    ' native[i]^=8; assert(!CompanionVNCIsHeadlessDesktop(native,sizeof(native))); native[i]^=8; }',
+])
+for row in fixture['layoutCases']:
+    raw = ','.join(str(x) for x in bytes.fromhex(row['bodyHex']))
+    checks.append(f'{{ uint8_t other[]={{{raw}}}; assert(!CompanionVNCIsHeadlessDesktop(other,sizeof(other))); }}')
 for row in fixture['packetCases'] + fixture['landscapePresets']:
     expected = ','.join(str(x) for x in bytes.fromhex(row['hex']))
     w, h = row['points']

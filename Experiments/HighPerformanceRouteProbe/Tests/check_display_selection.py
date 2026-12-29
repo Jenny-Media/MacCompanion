@@ -17,8 +17,10 @@ def main():
     package = Path(sys.argv[1])
     source = (package / 'Sources/RFBTransport/Session/TransportSession.swift').read_text()
     # Compile the same primary catalogue state and native-size checks as the transport.
-    parser = source[source.index('    private struct PrimaryMirror {'):
-                    source.index('    private func selectPrimaryIfReady(')]
+    parser = source[source.index('    private var nativeIsHeadless:'):
+                    source.index('    private var hasVirtualLayout =')]
+    parser += source[source.index('    private struct PrimaryMirror {'):
+                     source.index('    private func selectPrimaryIfReady(')]
     parser += source[source.index('    private func protectedRectangle('):
                      source.index('    private var protectedMediaReady:')]
     for name in ('readUInt16BE', 'findAppleAVCMediaMessage', 'appleAVCMediaAnswerStreamLengths',
@@ -62,7 +64,10 @@ final class Session {
     var protectedMediaReady = true, invalidDisplay = false, registeredVideo = false
     var acceptedAnswer = 1, activeAppleMediaTilesPerFrame = 1
     var fbWidth: UInt16 = 2560, fbHeight: UInt16 = 1600
-    var sentAppleVirtualDisplay = false, hasVirtualLayout = false, hasPhysicalLayout = false
+    var physicalExtent: (width: UInt16, height: UInt16)? { (fbWidth, fbHeight) }
+    var virtualGeneration = 2
+    var sentAppleVirtualDisplay = false, hasVirtualLayout = false
+    var hasBaseline: Bool { hasNativeLayout }
     var mirroring = false, reportedAlternateSize = false
     var mirrorScale: UInt16?
     var physicalExchangeReady = false
@@ -190,7 +195,7 @@ final class Session {
         case "single": p[18 + 19] = 1
         case "size": fbWidth -= 2
         case "postRequest": request()
-        case "multipleVirtual": hasPhysicalLayout = true; request(); p[18 + 17] = 1
+        case "multipleVirtual": nativeIsHeadless = false; request(); p[18 + 17] = 1
         case "badPoints": p[18 + 100] = 0
         case "badPixels": p[18 + 110] = 255
         case "wider": p[18 + 99] -= 1
@@ -228,6 +233,7 @@ final class Session {
             }
         }
     }
+    func readLayout(_ packet: Data) throws { try acceptProtectedDisplay(packet) }
     func accept(_ ids: [UInt32], virtual: Bool, mutation: String = "") throws {
         var body = Data(repeating: 0, count: 76)
         func store<T: FixedWidthInteger>(_ i: Int, _ n: T) {
@@ -266,7 +272,7 @@ for physical in rules.physical {
         let session = Session()
         try session.accept(physical, virtual: false)
         try session.accept([8, 9], virtual: false)
-        precondition(session.hasPhysicalLayout && !session.hasVirtualLayout)
+        precondition(session.hasBaseline && !session.hasVirtualLayout)
         session.request()
         try session.accept(virtual, virtual: true)
         try session.accept([77, 88], virtual: true)
@@ -284,6 +290,52 @@ for mutation in rules.invalid {
     } catch Session.ProtectedControlEpoch.invalid {}
 }
 print("36 display ID combinations with changed repeat reports and 10 invalid layout cases passed.")
+let headless = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[5]))
+func nativeSession(_ mirror: Bool) -> Session {
+    let s = Session()
+    s.mirroring = mirror
+    s.fbWidth = 1920
+    s.fbHeight = 1080
+    return s
+}
+for mirror in [false, true] {
+    let s = nativeSession(mirror)
+    try s.readLayout(headless)
+    try s.readLayout(headless)
+    precondition(s.hasBaseline && !s.hasVirtualLayout && s.alternateSize == nil)
+    precondition(s.mirrorScale == (mirror ? 1 : nil))
+    if !mirror {
+        s.request()
+        try s.accept(rules.virtual[0], virtual: true)
+        precondition(s.hasVirtualLayout && s.alternateSize == nil)
+    }
+    for mutation in ["locked", "extraFlags", "pointOrigin", "pixelOrigin", "extent", "late",
+                     "stale", "changed", "unrequested2x", "partial", "wrongScale", "unverified"] {
+        let bad = nativeSession(mirror)
+        var p = headless
+        switch mutation {
+        case "locked": p[18+17] |= 8
+        case "extraFlags": p[18+17] |= 4
+        case "pointOrigin": p[18+41] = 1
+        case "pixelOrigin": p[18+51] = 1
+        case "extent": bad.fbWidth -= 2
+        case "late": try bad.readLayout(p); bad.request()
+        case "stale": bad.appleMediaGenerationTracker.generation = 2
+        case "changed": try bad.readLayout(p); p[18+17] = 0
+        case "unrequested2x":
+            for offset in [2, 46] { p[18+offset] = 3; p[18+offset+1] = 192 }
+            for offset in [4, 44] { p[18+offset] = 2; p[18+offset+1] = 28 }
+        case "partial": p.removeLast()
+        case "wrongScale": p[18+3] -= 1; p[18+47] -= 1
+        case "unverified": bad.protectedMediaReady = false
+        default: fatalError(mutation)
+        }
+        do { try bad.readLayout(p); fatalError(mutation) }
+        catch Session.ProtectedControlEpoch.invalid {}
+        precondition(!bad.hasVirtualLayout && bad.alternateSize == nil)
+    }
+}
+print("Headless native Mirror, covered virtual transition and 24 invalid variants passed.")
 let selections = URL(fileURLWithPath: CommandLine.arguments[4])
 let cases = try FileManager.default.contentsOfDirectory(at: selections, includingPropertiesForKeys: nil)
 precondition(cases.count == 5)
@@ -294,7 +346,7 @@ for file in cases.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
                                accepted: ["primary", "primaryReordered"].contains(file.lastPathComponent))
     print(file.lastPathComponent, "primary selection and early replies passed.")
 }
-for path in CommandLine.arguments.dropFirst(5) {
+for path in CommandLine.arguments.dropFirst(6) {
     let file = URL(fileURLWithPath: path)
     let composite = try Data(contentsOf: file)
     var mutations = ["short", "extra", "partial", "outside", "lock", "virtual", "single",
@@ -304,7 +356,7 @@ for path in CommandLine.arguments.dropFirst(5) {
         let wide = Session()
         do { try wide.checkComposite(composite, mirror: mirror) }
         catch { print("Rejected layout", file.lastPathComponent, "mirror", mirror); exit(1) }
-        precondition(wide.hasPhysicalLayout && !wide.hasVirtualLayout && wide.mirrorScale == nil)
+        precondition(wide.hasBaseline && !wide.hasVirtualLayout && wide.mirrorScale == nil)
         if mirror && file.lastPathComponent.hasPrefix("wideSigned") {
             wide.checkPendingPrimary()
         } else if mirror {
@@ -322,7 +374,7 @@ for path in CommandLine.arguments.dropFirst(5) {
                 fatalError(mutation)
             } catch Session.ProtectedControlEpoch.invalid {}
             precondition(rejected.alternateSize == nil && !rejected.hasVirtualLayout)
-            precondition(rejected.hasPhysicalLayout == (mutation == "multipleVirtual"))
+            precondition(rejected.hasBaseline == (mutation == "multipleVirtual"))
         }
     }
     print(file.lastPathComponent, "Mirror and Virtual Display plus", mutations.count * 2, "invalid variants passed.")
@@ -396,7 +448,9 @@ print("Media offer and both generations passed. Accepted \(accepted) valid answe
             case.mkdir(parents=True)
             for index, stage in ((0, 'initial'), (2, 'selected')):
                 (case / stage).write_bytes(bytes.fromhex(records[index]['plain']))
-        subprocess.run([exe, fixtures / entry['path'], offer, answer, selections, *composites], check=True)
+        headless = Path(d) / 'headless'
+        headless.write_bytes(bytes.fromhex(transition['nativeMirror']['cases']['headless']['records'][0]['plain']))
+        subprocess.run([exe, fixtures / entry['path'], offer, answer, selections, headless, *composites], check=True)
 
 
 if __name__ == '__main__':

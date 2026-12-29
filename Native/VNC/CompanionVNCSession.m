@@ -1979,7 +1979,8 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
         }
         [_lock unlock];
     }
-    BOOL probeNewVirtual = parsed && length >= 18 && (CompanionVNCBE32((const uint8_t *)body.bytes + 14) & 1) != 0;
+    BOOL probeNewVirtual = parsed && length >= 18 && (CompanionVNCBE32((const uint8_t *)body.bytes + 14) & 1) != 0
+        && !CompanionVNCIsHeadlessDesktop(body.bytes, length);
     // Retain only numeric geometry, never the opaque payload or framebuffer.
     const uint8_t *p = body.bytes;
     NSMutableDictionary *geometry = [@{@"encoding": @(encoding), @"bodyLength": @(length), @"parsed": @(parsed)} mutableCopy];
