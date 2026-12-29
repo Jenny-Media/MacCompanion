@@ -295,6 +295,7 @@ for mutation in rules.invalid {
 }
 print("36 display ID combinations with changed repeat reports and 10 invalid layout cases passed.")
 let headless = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[5]))
+let over5K = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[6]))
 func nativeSession(_ mirror: Bool) -> Session {
     let s = Session()
     s.mirroring = mirror
@@ -346,8 +347,29 @@ for mirror in [false, true] {
         precondition(bad.firstRejection == reason, mutation)
         precondition(!bad.hasVirtualLayout && bad.alternateSize == nil)
     }
+    // Preserve the over-limit backing rectangle. Only vary the virtual
+    // flags and the point rectangle to distinguish rejection reasons.
+    let oversized: [(UInt8, Session.RejectedStep)] = [
+        (1, .initialVirtualScale), (5, .initialVirtualScale),
+        (3, .initialVirtualFlags3), (7, .initialVirtualFlags7), (1, .initialVirtualDouble)
+    ]
+    for (flags, reason) in oversized {
+        let bad = nativeSession(mirror)
+        bad.fbWidth = 5120
+        bad.fbHeight = 2882
+        var p = over5K
+        p[18+17] = flags
+        let scale = reason == .initialVirtualDouble ? 2 : 1
+        for (offset, points) in [(2, 5120), (46, 5120), (4, 2882), (44, 2882)] {
+            p[18+offset] = UInt8((points / scale) >> 8)
+            p[19+offset] = UInt8(truncatingIfNeeded: points / scale)
+        }
+        do { try bad.readLayout(p); fatalError("oversized virtual layout admitted") }
+        catch Session.ProtectedControlEpoch.invalid {}
+        precondition(bad.firstRejection == reason && !bad.hasBaseline && !bad.hasVirtualLayout && bad.alternateSize == nil)
+    }
 }
-print("Headless flags \(headless[18+17]): native Mirror, covered virtual transition and 26 invalid variants passed.")
+print("Headless flags \(headless[18+17]): native Mirror, covered virtual transition, 26 invalid and 10 oversized cases passed.")
 let selections = URL(fileURLWithPath: CommandLine.arguments[4])
 let cases = try FileManager.default.contentsOfDirectory(at: selections, includingPropertiesForKeys: nil)
 precondition(cases.count == 5)
@@ -358,7 +380,7 @@ for file in cases.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
                                accepted: ["primary", "primaryReordered"].contains(file.lastPathComponent))
     print(file.lastPathComponent, "primary selection and early replies passed.")
 }
-for path in CommandLine.arguments.dropFirst(6) {
+for path in CommandLine.arguments.dropFirst(7) {
     let file = URL(fileURLWithPath: path)
     let composite = try Data(contentsOf: file)
     var mutations = ["short", "extra", "partial", "outside", "lock", "virtual", "single",
@@ -460,10 +482,12 @@ print("Media offer and both generations passed. Accepted \(accepted) valid answe
             case.mkdir(parents=True)
             for index, stage in ((0, 'initial'), (2, 'selected')):
                 (case / stage).write_bytes(bytes.fromhex(records[index]['plain']))
+        oversized = Path(d) / 'over5K'
+        oversized.write_bytes(bytes.fromhex(transition['nativeMirror']['cases']['over5K']['records'][0]['plain']))
         for name in ('headless', 'headlessCombined'):
             headless = Path(d) / name
             headless.write_bytes(bytes.fromhex(transition['nativeMirror']['cases'][name]['records'][0]['plain']))
-            subprocess.run([exe, fixtures / entry['path'], offer, answer, selections, headless, *composites], check=True)
+            subprocess.run([exe, fixtures / entry['path'], offer, answer, selections, headless, oversized, *composites], check=True)
 
 
 if __name__ == '__main__':

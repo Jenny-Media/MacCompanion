@@ -223,6 +223,8 @@
     }
   ],
   "headlessDesktop": {
+    "mirrorCorrectionScreenIDs": [0, 5],
+    "mirrorPointerEventsBeforeFirstImage": 0,
     "pixelWidth": 1920,
     "pixelHeight": 1080,
     "sameSizeVirtualBodyHex": "000503c0021c07800438ffffffff000000010001000000000000000000000000000000000000002900000000021c03c000000000043807800000000000000000000000000000000000000000",

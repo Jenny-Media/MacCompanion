@@ -216,7 +216,10 @@ When a known desktop changes between native and virtual, retire its pixel
 coverage and queued frames even if the display ID and backing rectangle
 are unchanged. This includes Mirror before any resize request. Require a
 complete new image before admitting input. Repeated reports of the same
-desktop preserve partial coverage.
+desktop preserve partial coverage. For both Mirror and Virtual Display,
+a fresh connection whose input has remained blocked must not send a
+pointer release on a layout change. Once input has been admitted, preserve
+the usual release of held input even if a later handoff blocks it again.
 
 The independent native handoff gate blocks all user input while receiving frames.
 A fresh Virtual Display connection to a verified Apple Screen Sharing protocol
@@ -537,6 +540,12 @@ UINT32_MAX, is nonvirtual, and follows this owner's validated physical catalogue
 The previous layout must match the current framebuffer dimensions in every
 mode, including Mirror. Repeating an initial mismatched report cannot
 establish that match. A separate framebuffer size correction can establish it.
+On a fresh, authenticated Standard Apple Mirror connection with input
+continuously blocked, allow an explicit ExtendedDesktopSize correction
+with screen ID zero when its size differs from the framebuffer and exactly
+matches a validated physical or headless native layout within the framebuffer
+limit. No desktop operation may be pending or have been requested. Require
+a new complete image at the corrected size before admitting input.
 Selected-catalogue normalization, preauthentication, virtual and selected-ID
 headers cannot authorize this recovery. Keep the existing framebuffer byte bound.
 

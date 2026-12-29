@@ -132,7 +132,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCInputAdmission) {
     BOOL _running, _established, _stopping, _framePending, _overflow, _inputReady, _inputOnly, _modeChanged;
     BOOL _paused, _releaseInputRequested, _resumeRequested, _awaitingResumeFrame;
     BOOL _reviewInputSuspended, _interruptionInputSuspended, _displayHandoffInputBlocked, _desktopResizeHandoff;
-    BOOL _inputBlockedSinceVirtualStartup;
+    BOOL _inputBlockedSinceStartup;
     BOOL _physicalHandoffAtBoundary;
     void (^_reviewReleaseCompletion)(void);
     NSUInteger _presentationEpoch, _inputEpoch;
@@ -373,8 +373,17 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
     BOOL matchesVirtualStartup = _appleGestureServer && !_inputOnly && [self verifyingVirtualStartupSourceLocked]
         && _coverageLayoutValid && _desktopResizeVirtualLayout && width == _coverageLayout.width && height == _coverageLayout.height
         && (!sameFramebuffer || (_coverageLayout.count == 1 && !_baselinePresented));
+    // Apple may use screen ID zero for the explicit size correction. A
+    // repeated catalogue alone still cannot resize a Mirror framebuffer.
+    size_t bytes;
+    BOOL correctsMirror = _inputBlockedSinceStartup && !_prioritizeVirtualDisplayHandoff
+        && _running && _established && _appleGestureServer && !_inputOnly && !_paused && !_stopping && !_overflow
+        && !_desktopResizePending && !_desktopResizeAwaiting && _desktopResizeRequests == 0
+        && !sameFramebuffer && _coverageLayoutValid && !_desktopResizeVirtualLayout
+        && width == _coverageLayout.width && height == _coverageLayout.height
+        && CompanionVNCFramebufferByteCount(width, height, &bytes);
     [_lock unlock];
-    return probing || matchesVirtualStartup || repeatsObsoleteSize;
+    return probing || matchesVirtualStartup || repeatsObsoleteSize || correctsMirror;
 }
 - (BOOL)desktopSizeAvailable {
     [_lock lock];
@@ -706,7 +715,7 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
         if (!value) {
             _desktopResizeHandoff = NO;
             _virtualStartupDeadline = 0;
-            _inputBlockedSinceVirtualStartup = NO;
+            _inputBlockedSinceStartup = NO;
         } else {
             [self retirePointerInteractionLocked]; [self retireNativeGesturesLocked];
             _releaseInputRequested = YES; [_events removeAllObjects]; _queuedPointerMask = 0;
@@ -1024,7 +1033,7 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
 - (void)beginSocket:(int)socket addresses:(NSArray<NSString *> *)addresses port:(NSInteger)port user:(NSString *)user password:(NSString *)password {
     [_lock lock];
     if (_running) { [_lock unlock]; if (socket >= 0) close(socket); return; }
-    _inputBlockedSinceVirtualStartup = _prioritizeVirtualDisplayHandoff && _displayHandoffInputBlocked;
+    _inputBlockedSinceStartup = _displayHandoffInputBlocked;
     _virtualStartupDeadline = 0;
     [self retirePointerInteractionLocked]; [self retireNativeGesturesLocked]; _appleGestureServer = NO; _nativeGestureLayout = NO;
     _sentMagnification = (CompanionVNCMagnification){0}; _sentScroll = (CompanionVNCScroll){0};
@@ -1324,9 +1333,9 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
         if (written) [_heldKeys removeObject:key];
         else released = NO;
     }
-    // A fresh, gated virtual owner has nothing to release. A zero-button
+    // A continuously gated Mirror or Virtual Display has no held pointer. A zero-button
     // event still carries an absolute position and can move the Mac's cursor.
-    [_lock lock]; BOOL neverAdmittedInput = _inputBlockedSinceVirtualStartup; [_lock unlock];
+    [_lock lock]; BOOL neverAdmittedInput = _inputBlockedSinceStartup; [_lock unlock];
     if (neverAdmittedInput) return released;
     BOOL pointerReleased = SendPointerEvent(client, (int)_lastX, (int)_lastY, 0);
     return released && pointerReleased;
