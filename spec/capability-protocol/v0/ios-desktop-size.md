@@ -556,12 +556,19 @@ This applies equally to a new Standard Mirror owner replacing a lost
 background connection. Verify the replacement without changing the saved
 mode or monitor, admitting input early or adding a reconnect attempt.
 Preserve the cached viewport under the ordinary foreground restoration rules.
+An interim image at the obsolete framebuffer size must not consume that
+viewport or make a later matching image wait for another layout report.
+This applies to both a selected monitor and All Displays. If the viewer
+backgrounds again during the replacement handshake, retire that owner
+without treating its intentional stop as a login failure. The next
+foreground transition keeps its ordinary single replacement attempt.
 A failed native resume alone does not require a virtual display release delay.
 Retire the old image's readiness and presentation generation atomically
 with the change of framebuffer dimensions. Deliver the matching validated
 All Displays snapshot in the new generation before its first image, even
 when the server never repeats the layout. An unsolicited selected header
-cannot replace the full catalogue during startup correction.
+cannot replace the full catalogue or invalidate its pending correction,
+even if the selected dimensions match the obsolete framebuffer.
 An ordinary physical catalogue with header current ID zero also retains its
 monitor choices after a matching classic NewFBSize or independently accepted
 nonzero-screen-ID correction. It cannot authorize a screen ID zero resize.

@@ -2041,6 +2041,13 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
         && _coverageLayout.width == _framebufferWidth && _coverageLayout.height == _framebufferHeight;
     BOOL nativeLayout = parsed && !selectedCatalogue && !probeNewVirtual;
     BOOL nativeAllDisplays = nativeLayout && CompanionVNCBE32(p + 10) == UINT32_MAX;
+    BOOL nativeCatalogue = nativeAllDisplays || (nativeLayout && CompanionVNCBE32(p + 10) == 0);
+    // An unsolicited single-monitor report can match the obsolete ServerInit
+    // size. Preserve both the full layout and its pending correction authority.
+    if (nativeLayout && !nativeCatalogue
+        && [self correctsMirrorStartupLockedWidth:_coverageLayout.width height:_coverageLayout.height]) {
+        [_lock unlock]; return TRUE;
+    }
     BOOL physicalCatalogueRecovery = nativeAllDisplays && previousPhysicalCatalogue
         && _running && _established && _appleGestureServer && !_inputOnly && !_paused && !_stopping
         && !_desktopResizePending && !_desktopResizeAwaiting && (!_desktopResizeSelection || _desktopResizeDisplayID == 0);
@@ -2158,14 +2165,14 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
             if (isfinite(candidate) && candidate >= 1 && candidate <= 4) scale = candidate;
         }
     }
-    NSDictionary *layout = @{@"aspectRatio": @(aspect), @"backingScale": @(scale), @"views": [views copy], @"virtual": @(_desktopResizeVirtualLayout)};
+    NSDictionary *layout = @{@"aspectRatio": @(aspect), @"backingScale": @(scale), @"views": [views copy],
+        @"pixelWidth": @(decoded.width), @"pixelHeight": @(decoded.height), @"virtual": @(_desktopResizeVirtualLayout)};
     [self report:@"Connected"];
     [_lock lock]; NSInteger generation = _generation; NSUInteger epoch = _presentationEpoch;
     BOOL startupMirror = _inputBlockedSinceStartup && !_prioritizeVirtualDisplayHandoff && !_desktopResizeRequests;
     // The Apple current ID and the screen ID in ExtendedDesktopSize are independent.
     // A zero-current-ID catalogue can follow a separately authorized size change,
     // but only an explicit All Displays report can authorize screen ID zero.
-    BOOL nativeCatalogue = nativeAllDisplays || (nativeLayout && CompanionVNCBE32(p + 10) == 0);
     if (startupMirror && nativeCatalogue) {
         _mirrorStartupLayout = layout;
         _mirrorStartupAllowsZeroScreenID = nativeAllDisplays;

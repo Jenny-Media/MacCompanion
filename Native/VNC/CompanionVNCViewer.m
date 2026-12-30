@@ -114,6 +114,7 @@ static CGRect CompanionVNCNormalizedDisplayRect(NSDictionary *display) {
 @property NSUInteger verificationGeneration;
 @property NSNumber *verificationDeadline;
 @property(nonatomic, readonly) BOOL active, requiresCleanup, retryScheduled, resizeRequested, verificationTimed;
+@property(nonatomic, readonly) BOOL replacingStandardMirror;
 @property(nonatomic, readonly) NSNumber *failedPreset;
 - (void)prepareReplacement;
 - (void)retireVerification;
@@ -124,6 +125,9 @@ static CGRect CompanionVNCNormalizedDisplayRect(NSDictionary *display) {
 - (instancetype)init {
     if ((self = [super init])) _observedLayouts = [NSMutableArray new];
     return self;
+}
+- (BOOL)replacingStandardMirror {
+    return self.resumingStandard && self.targetPreset == 0;
 }
 - (BOOL)active {
     switch (self.phase) {
@@ -329,7 +333,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 @property CompanionVNCRecoveryPhase recoveryPhase;
 @property(nonatomic, readonly) BOOL checkingResume, reconnectWhenReady;
 @property BOOL exited, restoreViewportPending, inputInactive, awaitingReplacementLayout;
-@property(nonatomic, weak) id<CompanionDesktopSession> backgroundRetiredVirtualSource;
+@property(nonatomic, weak) id<CompanionDesktopSession> backgroundRetiredDisplaySource;
 @property UIImage *pendingRestorationFrame;
 @property NSUInteger statusGeneration;
 @property NSUInteger dueResumeGeneration;
@@ -1029,7 +1033,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.waitingForInterruptedReturn = NO;
 #endif
     if (newAttempt) [self.displayHandoff prepareReplacement];
-    self.backgroundRetiredVirtualSource = nil;
+    self.backgroundRetiredDisplaySource = nil;
     self.desktopSizeRestored = self.displayHandoff.active || self.inputOnly; self.pendingDesktopSizePreset = 0; self.pendingStreamDisplayID = nil;
     self.lateDesktopSizePreset = 0;
     self.displaySelectionRejections = self.displaySelectionRejectMask = 0;
@@ -1126,7 +1130,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.session.stateHandler = ^(NSString *state, NSDictionary *stats) {
         CompanionVNCViewer *strong = weak; if (!strong || !owner || strong.session != owner) return;
         strong.latestCounters = stats;
-        if (strong.exited || strong.displayHandoff.failedPreset || strong.backgroundRetiredVirtualSource == owner) return;
+        if (strong.exited || strong.displayHandoff.failedPreset || strong.backgroundRetiredDisplaySource == owner) return;
         if (strong.displayHandoff.resizeRequested && !strong.connectionForegroundAvailable
             && [strong.session.diagnosticCounters[@"probeInterrupted"] boolValue]) return;
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
@@ -1421,7 +1425,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (void)retryConnection {
     CompanionVNCDisplayHandoff *handoff = self.displayHandoff;
     if (!handoff.failedPreset) { [self start]; return; }
-    if (!handoff.resumingStandard || handoff.targetPreset != 0 || [handoff.observedLayouts containsObject:@YES]) {
+    if (!handoff.replacingStandardMirror || [handoff.observedLayouts containsObject:@YES]) {
         [self restartDisplayModePreset:handoff.targetPreset];
         return;
     }
@@ -1831,7 +1835,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (self.interruptedVideoStage || self.videoStartupCheck || (self.protectedVideo && self.displayHandoff.active)) {
         if (!self.interruptedVideoStage) self.interruptedVideoStage = 102;
         self.videoStartupCheck = nil;
-        self.backgroundRetiredVirtualSource = self.session;
+        self.backgroundRetiredDisplaySource = self.session;
         [self retireDisplayModeOwner];
         if (completion) completion();
         return;
@@ -1843,17 +1847,20 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 #endif
     if (self.session.established) { [self.session pauseWithCompletion:completion]; [self.session resumeInputAfterReview]; }
     else {
-        if (![self retireVirtualSourceForBackgroundPause:self.session]) {
+        if (![self retireDisplaySourceForBackgroundPause:self.session]) {
             [self.session stop]; if (self.disconnectHandler) self.disconnectHandler();
         }
         if (completion) completion();
     }
 }
-- (BOOL)retireVirtualSourceForBackgroundPause:(id<CompanionDesktopSession>)owner {
-    if (!owner || self.session != owner || self.foreground || self.exited || !self.displayHandoff.active
-        || self.displayHandoff.targetPreset <= 0 || self.displayHandoff.resizeRequested) return NO;
-    if (self.backgroundRetiredVirtualSource == owner) return YES;
-    self.backgroundRetiredVirtualSource = owner;
+- (BOOL)retireDisplaySourceForBackgroundPause:(id<CompanionDesktopSession>)owner {
+    CompanionVNCDisplayHandoff *handoff = self.displayHandoff;
+    if (!owner || self.session != owner || self.foreground || self.exited || !handoff.active
+        || (!handoff.replacingStandardMirror && handoff.targetPreset <= 0) || handoff.resizeRequested) return NO;
+    // A deliberate stop during a second pause must not consume the resume
+    // login, even if a terminal callback is already on the main queue.
+    if (self.backgroundRetiredDisplaySource == owner) return YES;
+    self.backgroundRetiredDisplaySource = owner;
     [self retireDisplayModeOwner];
     return YES;
 }
@@ -1879,7 +1886,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (self.interruptedVideoStage) {
         NSInteger stage = self.interruptedVideoStage;
         self.interruptedVideoStage = 0;
-        self.backgroundRetiredVirtualSource = nil;
+        self.backgroundRetiredDisplaySource = nil;
         [self showConnectionFailureStage:stage];
         return;
     }
@@ -1900,7 +1907,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 #endif
     [self scheduleResumeIndicator:self.inputOnly ? @"Resuming Trackpad & Keyboard…" : [self connectionProgressMessage]];
     self.image.alpha = 1;
-    if (self.backgroundRetiredVirtualSource == self.session || !self.session.running) {
+    if (self.backgroundRetiredDisplaySource == self.session || !self.session.running) {
         [self reconnectAfterFailedResume]; return;
     }
     [self.session resume];
@@ -2135,6 +2142,17 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     if (self.awaitingReplacementLayout) { self.pendingRestorationFrame = frame; return; }
     BOOL restoring = self.restoreViewportPending;
     CGSize pixels = CGSizeMake(CGImageGetWidth(frame.CGImage), CGImageGetHeight(frame.CGImage));
+    if (restoring && self.displayHandoff.active && self.displayHandoff.replacingStandardMirror) {
+        // All Displays has no saved monitor ID, but also needs the replacement
+        // owner's layout before an image can consume the cached viewport.
+        if (!self.displayViews.count && [self.session.diagnosticCounters[@"appleDisplayProtocol"] boolValue]) {
+            self.awaitingReplacementLayout = YES; self.pendingRestorationFrame = frame; return;
+        }
+        // Compare with the delivered snapshot. The decoder may already be on
+        // another layout. Discard a stale image without waiting for a repeat.
+        NSInteger width = [self.displayLayout[@"pixelWidth"] integerValue], height = [self.displayLayout[@"pixelHeight"] integerValue];
+        if (width > 0 && height > 0 && (width != pixels.width || height != pixels.height)) return;
+    }
     if (restoring && self.resumeDisplayID && (self.displayAspect <= 0 || fabs(pixels.width / pixels.height - self.displayAspect) / self.displayAspect >= .03)) {
         self.awaitingReplacementLayout = YES; self.pendingRestorationFrame = frame; return;
     }

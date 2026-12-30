@@ -3146,7 +3146,7 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
         viewer.desktopSizeSelectionHandler = ^(NSInteger preset) { saves++; };
 
         [viewer background];
-        XCTAssertTrue([viewer retireVirtualSourceForBackgroundPause:source]);
+        XCTAssertTrue([viewer retireDisplaySourceForBackgroundPause:source]);
         XCTAssertNil(source.stateHandler);
         XCTAssertEqual(retirements, 1);
         XCTAssertFalse(viewer.requestedResume);
@@ -4252,10 +4252,13 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
         [UIColor.systemBlueColor setFill]; UIRectFill((CGRect){CGPointZero, size});
     }];
 }
-- (void)testMirrorReplacementPreservesViewportInEitherCallbackOrder {
+- (NSDictionary *)twoMonitorLayout {
     NSDictionary *right = @{@"id":@9, @"title":@"Display 2", @"x":@.5, @"y":@0, @"width":@.5, @"height":@1};
     NSDictionary *left = @{@"id":@5, @"title":@"Display 1", @"x":@0, @"y":@0, @"width":@.5, @"height":@1};
-    NSDictionary *layout = @{@"aspectRatio":@(3200.0/1200), @"views":@[left, right]};
+    return @{@"aspectRatio":@(3200.0/1200), @"views":@[left, right]};
+}
+- (void)testMirrorReplacementPreservesViewportInEitherCallbackOrder {
+    NSDictionary *layout = self.twoMonitorLayout, *right = [layout[@"views"] lastObject];
     UIImage *image = [self recoveryFrame:CGSizeMake(3200, 1200)];
     for (NSNumber *selected in @[@YES, @NO]) for (NSNumber *frameFirst in @[@YES, @NO]) {
         DesktopSizeSession *old = [DesktopSizeSession new], *next = [DesktopSizeSession new];
@@ -4288,6 +4291,139 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
         XCTAssertEqualWithAccuracy(canvas.zoomScale / canvas.minimumZoomScale, 3, .001);
         XCTAssertEqualWithAccuracy(viewer.viewportCenter.x, center.x, .002);
         [viewer stopViewer];
+    }
+}
+- (void)testMirrorReplacementSurvivesSecondBackgroundDuringHandshake {
+    for (NSNumber *endedBeforeForeground in @[@YES, @NO]) {
+        DesktopSizeSession *old = [DesktopSizeSession new], *opening = [DesktopSizeSession new], *next = [DesktopSizeSession new];
+        CompanionVNCViewer *viewer = [self connectedMirrorWithSession:old];
+        UIImage *image = [self recoveryFrame:CGSizeMake(3200, 1200)];
+        old.displayLayoutHandler(self.twoMonitorLayout); old.frameHandler(image); old.stateHandler(@"Connected", old.snapshot);
+        __block NSUInteger calls = 0, saves = 0;
+        __weak CompanionVNCViewer *weak = viewer;
+        viewer.desktopSizeSelectionHandler = ^(NSInteger preset) { saves++; };
+        viewer.connectHandler = ^(NSString *user, NSString *password, BOOL save) {
+            XCTAssertEqualObjects(password, @"transient");
+            calls++;
+            [weak prepareConnectionWithSession:calls == 1 ? opening : next];
+        };
+        [viewer background]; old.ended = YES; [viewer foregrounded];
+        XCTAssertEqual(viewer.session, opening);
+        XCTAssertFalse(opening.established);
+        void (^terminal)(NSString *, NSDictionary *) = opening.stateHandler;
+        [viewer background];
+        XCTAssertNil(opening.stateHandler);
+        void (^finish)(void) = ^{
+            opening.ended = YES;
+            terminal(@"Connection or handshake failed", @{@"failureStage":@0});
+        };
+        if (endedBeforeForeground.boolValue) finish();
+        XCTAssertEqual(calls, 1);
+        [viewer foregrounded];
+        if (!endedBeforeForeground.boolValue) finish();
+        XCTAssertEqual(calls, 2);
+        XCTAssertEqual(viewer.session, next);
+        XCTAssertNil([viewer valueForKey:@"lastConnectionFailure"]);
+        if (viewer.session == next) {
+            XCTAssertTrue(next.displayHandoffInputBlocked);
+            next.usable = YES; next.snapshot = self.physicalSnapshot;
+            next.displayLayoutHandler(self.twoMonitorLayout); next.frameHandler(image); next.stateHandler(@"Connected", next.snapshot);
+            XCTAssertFalse(next.displayHandoffInputBlocked);
+            XCTAssertEqual(saves, 0);
+        }
+        [viewer stopViewer];
+    }
+}
+- (void)drainMirrorCallbacks {
+    // A delivered frame may itself enqueue Connected.
+    XCTestExpectation *drained = [self expectationWithDescription:@"Mirror callbacks delivered"];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        dispatch_async(dispatch_get_main_queue(), ^{ [drained fulfill]; });
+    });
+    [self waitForExpectations:@[drained] timeout:2];
+}
+- (void)deliverMirrorImage:(CompanionVNCSession *)session client:(rfbClient *)client {
+    [session updatedX:0 y:0 width:client->width height:client->height];
+    [session setValue:@0 forKey:@"lastFrame"];
+    [session publishFrame:client];
+    [self drainMirrorCallbacks];
+}
+- (void)testMirrorCorrectionPreservesCatalogueWhenUnrequestedSelectionMatchesOldSize {
+    NSDictionary *all = self.fixture[@"physicalCatalogueRecovery"][@"all"];
+    NSDictionary *first = self.fixture[@"monitorLayouts"][@"first"];
+    CompanionVNCViewer *viewer = [CompanionVNCViewer new];
+    viewer.preventsAutomaticConnection = YES; [viewer loadViewIfNeeded];
+    [viewer setValue:@(CompanionVNCDisplayHandoffPhaseConnecting) forKeyPath:@"displayHandoff.phase"];
+    MirrorStartupSession *session = [MirrorStartupSession new];
+    [viewer prepareConnectionWithSession:session];
+    __block NSUInteger saves = 0;
+    viewer.desktopSizeSelectionHandler = ^(NSInteger preset) { saves++; };
+    int pair[2]; XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+    rfbClient *client = rfbGetClient(8, 3, 4); client->sock = pair[0];
+    client->width = [first[@"pixelWidth"] intValue]; client->height = [first[@"pixelHeight"] intValue];
+    [self startMirrorSession:session client:client];
+    XCTAssertTrue([session installDesktopReadService:client]);
+    for (NSDictionary *row in @[all, all, first]) [self deliverLayout:row session:session client:client peer:pair[1]];
+    [self deliverMirrorImage:session client:client];
+    XCTAssertEqual([session.desktopDisplayLayout[@"views"] count], 2);
+    XCTAssertEqualObjects(session.diagnosticCounters[@"layoutWidth"], @3200);
+    XCTAssertTrue(session.displayHandoffInputBlocked);
+    XCTAssertFalse([session tryClickX:1 y:1 mask:1]);
+    XCTAssertEqual(saves, 0);
+    [self queueFramebufferResizeOnPeer:pair[1] width:3200 height:1200 extendedScreenID:@0];
+    XCTAssertTrue([session handleServerMessage:client]);
+    XCTAssertEqual(client->width, 3200);
+    XCTAssertFalse(session.desktopFrameReady);
+    [self deliverMirrorImage:session client:client];
+    XCTAssertEqual([[viewer valueForKey:@"displayViews"] count], 2);
+    XCTAssertFalse(session.displayHandoffInputBlocked);
+    XCTAssertEqual(saves, 1);
+    [viewer stopViewer]; rfbClientCleanup(client); close(pair[1]);
+}
+- (void)testMirrorReplacementIgnoresObsoleteFrameUntilCorrectedImage {
+    // 2560 x 960 has the same aspect ratio as the corrected 3200 x 1200.
+    for (NSNumber *height in @[@1600, @960])
+    for (NSNumber *selected in @[@YES, @NO]) for (NSNumber *imageFirst in @[@YES, @NO]) {
+        DesktopSizeSession *old = [DesktopSizeSession new];
+        CompanionVNCViewer *viewer = [self connectedMirrorWithSession:old];
+        NSDictionary *layout = self.twoMonitorLayout;
+        old.displayLayoutHandler(layout); old.frameHandler([self recoveryFrame:CGSizeMake(3200, 1200)]);
+        old.stateHandler(@"Connected", old.snapshot);
+        if (selected.boolValue) [viewer selectDisplay:[layout[@"views"] lastObject]];
+        [viewer applyViewportRatio:3 center:CGPointMake(.7,.5)];
+        CGPoint center = viewer.viewportCenter;
+        UIImageView *display = [viewer valueForKey:@"image"];
+        UIImage *prior = display.image;
+        MirrorStartupSession *session = [MirrorStartupSession new];
+        __weak CompanionVNCViewer *weak = viewer;
+        viewer.connectHandler = ^(NSString *user, NSString *password, BOOL save) {
+            [weak prepareConnectionWithSession:session];
+        };
+        [viewer background]; old.ended = YES; [viewer foregrounded];
+        int pair[2]; XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+        rfbClient *client = rfbGetClient(8, 3, 4); client->sock = pair[0];
+        client->width = 2560; client->height = height.intValue;
+        [self startMirrorSession:session client:client];
+        XCTAssertTrue([session installDesktopReadService:client]);
+        if (imageFirst.boolValue) [self deliverMirrorImage:session client:client];
+        [self deliverLayout:self.fixture[@"physicalCatalogueRecovery"][@"all"] session:session client:client peer:pair[1]];
+        [self drainMirrorCallbacks];
+        if (!imageFirst.boolValue) [self deliverMirrorImage:session client:client];
+        [self queueFramebufferResizeOnPeer:pair[1] width:3200 height:1200 extendedScreenID:@0];
+        XCTAssertTrue([session handleServerMessage:client]);
+        [self drainMirrorCallbacks];
+        XCTAssertEqual(client->width, 3200);
+        XCTAssertTrue(session.displayHandoffInputBlocked);
+        XCTAssertTrue([[viewer valueForKey:@"restoreViewportPending"] boolValue]);
+        XCTAssertEqual(display.image, prior);
+        [self deliverMirrorImage:session client:client];
+        XCTAssertFalse([[viewer valueForKey:@"restoreViewportPending"] boolValue]);
+        XCTAssertFalse(session.displayHandoffInputBlocked);
+        XCTAssertEqualObjects([viewer valueForKey:@"selectedDisplay"][@"id"], selected.boolValue ? @9 : nil);
+        UIScrollView *canvas = [viewer valueForKey:@"canvas"];
+        XCTAssertEqualWithAccuracy(canvas.zoomScale / canvas.minimumZoomScale, 3, .001);
+        XCTAssertEqualWithAccuracy(viewer.viewportCenter.x, center.x, .002);
+        [viewer stopViewer]; rfbClientCleanup(client); close(pair[1]);
     }
 }
 - (void)testNativeMirrorResumeTransportFailureRetriesWithoutVirtualRelease {
@@ -4441,12 +4577,7 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     if (client->width == w && client->height == h) {
         [session updatedX:0 y:0 width:w height:h];
         [session publishFrame:client];
-        // First deliver the layout and frame, then the resulting Connected callback.
-        XCTestExpectation *drained = [self expectationWithDescription:@"Corrected image verified"];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            dispatch_async(dispatch_get_main_queue(), ^{ [drained fulfill]; });
-        });
-        [self waitForExpectations:@[drained] timeout:2];
+        [self drainMirrorCallbacks];
         XCTAssertEqual([[viewer valueForKey:@"displayViews"] count], 2);
         XCTAssertEqual([session.desktopDisplayLayout[@"views"] count], 2);
         NSArray *items = [viewer displayMenuSections].firstObject[@"items"];
