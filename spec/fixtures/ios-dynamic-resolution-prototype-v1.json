@@ -653,6 +653,15 @@
     "retainOneNumericFailureAcrossReconnect": true
   },
   "physicalCatalogueRecovery": {
+    "mirrorStartup": {
+      "initialWidth": 2560,
+      "initialHeight": 1600,
+      "correctedWidth": 3200,
+      "correctedHeight": 1200,
+      "savedDisplayID": 5,
+      "reportsBeforeCorrection": 2,
+      "reportsAfterCorrection": 0
+    },
     "all": {
       "bodyHex": "0005064002580c8004b0ffffffff000000040002000000000000000000000000000000000000000500000000025803200000000004b006400000000000000000000000000000000000000000000000000000000000000000000000000000000900000320025806400000064004b00c800000000000000000000000000000000000000000"
     },

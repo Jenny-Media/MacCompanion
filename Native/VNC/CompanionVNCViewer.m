@@ -102,7 +102,7 @@ static CGRect CompanionVNCNormalizedDisplayRect(NSDictionary *display) {
 @property CompanionVNCDisplayHandoffPhase phase;
 @property NSInteger targetPreset, previousPreset, fallbackFromPreset;
 @property CGSize fallbackPixels;
-@property BOOL fullRestart, automaticReturn;
+@property BOOL fullRestart, automaticReturn, resumingMirror;
 @property CGSize returnViewport;
 @property(nonatomic, copy) NSDictionary *monitorTarget;
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
@@ -899,7 +899,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     // can replace the desktop without a handoff or reopen it on fresh SSH.
     return !self.inputOnly && (self.checkingResume ||
         (self.recoveryPhase == CompanionVNCRecoveryPhaseReplacing &&
-         (!self.displayHandoff.active || self.displayHandoff.automaticReturn)));
+         (!self.displayHandoff.active || self.displayHandoff.automaticReturn || self.displayHandoff.resumingMirror)));
 }
 - (NSString *)connectionProgressMessage {
     if (self.resumingDesktop) return @"Resuming desktop…";
@@ -1121,7 +1121,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     // changes. Continue publishing freshness, but make one save decision.
     // A verified replacement publishes readiness without repeating the
     // original user's Keychain or Quick Connect save request.
-    __block BOOL deliveredReadiness = self.displayHandoff.automaticReturn;
+    __block BOOL deliveredReadiness = handoff.automaticReturn || handoff.resumingMirror;
     self.session.stateHandler = ^(NSString *state, NSDictionary *stats) {
         CompanionVNCViewer *strong = weak; if (!strong || !owner || strong.session != owner) return;
         strong.latestCounters = stats;
@@ -1902,6 +1902,16 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (void)reconnectAfterFailedResume {
     if (!self.foreground || self.exited || !self.checkingResume) return;
     [self advanceRecoveryTo:CompanionVNCRecoveryPhaseReplacing];
+    // A replacement Standard socket needs its own verified Mirror image.
+    // Leave retained sockets, Virtual Display and protected recovery alone.
+    if (!self.inputOnly && !self.displayHandoff.active && self.restoredDesktopSizePreset == 0
+        && ![self.session conformsToProtocol:@protocol(CompanionDesktopVideoSession)]) {
+        CompanionVNCDisplayHandoff *mirror = [CompanionVNCDisplayHandoff new];
+        mirror.monitorTarget = self.displayHandoff.monitorTarget;
+        mirror.resumingMirror = YES;
+        mirror.phase = CompanionVNCDisplayHandoffPhaseConnecting;
+        self.displayHandoff = mirror;
+    }
     // One replacement attempt. The Swift connection owner awaits retirement first.
     self.restoreViewportPending = YES; [self startResuming:YES];
 }
@@ -4465,7 +4475,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     }
 #endif
     self.session.displayHandoffInputBlocked = NO; self.statusGeneration++;
-    if (verified && !self.displayHandoff.fallbackFromPreset) [self retainDesktopSizePreset:target];
+    if (verified && !self.displayHandoff.fallbackFromPreset && !self.displayHandoff.resumingMirror) [self retainDesktopSizePreset:target];
     else if (CompanionVNCDesktopUsesDeviceSize((int)target) || self.displayHandoff.fallbackFromPreset) {
         [self discardRequestedDesktopSize:target];
         self.restoredDesktopSizePreset = self.displayHandoff.previousPreset;
@@ -4585,7 +4595,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self advanceRecoveryTo:CompanionVNCRecoveryPhaseReplacing];
     handoff.phase = CompanionVNCDisplayHandoffPhaseRetryScheduled; self.starting = YES;
     id<CompanionDesktopSession> owner = self.session; __weak CompanionVNCViewer *weak = self;
-    BOOL exhausted = handoff.automaticReturn || self.displayHandoff.recoveryAttempts >= 1;
+    BOOL exhausted = handoff.automaticReturn || handoff.resumingMirror || handoff.recoveryAttempts >= 1;
     dispatch_async(dispatch_get_main_queue(), ^{
         CompanionVNCViewer *strong = weak;
         if (!strong || strong.session != owner || strong.exited || strong.displayHandoff != handoff || !handoff.retryScheduled) return;

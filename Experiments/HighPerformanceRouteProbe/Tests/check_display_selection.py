@@ -80,8 +80,8 @@ final class Session {
     var lastPortAnnouncement: Data?
     var appleDisplayReconfigurationGeneration: Int?
     var alternateSize: AlternateSize?
-    let lastSentRemoteDisplaySize: Size? = Size()
-    let captureReport: Bool? = true
+    var lastSentRemoteDisplaySize: Size? = Size()
+    var captureReport: Bool? = true
 
     var firstRejection: RejectedStep?
     func rejected(_ step: RejectedStep) -> ProtectedControlEpoch {
@@ -304,6 +304,21 @@ func nativeSession(_ mirror: Bool) -> Session {
     return s
 }
 for mirror in [false, true] {
+    // A native layout can precede an unsolicited 2x report in either mode.
+    // Only an actual request makes a failed transition a replacement.
+    for requested in [false, true] {
+        let early = nativeSession(mirror)
+        early.captureReport = nil
+        early.lastSentRemoteDisplaySize = nil
+        try early.readLayout(headless)
+        if requested { early.request() }
+        do {
+            try early.accept(rules.virtual[0], virtual: true)
+            fatalError("Accepted an unbound virtual display")
+        } catch Session.ProtectedControlEpoch.invalid {}
+        precondition(early.firstRejection == (requested ? .replacement : .initialVirtualDouble))
+        precondition(!early.hasVirtualLayout && early.alternateSize == nil)
+    }
     let s = nativeSession(mirror)
     try s.readLayout(headless)
     try s.readLayout(headless)

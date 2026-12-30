@@ -549,6 +549,15 @@ a new complete image at the corrected size before admitting input.
 Selected-catalogue normalization, preauthentication, virtual and selected-ID
 headers cannot authorize this recovery. Keep the existing framebuffer byte bound.
 
+This applies equally to a new Standard Mirror owner replacing a lost
+background connection. Verify the replacement without changing the saved
+mode or monitor, admitting input early or adding a reconnect attempt.
+Retire the old image's readiness and presentation generation atomically
+with the change of framebuffer dimensions. Deliver the matching validated
+All Displays snapshot in the new generation before its first image, even
+when the server never repeats the layout. An unsolicited selected header
+cannot replace the full catalogue during startup correction.
+
 The sole owner stops old automatic delivery, reallocates at the validated bounds,
 retires pending input/presentation and requests a fresh complete baseline. Adopt
 the new full catalogue for subsequent selections. Input remains unavailable until

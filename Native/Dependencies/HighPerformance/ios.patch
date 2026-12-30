@@ -374,7 +374,7 @@ index 9c6f5af..1761983 100644
                      localBySSRC[ssrc] = context
                      newlyBound.append((ssrc, context))
 diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTransport/Session/TransportSession.swift
-index 7aa27d9..263c737 100644
+index 7aa27d9..a749d97 100644
 --- a/Sources/RFBTransport/Session/TransportSession.swift
 +++ b/Sources/RFBTransport/Session/TransportSession.swift
 @@ -304,6 +304,13 @@ public enum SessionEvent: Sendable {
@@ -1089,8 +1089,8 @@ index 7aa27d9..263c737 100644
 +              let size = lastSentRemoteDisplaySize, !size.hdr, captureReport != nil, doubleScale
 +        else {
 +            // Diagnose the exact ratio even when the native size limit rejects it.
++            if doubleScale && !sentAppleVirtualDisplay { throw rejected(.initialVirtualDouble) }
 +            guard !hasNativeLayout, !sentAppleVirtualDisplay else { throw rejected(.replacement) }
-+            if doubleScale { throw rejected(.initialVirtualDouble) }
 +            if word(2) == word(6), word(4) == word(8) {
 +                if long(14) == 3 { throw rejected(.initialVirtualFlags3) }
 +                if long(14) == 7 { throw rejected(.initialVirtualFlags7) }

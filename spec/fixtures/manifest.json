@@ -831,7 +831,7 @@
       "path": "ios-dynamic-resolution-prototype-v1.json",
       "kind": "client.iosDynamicResolutionPrototype.v1",
       "expect": "valid",
-      "canonicalSHA256": "65789439f6950dd3adaa392534cbe305300820b8050f503e14d64e690628f809"
+      "canonicalSHA256": "2390292294f9f7dd4995298f0d9673a686583b1f7ecfdc058892c7cef8f9c686"
     },
     {
       "path": "terminal-compatibility-v1.json",
@@ -849,7 +849,7 @@
       "path": "ios-hp-route-probe-v1.json",
       "kind": "experiment.iosHPRoute.v1",
       "expect": "valid",
-      "canonicalSHA256": "5cfc41e25a4ee60679d283540e4cb690b37de99e6b0bac57cae0588e2073e3cf"
+      "canonicalSHA256": "982b76612b142713001ec39df9992e1329a4cd14ee3d4ab92973a45e2595d9ac"
     },
     {
       "path": "ios-high-performance-v1.json",

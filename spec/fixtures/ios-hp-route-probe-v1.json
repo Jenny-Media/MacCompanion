@@ -1866,7 +1866,7 @@
         "outcome": "peer"
       }
     },
-    "packageSHA256": "8d0d7c0952649b76cfdda8700f24613abe45e1f420d01c8dcf2bc19b88ed7dac",
+    "packageSHA256": "39bcb1ac41e66e4375f158ccc9872c9407117eeebd43befd2fbdc4d1f6b5e01d",
     "initialProtection": "120000010001000100000001",
     "initialViewer": "2100003e0001000000020000000600000002000000000000001a0000000300000001b0000c03b0000000004000000000000000000000000000000000000000000000",
     "initialUpdate": "0a000001",
@@ -1938,7 +1938,7 @@
         ]
       }
     },
-    "patchSHA256": "e3f5e647970d7afa8af8034f7ad90d857463b45f30c0729181c1c22c46990dae",
+    "patchSHA256": "61688d74f5ae1207753ef859121def0951bba3f4201167eee04fde901d3ebc20",
     "picture": {
       "width": 2560,
       "height": 1600,

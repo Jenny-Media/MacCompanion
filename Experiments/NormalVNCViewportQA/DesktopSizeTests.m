@@ -25,6 +25,7 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
 - (BOOL)registerSocket:(int)socket;
 - (BOOL)expireVirtualStartupIfNeededLocked:(double)now;
 - (BOOL)allocate:(rfbClient *)client;
+- (BOOL)resetBaseline:(rfbClient *)client continuingSizeCorrection:(BOOL)continuing;
 - (BOOL)installDesktopReadService:(rfbClient *)client;
 - (BOOL)servicePendingInput:(rfbClient *)client;
 - (void)processConnectedClient:(rfbClient *)client;
@@ -47,10 +48,15 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
 // Exercise the real connection reset, then supply an authenticated socket
 // pair in place of the asynchronous login.
 @interface MirrorStartupSession : CompanionVNCSession
+@property(nonatomic, copy) void (^beforeCoverageReset)(void);
 @end
 @implementation MirrorStartupSession
 - (void)runSocket:(int)socket addresses:(NSArray<NSString *> *)addresses port:(NSInteger)port
              user:(NSString *)user password:(NSString *)password {}
+- (BOOL)resetBaseline:(rfbClient *)client continuingSizeCorrection:(BOOL)continuing {
+    if (self.beforeCoverageReset) self.beforeCoverageReset();
+    return [super resetBaseline:client continuingSizeCorrection:continuing];
+}
 @end
 @interface CompanionVNCControls (DesktopMenuTesting)
 - (void)open;
@@ -4079,11 +4085,14 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
 - (CompanionVNCSession *)startBlockedMirror:(rfbClient *)client {
     CompanionVNCSession *session = [MirrorStartupSession new];
     session.displayHandoffInputBlocked = YES;
+    [self startMirrorSession:session client:client];
+    return session;
+}
+- (void)startMirrorSession:(CompanionVNCSession *)session client:(rfbClient *)client {
     [session connectSocket:client->sock username:@"test" password:@"test"];
     [session configureClient:client]; XCTAssertTrue([session allocate:client]);
     for (NSString *key in @[@"established", @"inputReady", @"appleGestureServer"])
         [session setValue:@YES forKey:key];
-    return session;
 }
 - (void)testHeadlessMirrorDoesNotMovePointerBeforeFirstImage {
     for (NSDictionary *native in self.headlessLayouts) {
@@ -4167,6 +4176,131 @@ static rfbBool RejectMetricRead(rfbClient *client) { (void)client; return FALSE;
     session.displayHandoffInputBlocked = NO;
     XCTAssertTrue([session tryClickX:1 y:1 mask:1]);
     [session finish:@"Disconnected"]; rfbClientCleanup(client); close(pair[1]);
+}
+- (void)testMirrorCorrectionRetiresReadinessBeforePublishingNewDimensions {
+    int pair[2]; XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+    rfbClient *client = rfbGetClient(8, 3, 4);
+    client->sock = pair[0]; client->width = 2560; client->height = 1600;
+    MirrorStartupSession *session = (MirrorStartupSession *)[self startBlockedMirror:client];
+    XCTAssertTrue([session installDesktopReadService:client]);
+    [self presentFullImage:@"Old image before layout" session:session client:client];
+    NSDictionary *native = self.fixture[@"headlessDesktop"];
+    [self deliverLayout:native session:session client:client peer:pair[1]];
+    NSUInteger oldEpoch = [[session valueForKey:@"presentationEpoch"] unsignedIntegerValue];
+    __block BOOL checked = NO;
+    __weak MirrorStartupSession *weak = session;
+    // Observe exactly the state available to a queued Connected callback.
+    session.beforeCoverageReset = ^{
+        checked = YES;
+        XCTAssertEqualObjects(weak.diagnosticCounters[@"framebufferWidth"], native[@"pixelWidth"]);
+        XCTAssertGreaterThan([[weak valueForKey:@"presentationEpoch"] unsignedIntegerValue], oldEpoch);
+        XCTAssertFalse(weak.desktopFrameReady);
+        XCTAssertTrue(weak.displayHandoffInputBlocked);
+        XCTAssertFalse([weak tryClickX:30 y:40 mask:1]);
+    };
+    [self queueFramebufferResizeOnPeer:pair[1] width:[native[@"pixelWidth"] intValue]
+                               height:[native[@"pixelHeight"] intValue] extendedScreenID:@0];
+    XCTAssertTrue([session handleServerMessage:client]);
+    XCTAssertTrue(checked);
+    XCTAssertFalse(session.desktopFrameReady);
+    [self presentFullImage:@"New Mirror image" session:session client:client];
+    [session finish:@"Disconnected"]; rfbClientCleanup(client); close(pair[1]);
+}
+- (void)testMirrorCorrectionRejectsUnrequestedSelectedHeader {
+    int pair[2]; XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+    rfbClient *client = rfbGetClient(8, 3, 4);
+    client->sock = pair[0]; client->width = 3200; client->height = 1200;
+    CompanionVNCSession *session = [self startBlockedMirror:client];
+    XCTAssertTrue([session installDesktopReadService:client]);
+    [self deliverLayout:self.fixture[@"physicalCatalogueRecovery"][@"all"] session:session client:client peer:pair[1]];
+    NSDictionary *all = session.desktopDisplayLayout;
+    XCTAssertEqual([all[@"views"] count], 2);
+    [self deliverLayout:self.fixture[@"monitorLayouts"][@"first"] session:session client:client peer:pair[1]];
+    [self queueFramebufferResizeOnPeer:pair[1] width:1600 height:1200 extendedScreenID:@0];
+    XCTAssertTrue([session handleServerMessage:client]);
+    XCTAssertEqual(client->width, 3200);
+    XCTAssertEqualObjects(session.desktopDisplayLayout, all);
+    [session updatedX:0 y:0 width:1600 height:1200];
+    [session publishFrame:client];
+    XCTAssertFalse([[session valueForKey:@"framePending"] boolValue]);
+    XCTAssertFalse([session tryClickX:1 y:1 mask:1]);
+    [session finish:@"Disconnected"]; rfbClientCleanup(client); close(pair[1]);
+}
+- (void)testMirrorCorrectionRestoresSavedMonitorWithoutAnotherReport {
+    for (NSNumber *screenID in self.fixture[@"headlessDesktop"][@"mirrorCorrectionScreenIDs"])
+        [self checkMirrorViewerCorrection:screenID resume:NO];
+}
+- (void)testMirrorForegroundReplacementVerifiesCorrectedImageWithoutSaving {
+    [self checkMirrorViewerCorrection:@0 resume:YES];
+}
+- (void)checkMirrorViewerCorrection:(NSNumber *)screenID resume:(BOOL)resume {
+    NSDictionary *catalogue = self.fixture[@"physicalCatalogueRecovery"];
+    NSDictionary *policy = catalogue[@"mirrorStartup"];
+    CompanionVNCViewer *viewer = [CompanionVNCViewer new];
+    viewer.preventsAutomaticConnection = YES;
+    [viewer loadViewIfNeeded]; [viewer setValue:@YES forKey:@"foreground"];
+    MirrorStartupSession *session = [MirrorStartupSession new];
+    __block NSUInteger attempts = 0, saves = 0;
+    viewer.desktopSizeSelectionHandler = ^(NSInteger preset) { saves++; };
+    if (resume) {
+        [viewer setValue:@(CompanionVNCDisplayHandoffPhaseCompleted) forKeyPath:@"displayHandoff.phase"];
+        MirrorStartupSession *old = [MirrorStartupSession new];
+        [viewer prepareConnectionWithSession:old];
+        for (NSString *key in @[@"running", @"established", @"inputReady", @"baselinePresented"])
+            [old setValue:@YES forKey:key];
+        id<DesktopLoginRecoveryTesting> login = [viewer valueForKey:@"credentialState"];
+        [login editWithUsername:@"synthetic" password:@"transient" remember:NO]; [login beginLogin]; [login authenticated];
+        __weak CompanionVNCViewer *weak = viewer;
+        viewer.connectHandler = ^(NSString *name, NSString *password, BOOL remember) {
+            attempts++; [weak prepareConnectionWithSession:session];
+        };
+        [viewer background];
+        [old setValue:@NO forKey:@"running"]; [old setValue:@NO forKey:@"established"];
+        [viewer foregrounded];
+        XCTAssertEqual(attempts, 1);
+        XCTAssertEqual(viewer.session, session);
+    } else {
+        [viewer setValue:@(CompanionVNCDisplayHandoffPhaseConnecting) forKeyPath:@"displayHandoff.phase"];
+        viewer.restoredDisplayID = policy[@"savedDisplayID"];
+        [viewer prepareConnectionWithSession:session];
+    }
+    XCTAssertTrue(session.displayHandoffInputBlocked);
+    int pair[2]; XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+    rfbClient *client = rfbGetClient(8, 3, 4); client->sock = pair[0];
+    client->width = [policy[@"initialWidth"] intValue]; client->height = [policy[@"initialHeight"] intValue];
+    [self startMirrorSession:session client:client];
+    XCTAssertTrue([session installDesktopReadService:client]);
+    // Keep the old layout callbacks queued across the correction.
+    for (int i = 0; i < [policy[@"reportsBeforeCorrection"] intValue]; i++)
+        [self deliverLayout:catalogue[@"all"] session:session client:client peer:pair[1]];
+    int w = [policy[@"correctedWidth"] intValue], h = [policy[@"correctedHeight"] intValue];
+    [self queueFramebufferResizeOnPeer:pair[1] width:w height:h extendedScreenID:screenID];
+    XCTAssertTrue([session handleServerMessage:client]);
+    XCTAssertEqual(client->width, w); XCTAssertEqual(client->height, h);
+    XCTAssertEqualObjects(policy[@"reportsAfterCorrection"], @0);
+    XCTAssertFalse(session.desktopFrameReady);
+    XCTAssertFalse([session tryClickX:1 y:1 mask:1]);
+    if (client->width == w && client->height == h) {
+        [session updatedX:0 y:0 width:w height:h];
+        [session publishFrame:client];
+        // First deliver the layout and frame, then the resulting Connected callback.
+        XCTestExpectation *drained = [self expectationWithDescription:@"Corrected image verified"];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            dispatch_async(dispatch_get_main_queue(), ^{ [drained fulfill]; });
+        });
+        [self waitForExpectations:@[drained] timeout:2];
+        XCTAssertEqual([[viewer valueForKey:@"displayViews"] count], 2);
+        XCTAssertFalse(session.displayHandoffInputBlocked);
+        if (resume) {
+            XCTAssertEqual(attempts, 1); XCTAssertEqual(saves, 0);
+            XCTAssertTrue(session.desktopFrameReady);
+            XCTAssertTrue([session tryClickX:w-1 y:0 mask:1]);
+        } else {
+            XCTAssertEqualObjects([viewer valueForKey:@"pendingStreamDisplayID"], policy[@"savedDisplayID"]);
+            XCTAssertNil(viewer.restoredDisplayID);
+        }
+    }
+    [viewer stopViewer]; rfbClientCleanup(client); close(pair[1]);
 }
 - (void)testVirtualStartupSameSizeModeFlipRequiresFreshVirtualPixelsBeforeOriginalDeadline {
     NSDictionary *physical = self.fixture[@"layoutCases"][0], *virtual = self.fixture[@"layoutCases"][1];

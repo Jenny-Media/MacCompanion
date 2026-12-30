@@ -1418,7 +1418,10 @@ current attempt on the existing recovery screen. For stage 149, distinguish
 unsupported flags, display sequencing, the original desktop and a rejected
 replacement. For an unexpected initial virtual desktop, distinguish the
 known extra flag combinations at 1×, an unrequested 2× layout and other
-scaling. For these failure labels only, compare the exact point and pixel
+scaling. A 2× virtual report before a virtual request was sent is still
+unrequested after a native layout, including in Mirror. Only a sent
+request can make that report a rejected replacement.
+For these failure labels only, compare the exact point and pixel
 ratios independently of the native size limit. An oversized layout remains
 ineligible. Use only fixed local labels on the failure card and in its summary.
 These observations do not change layout acceptance, fallback or cleanup.
