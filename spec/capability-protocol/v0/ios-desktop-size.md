@@ -136,7 +136,10 @@ fixed preset. Older saved fixed presets without dimensions use their normal
 preset geometry. A verified device-size preset with unknown dimensions uses
 Balanced. Preserve the remembered preference and report the effective size after
 the fallback frame. Pending resize dimensions do not change the verified size
-used for fallback or rotation shortcuts. While a borrowed Files transfer is
+used for fallback or rotation shortcuts. When a Standard background connection
+is lost, recover a verified fallback at its working size even if the remembered
+preference is Mirror. Preserve that preference across the replacement.
+While a borrowed Files transfer is
 active, close the failed desktop stream's forwarded channel and keep the shared
 SSH connection available to Files. Offer the working-size retry after the
 transfer finishes when verification failed, using the existing bounded session
@@ -202,6 +205,24 @@ within the same operation. Initial saved Mirror with an unexpected virtual layou
 uses that same bounded recovery once. No network/login retry, general reconnect
 loop, helper, UDP negotiation, new wire packet or host process control is added.
 Another connection can reset the host's idle exit timer; do not infer its source.
+
+For Standard, a single complete v5 record with flags exactly 1 or 5, coincident
+full zero-origin point and pixel rectangles at 1× and native Mirror size
+bounds describes a headless native desktop. Apply the same framebuffer
+match and fresh-image requirements as for a physical desktop. Mirror must
+not wait for its release. Virtual Display still requests its own preset,
+and this 1× layout cannot confirm it. Existing 2× virtual desktops keep
+their normal reuse and release behavior. Trackpad & Keyboard retains its
+input-only initialization and never requests a virtual display.
+
+When a known desktop changes between native and virtual, retire its pixel
+coverage and queued frames even if the display ID and backing rectangle
+are unchanged. This includes Mirror before any resize request. Require a
+complete new image before admitting input. Repeated reports of the same
+desktop preserve partial coverage. For both Mirror and Virtual Display,
+a fresh connection whose input has remained blocked must not send a
+pointer release on a layout change. Once input has been admitted, preserve
+the usual release of held input even if a later handoff blocks it again.
 
 The independent native handoff gate blocks all user input while receiving frames.
 A fresh Virtual Display connection to a verified Apple Screen Sharing protocol
@@ -519,8 +540,54 @@ physical catalogue without a standard DesktopSize rectangle. When there is no
 pending or awaiting explicit operation, accept its backing dimensions only if an
 ordinary validated version-5 body identifies All Displays with current ID
 UINT32_MAX, is nonvirtual, and follows this owner's validated physical catalogue.
+The previous layout must match the current framebuffer dimensions in every
+mode, including Mirror. Repeating an initial mismatched report cannot
+establish that match. A separate framebuffer size correction can establish it.
+On a fresh, authenticated Standard Apple Mirror connection with input
+continuously blocked, allow an explicit ExtendedDesktopSize correction
+with screen ID zero when its size differs from the framebuffer and exactly
+matches a validated physical or headless native layout within the framebuffer
+limit. No desktop operation may be pending or have been requested. Require
+a new complete image at the corrected size before admitting input.
 Selected-catalogue normalization, preauthentication, virtual and selected-ID
 headers cannot authorize this recovery. Keep the existing framebuffer byte bound.
+
+This applies equally to a new Standard Mirror owner replacing a lost
+background connection. Verify the replacement without changing the saved
+mode or monitor, admitting input early or adding a reconnect attempt.
+Preserve the cached viewport under the ordinary foreground restoration rules.
+An interim image at the obsolete framebuffer size must not consume that
+viewport or make a later matching image wait for another layout report.
+This applies to both a selected monitor and All Displays. If the viewer
+backgrounds again during the replacement handshake, retire that owner
+without treating its intentional stop as a login failure. The next
+foreground transition keeps its ordinary single replacement attempt.
+A failed native resume alone does not require a virtual display release delay.
+Retire the old image's readiness and presentation generation atomically
+with the change of framebuffer dimensions. Deliver the matching validated
+All Displays snapshot in the new generation before its first image, even
+when the server never repeats the layout. An unsolicited selected header
+cannot replace the full catalogue or invalidate its pending correction,
+even if the selected dimensions match the obsolete framebuffer.
+Classify a report before changing the active layout, coverage or presentation
+epoch. Once a full native catalogue is in effect, a native selected-stream
+report without a monitor selection is diagnostic only. This holds before
+and after a size correction, while the full image is arriving, after input
+opens and while preparing a Standard Virtual Display from that catalogue.
+It cannot restart a timer, move the viewport or retire partial pixels.
+Keep handling explicit monitor choices, full catalogue changes, invalid
+layouts and native/virtual transitions under their existing rules.
+Repeated identical layout callbacks must preserve a restored crop and zoom.
+During an input-blocked Standard Mirror startup or reconnect, a classic
+NewFBSize that repeats both the framebuffer size and the validated native
+catalogue size is a no-op. Preserve the queued layout, partial image and
+verification deadline, including immediately after a real size correction.
+The repeat cannot verify a frame or open input. If the framebuffer must be
+reallocated, deliver the matching native layout in the new presentation
+generation before its first image.
+An ordinary physical catalogue with header current ID zero also retains its
+monitor choices after a matching classic NewFBSize or independently accepted
+nonzero-screen-ID correction. It cannot authorize a screen ID zero resize.
 
 The sole owner stops old automatic delivery, reallocates at the validated bounds,
 retires pending input/presentation and requests a fresh complete baseline. Adopt

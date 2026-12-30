@@ -351,7 +351,7 @@ import UIKit
 
     private func failed() {
         guard phase == .pending, let owner = expected as? DesktopProtectedSession else { return }
-        let stage = metrics?.failureStage(rejection: owner.startup.rejectedStep) ?? 0
+        let counters = metrics?.failureCounters(rejection: owner.startup.rejectedStep) ?? ["failureStage": 0]
         metrics?.finish(.protectedSetup)
         cancel()
         owner.stop()
@@ -359,7 +359,7 @@ import UIKit
             guard let owner else { return }
             await owner.stopDrain?.value
             guard let viewer, viewer.session === owner, ownsConnection() else { return }
-            owner.stateHandler?("Disconnected", ["failureStage": stage])
+            owner.stateHandler?("Disconnected", counters)
         }
     }
 

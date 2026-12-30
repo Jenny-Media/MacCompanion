@@ -225,8 +225,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCRecoveryPhase) {
 - (void)background;
 - (void)becameInactive;
 - (void)backgroundWithCompletion:(nullable void (^)(void))completion;
-/// Retire the current virtual source while backgrounded, before a resize was admitted.
-- (BOOL)retireVirtualSourceForBackgroundPause:(id<CompanionDesktopSession>)owner;
+/// Retire an interrupted Mirror replacement or a virtual source before a resize was admitted.
+- (BOOL)retireDisplaySourceForBackgroundPause:(id<CompanionDesktopSession>)owner;
 - (void)foregrounded;
 @end
 NS_ASSUME_NONNULL_END

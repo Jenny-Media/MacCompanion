@@ -13,6 +13,35 @@ fixture = json.loads((ROOT / 'spec/fixtures' / entry['path']).read_text())
 canonical = json.dumps(fixture, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
 assert hashlib.sha256(canonical).hexdigest() == entry['canonicalSHA256']
 checks = []
+native = fixture['headlessDesktop']
+raw = ','.join(str(x) for x in bytes.fromhex(native['bodyHex']))
+prior = ','.join(str(x) for x in bytes.fromhex(native['sameSizeVirtualBodyHex']))
+combined = ','.join(str(x) for x in bytes.fromhex(native['combinedBodyHex']))
+checks.extend([
+    f'uint8_t native[]={{{raw}}}; CompanionVNCDisplayLayout headless;',
+    'assert(CompanionVNCDecodeDisplayLayout(native,sizeof(native),&headless));',
+    f'assert(headless.width=={native["pixelWidth"]} && headless.height=={native["pixelHeight"]});',
+    'assert(CompanionVNCIsHeadlessDesktop(native,sizeof(native)));',
+    f'uint8_t combined[]={{{combined}}};',
+    'assert(CompanionVNCBE32(combined+14)==5 && CompanionVNCIsHeadlessDesktop(combined,sizeof(combined)));',
+    'for (int flags=0;flags<16;flags++) { combined[17]=(uint8_t)flags;'
+    ' assert(CompanionVNCIsHeadlessDesktop(combined,sizeof(combined))==(flags==1 || flags==5)); }',
+    f'uint8_t prior[]={{{prior}}}; CompanionVNCDisplayLayout virtualLayout;',
+    'assert(CompanionVNCDecodeDisplayLayout(prior,sizeof(prior),&virtualLayout));',
+    'assert(!CompanionVNCIsHeadlessDesktop(prior,sizeof(prior)));',
+    'assert(CompanionVNCBE32(prior+14)==1 && CompanionVNCBE16(prior+2)*2==headless.width && CompanionVNCBE16(prior+4)*2==headless.height);',
+    'prior[17]=5; assert(!CompanionVNCIsHeadlessDesktop(prior,sizeof(prior)));',
+    'assert(virtualLayout.width==headless.width && virtualLayout.height==headless.height && virtualLayout.count==1);',
+    'assert(!memcmp(virtualLayout.displays,headless.displays,sizeof(CompanionVNCDisplay)));',
+    'for(size_t n=0;n<sizeof(native);n++) assert(!CompanionVNCIsHeadlessDesktop(native,n));',
+    'assert(!CompanionVNCIsHeadlessDesktop(native,sizeof(native)+1));',
+    'assert(!CompanionVNCIsHeadlessDesktop(NULL,sizeof(native)));',
+    'for(size_t i=0;i<sizeof(native);i++) { if ((i>=10 && i<14) || (i>=20 && i<40) || i>=56) continue;'
+    ' native[i]^=8; assert(!CompanionVNCIsHeadlessDesktop(native,sizeof(native))); native[i]^=8; }',
+])
+for row in fixture['layoutCases']:
+    raw = ','.join(str(x) for x in bytes.fromhex(row['bodyHex']))
+    checks.append(f'{{ uint8_t other[]={{{raw}}}; assert(!CompanionVNCIsHeadlessDesktop(other,sizeof(other))); }}')
 for row in fixture['packetCases'] + fixture['landscapePresets']:
     expected = ','.join(str(x) for x in bytes.fromhex(row['hex']))
     w, h = row['points']

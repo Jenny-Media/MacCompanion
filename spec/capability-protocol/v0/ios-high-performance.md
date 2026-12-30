@@ -690,7 +690,27 @@ presentation requirement. No receiver can subsequently bind to that
 initial capture. Require separate evidence of the requested host layout,
 source mapping and current media generation before decoding it.
 
-### Initial physical layout for both display modes
+### Initial native layout for both display modes
+
+The initial desktop can also be the Mac's headless backing display. macOS
+can mark that desktop virtual even when no viewer has requested a display.
+Accept it as a native baseline only in generation one before any display
+request, with flags exactly 1 or 5, one complete v5 record, full zero-origin
+point and pixel rectangles, equal point and pixel extents (1×), and an
+exact ServerInit match within the native Mirror size limits. Require the
+usual protected control and media checks. The additional flag 4 can be set
+when macOS combines displays even on a single headless desktop. Flags 3
+and 7 remain ineligible. A repeat cannot change between
+physical and headless. Do not infer hardware presence or display ownership
+from an ID, persist this classification, or treat a 2× virtual layout as
+a native baseline.
+
+Mirror can bind this native 1× source without creating or releasing a
+display. Virtual Display keeps it covered until the normal requested 2×
+replacement, fresh media exchange and source are verified. The baseline
+cannot acknowledge a request or resize, even at matching pixel dimensions.
+The initial physical layout requirements below include this narrowly
+defined headless case wherever the original capture is required.
 
 Before any virtual request, a protected v5 physical layout matching
 ServerInit can describe 1–16 monitors. A two-monitor physical body may
@@ -786,7 +806,7 @@ wake and still requires a clean control boundary and media shutdown.
 
 For the first virtual display only, permit a transition on the original
 protected control stream. Require the first media exchange to finish, a
-valid initial physical layout in protected version 5 DisplayInfo2, and one
+valid initial native layout in protected version 5 DisplayInfo2, and one
 staged display request. An outbound size or a local resize event cannot
 confirm the host. Require the virtual flag in a subsequent protected
 DisplayInfo2. The single-display High Performance path ignores both
@@ -798,6 +818,14 @@ Require exactly one complete record, zero origin, matching point dimensions,
 matching 2× pixel dimensions and both full rectangles. Reject a lock or
 login screen, a partial record, ambiguity or a later change. A repeated
 identical report does not create an additional display or restart a timer.
+
+While awaiting the first requested virtual layout, an identical repeat
+of the validated single native display is an observation only. Require
+the original flags, point and pixel extents, both complete rectangles,
+the original media generation and its accepted answer. Ignore display IDs
+as above. This repeat cannot acknowledge a request, restart a deadline,
+release video, or change the target. Reject a changed original, a repeat
+after the replacement layout, or a report from a different generation.
 
 The restricted profile accepts one pending media negotiation at a time
 on the same verified control key and connected UDP port pair. Require
@@ -1394,6 +1422,18 @@ Sharing setup errors distinct from failures opening SSH. These labels
 never authorize a retry, a trust change or a fallback.
 Use only fixed eligibility reasons, aggregate stages and timings in a local
 development console. The trial may show a fixed failure reason for the
-current attempt on the existing recovery screen. Do not store diagnostics
+current attempt on the existing recovery screen. For stage 149, distinguish
+unsupported flags, display sequencing, the original desktop and a rejected
+replacement. For an unexpected initial virtual desktop, distinguish the
+known extra flag combinations at 1×, an unrequested 2× layout and other
+scaling. A 2× virtual report before a virtual request was sent is still
+unrequested after a native layout, including in Mirror. Keep the 1× flags
+and scale diagnostics for later unsolicited reports too. Only a sent
+request can make a report a rejected replacement.
+For these failure labels only, compare the exact point and pixel
+ratios independently of the native size limit. An oversized layout remains
+ineligible. Use only fixed local labels on the failure card and in its summary.
+These observations do not change layout acceptance, fallback or cleanup.
+Do not store diagnostics
 on the device or display remote error text. Brightness has no role in admission or teardown.
 No production admission, release flag or persistent choice follows.

@@ -14,6 +14,19 @@ static inline uint16_t CompanionVNCBE16(const uint8_t *p) { return (uint16_t)((p
 static inline uint32_t CompanionVNCBE32(const uint8_t *p) {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
 }
+// A headless Mac can flag its native 1x desktop as virtual before any
+// viewer has created a display. It must never prove a requested 2x resize.
+static inline bool CompanionVNCIsHeadlessDesktop(const uint8_t *p, size_t n) {
+    if (!p || n != 76 || CompanionVNCBE16(p) != 5 || CompanionVNCBE16(p + 18) != 1) return false;
+    // A combined desktop can carry flag 4 even with just one backing display.
+    uint32_t flags = CompanionVNCBE32(p + 14);
+    if (flags != 1 && flags != 5) return false;
+    uint16_t w = CompanionVNCBE16(p + 6), h = CompanionVNCBE16(p + 8);
+    return w && h && !(w % 2) && !(h % 2) && w <= 5120 && h <= 5120 && (uint32_t)w * h <= 5120 * 2880
+        && CompanionVNCBE16(p + 2) == w && CompanionVNCBE16(p + 4) == h
+        && CompanionVNCBE32(p + 40) == 0 && CompanionVNCBE16(p + 44) == h && CompanionVNCBE16(p + 46) == w
+        && CompanionVNCBE32(p + 48) == 0 && CompanionVNCBE16(p + 52) == h && CompanionVNCBE16(p + 54) == w;
+}
 // Apple 1105 body, excluding the uint16 length prefix. Publish atomically only
 // after every record passes; an unknown revision must never create guessed crops.
 static inline bool CompanionVNCDecodeDisplayLayout(const uint8_t *p, size_t n, CompanionVNCDisplayLayout *out) {
