@@ -318,6 +318,20 @@ for mirror in [false, true] {
         } catch Session.ProtectedControlEpoch.invalid {}
         precondition(early.firstRejection == (requested ? .replacement : .initialVirtualDouble))
         precondition(!early.hasVirtualLayout && early.alternateSize == nil)
+
+        for (flags, reason) in [(UInt8(3), Session.RejectedStep.initialVirtualFlags3), (7, .initialVirtualFlags7)] {
+            let repeated = nativeSession(mirror)
+            repeated.captureReport = nil
+            repeated.lastSentRemoteDisplaySize = nil
+            try repeated.readLayout(headless)
+            if requested { repeated.request() }
+            var report = headless
+            report[18+17] = flags
+            do { try repeated.readLayout(report); fatalError("Accepted unexpected 1x flags") }
+            catch Session.ProtectedControlEpoch.invalid {}
+            precondition(repeated.firstRejection == (requested ? .replacement : reason))
+            precondition(!repeated.hasVirtualLayout && repeated.alternateSize == nil)
+        }
     }
     let s = nativeSession(mirror)
     try s.readLayout(headless)
@@ -384,7 +398,7 @@ for mirror in [false, true] {
         precondition(bad.firstRejection == reason && !bad.hasBaseline && !bad.hasVirtualLayout && bad.alternateSize == nil)
     }
 }
-print("Headless flags \(headless[18+17]): native Mirror, covered virtual transition, 26 invalid and 10 oversized cases passed.")
+print("Headless flags \(headless[18+17]): native Mirror, covered virtual transition, 34 invalid and 10 oversized cases passed.")
 let selections = URL(fileURLWithPath: CommandLine.arguments[4])
 let cases = try FileManager.default.contentsOfDirectory(at: selections, includingPropertiesForKeys: nil)
 precondition(cases.count == 5)

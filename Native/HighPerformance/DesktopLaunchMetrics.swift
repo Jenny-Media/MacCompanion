@@ -33,10 +33,10 @@ enum DesktopDisplayFailure: Int, CaseIterable {
         case .missingOriginal: "149-M · The original desktop size was unavailable."
         case .changedOriginal: "149-C · The original desktop changed between physical and virtual."
         case .originalState: "149-O · The original desktop was reported after the session changed."
-        case .initialFlags3: "149-H3 · The initial 1× desktop had unexpected display flags."
-        case .initialFlags7: "149-H7 · The initial 1× desktop had unexpected display flags."
+        case .initialFlags3: "149-H3 · The Mac reported unexpected flags for a 1× desktop."
+        case .initialFlags7: "149-H7 · The Mac reported unexpected flags for a 1× desktop."
         case .initialDouble: "149-D · The Mac reported a 2× virtual display before one was requested."
-        case .initialScale: "149-X · The initial virtual desktop had an unsupported size or scale."
+        case .initialScale: "149-X · The Mac reported an unsupported virtual desktop size or scale."
         case .replacement: "149-V · The virtual display didn’t match the requested transition."
         }
     }

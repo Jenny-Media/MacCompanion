@@ -117,6 +117,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCInputAdmission) {
     CompanionVNCDisplayLayout _desktopCatalogueLayout;
     NSDictionary *_desktopCatalogue;
     NSDictionary *_mirrorStartupLayout;
+    BOOL _mirrorStartupAllowsZeroScreenID;
     BOOL _desktopResizeLayoutSeen, _desktopResizeLateEligible, _desktopResizeRequestWritten, _desktopResizeInterrupted, _desktopResizeVerificationFailed;
     NSUInteger _desktopResizeLayoutProbes, _desktopResizeLayoutsAtWrite, _physicalLayoutAdoptions, _selectionDeliveryPreserved;
     double _desktopResizeStarted, _desktopResizeLayoutMS, _desktopResizeCompleteMS;
@@ -387,7 +388,7 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
         && (!sameFramebuffer || (_coverageLayout.count == 1 && !_baselinePresented));
     // Apple may use screen ID zero for the explicit size correction. A
     // repeated catalogue alone still cannot resize a Mirror framebuffer.
-    BOOL correctsMirror = [self correctsMirrorStartupLockedWidth:width height:height];
+    BOOL correctsMirror = _mirrorStartupAllowsZeroScreenID && [self correctsMirrorStartupLockedWidth:width height:height];
     [_lock unlock];
     return probing || matchesVirtualStartup || repeatsObsoleteSize || correctsMirror;
 }
@@ -2038,7 +2039,8 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     // mismatched startup metadata cannot establish that match, even in Mirror.
     BOOL previousPhysicalCatalogue = _coverageLayoutValid && _desktopCatalogueLayout.count > 0 && !_desktopResizeVirtualLayout
         && _coverageLayout.width == _framebufferWidth && _coverageLayout.height == _framebufferHeight;
-    BOOL nativeAllDisplays = parsed && !selectedCatalogue && !probeNewVirtual && CompanionVNCBE32(p + 10) == UINT32_MAX;
+    BOOL nativeLayout = parsed && !selectedCatalogue && !probeNewVirtual;
+    BOOL nativeAllDisplays = nativeLayout && CompanionVNCBE32(p + 10) == UINT32_MAX;
     BOOL physicalCatalogueRecovery = nativeAllDisplays && previousPhysicalCatalogue
         && _running && _established && _appleGestureServer && !_inputOnly && !_paused && !_stopping
         && !_desktopResizePending && !_desktopResizeAwaiting && (!_desktopResizeSelection || _desktopResizeDisplayID == 0);
@@ -2160,8 +2162,15 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
     [self report:@"Connected"];
     [_lock lock]; NSInteger generation = _generation; NSUInteger epoch = _presentationEpoch;
     BOOL startupMirror = _inputBlockedSinceStartup && !_prioritizeVirtualDisplayHandoff && !_desktopResizeRequests;
-    if (startupMirror && nativeAllDisplays) _mirrorStartupLayout = layout;
-    BOOL unsolicitedSelection = startupMirror && parsed && !probeNewVirtual && !nativeAllDisplays
+    // The Apple current ID and the screen ID in ExtendedDesktopSize are independent.
+    // A zero-current-ID catalogue can follow a separately authorized size change,
+    // but only an explicit All Displays report can authorize screen ID zero.
+    BOOL nativeCatalogue = nativeAllDisplays || (nativeLayout && CompanionVNCBE32(p + 10) == 0);
+    if (startupMirror && nativeCatalogue) {
+        _mirrorStartupLayout = layout;
+        _mirrorStartupAllowsZeroScreenID = nativeAllDisplays;
+    }
+    BOOL unsolicitedSelection = startupMirror && parsed && !probeNewVirtual && !nativeCatalogue
         && (decoded.width != _framebufferWidth || decoded.height != _framebufferHeight);
     // A selected stream has its own origin/geometry; keep the full catalogue for switching.
     if (parsed && !unsolicitedSelection && (!_desktopCatalogue || (!_desktopResizeAwaiting && !_desktopResizePending

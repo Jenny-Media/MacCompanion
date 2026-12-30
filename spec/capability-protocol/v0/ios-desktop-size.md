@@ -136,7 +136,10 @@ fixed preset. Older saved fixed presets without dimensions use their normal
 preset geometry. A verified device-size preset with unknown dimensions uses
 Balanced. Preserve the remembered preference and report the effective size after
 the fallback frame. Pending resize dimensions do not change the verified size
-used for fallback or rotation shortcuts. While a borrowed Files transfer is
+used for fallback or rotation shortcuts. When a Standard background connection
+is lost, recover a verified fallback at its working size even if the remembered
+preference is Mirror. Preserve that preference across the replacement.
+While a borrowed Files transfer is
 active, close the failed desktop stream's forwarded channel and keep the shared
 SSH connection available to Files. Offer the working-size retry after the
 transfer finishes when verification failed, using the existing bounded session
@@ -552,11 +555,16 @@ headers cannot authorize this recovery. Keep the existing framebuffer byte bound
 This applies equally to a new Standard Mirror owner replacing a lost
 background connection. Verify the replacement without changing the saved
 mode or monitor, admitting input early or adding a reconnect attempt.
+Preserve the cached viewport under the ordinary foreground restoration rules.
+A failed native resume alone does not require a virtual display release delay.
 Retire the old image's readiness and presentation generation atomically
 with the change of framebuffer dimensions. Deliver the matching validated
 All Displays snapshot in the new generation before its first image, even
 when the server never repeats the layout. An unsolicited selected header
 cannot replace the full catalogue during startup correction.
+An ordinary physical catalogue with header current ID zero also retains its
+monitor choices after a matching classic NewFBSize or independently accepted
+nonzero-screen-ID correction. It cannot authorize a screen ID zero resize.
 
 The sole owner stops old automatic delivery, reallocates at the validated bounds,
 retires pending input/presentation and requests a fresh complete baseline. Adopt

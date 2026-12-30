@@ -102,7 +102,7 @@ static CGRect CompanionVNCNormalizedDisplayRect(NSDictionary *display) {
 @property CompanionVNCDisplayHandoffPhase phase;
 @property NSInteger targetPreset, previousPreset, fallbackFromPreset;
 @property CGSize fallbackPixels;
-@property BOOL fullRestart, automaticReturn, resumingMirror;
+@property BOOL fullRestart, automaticReturn, resumingStandard;
 @property CGSize returnViewport;
 @property(nonatomic, copy) NSDictionary *monitorTarget;
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
@@ -899,7 +899,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     // can replace the desktop without a handoff or reopen it on fresh SSH.
     return !self.inputOnly && (self.checkingResume ||
         (self.recoveryPhase == CompanionVNCRecoveryPhaseReplacing &&
-         (!self.displayHandoff.active || self.displayHandoff.automaticReturn || self.displayHandoff.resumingMirror)));
+         (!self.displayHandoff.active || self.displayHandoff.automaticReturn || self.displayHandoff.resumingStandard)));
 }
 - (NSString *)connectionProgressMessage {
     if (self.resumingDesktop) return @"Resuming desktop…";
@@ -1035,7 +1035,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.displaySelectionRejections = self.displaySelectionRejectMask = 0;
     // The coordinator may have reloaded a saved Standard ID. The explicit
     // monitor intent always wins, including on a fallback or resume.
-    self.initialDisplayApplied = self.displayHandoff.monitorTarget != nil;
+    self.initialDisplayApplied = self.displayHandoff.monitorTarget != nil
+        || (self.displayHandoff.resumingStandard && self.displayHandoff.targetPreset > 0);
     if (self.initialDisplayApplied) self.restoredDisplayID = nil;
     self.restoringStreamViewport = NO;
     self.deferredTextReviewFailure = self.deferredDisplayFailure = nil;
@@ -1121,7 +1122,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     // changes. Continue publishing freshness, but make one save decision.
     // A verified replacement publishes readiness without repeating the
     // original user's Keychain or Quick Connect save request.
-    __block BOOL deliveredReadiness = handoff.automaticReturn || handoff.resumingMirror;
+    __block BOOL deliveredReadiness = handoff.automaticReturn || handoff.resumingStandard;
     self.session.stateHandler = ^(NSString *state, NSDictionary *stats) {
         CompanionVNCViewer *strong = weak; if (!strong || !owner || strong.session != owner) return;
         strong.latestCounters = stats;
@@ -1414,9 +1415,21 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (void)connectionAction {
     if (!self.session.running && !self.starting) {
         if (self.recoveryStage == 112) [self showRecoveryVerification];
-        else if (self.displayHandoff.failedPreset) [self restartDisplayModePreset:self.displayHandoff.failedPreset.integerValue];
-        else [self start];
+        else [self retryConnection];
     }
+}
+- (void)retryConnection {
+    CompanionVNCDisplayHandoff *handoff = self.displayHandoff;
+    if (!handoff.failedPreset) { [self start]; return; }
+    if (!handoff.resumingStandard || handoff.targetPreset != 0 || [handoff.observedLayouts containsObject:@YES]) {
+        [self restartDisplayModePreset:handoff.targetPreset];
+        return;
+    }
+    // No virtual desktop to retire. Transport failures use the login form.
+    // A verification timeout still owns the private, bounded retry login.
+    if (![self.credentialState loginForResume]) { [self start]; return; }
+    handoff.phase = CompanionVNCDisplayHandoffPhaseConnecting;
+    [self startResuming:YES];
 }
 - (void)updateLoginPanelHeight {
     if (!self.connectionPanelHost) return;
@@ -1591,8 +1604,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     UIViewController *card = [DirectRecoveryBridgeV1 desktopWithStage:stage hadFrame:hadFrame port:port startupWait:wait textInterrupted:self.textSendInterrupted snapshot:snapshot copySummary:^BOOL{
         return weak.recoveryStage == stage && [weak copyFailureSummary];
     } retry:^{
-        if (weak.displayHandoff.failedPreset) [weak restartDisplayModePreset:weak.displayHandoff.failedPreset.integerValue];
-        else [weak start];
+        [weak retryConnection];
     } edit:^{ [weak editRecoveryLogin]; } verify:^{ [weak showRecoveryVerification]; }];
     NSString *details = [DirectRecoveryBridgeV1 desktopDetailsWithStage:stage hadFrame:hadFrame port:port startupWait:wait snapshot:snapshot];
     [self showRecoveryController:card overFrame:hadFrame stage:stage details:details];
@@ -1680,6 +1692,8 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     self.macSaveFailureVisible = YES;
 }
 - (void)rememberViewport {
+    // The background transition already captured the last presented crop.
+    if (self.displayHandoff.active && self.displayHandoff.resumingStandard) return;
     if (self.displayHandoff.active) {
         self.resumeDisplayID = nil; self.resumeCropSize = CGSizeZero; self.resumeZoomRatio = 1; self.resumeCenter = CGPointMake(.5,.5); return;
     }
@@ -1902,15 +1916,24 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 - (void)reconnectAfterFailedResume {
     if (!self.foreground || self.exited || !self.checkingResume) return;
     [self advanceRecoveryTo:CompanionVNCRecoveryPhaseReplacing];
-    // A replacement Standard socket needs its own verified Mirror image.
-    // Leave retained sockets, Virtual Display and protected recovery alone.
-    if (!self.inputOnly && !self.displayHandoff.active && self.restoredDesktopSizePreset == 0
+    // A successful fallback keeps the user's preference, which may still be
+    // Mirror. Recover the verified desktop, never the failed device-size draft.
+    CompanionVNCDisplayHandoff *previous = self.displayHandoff;
+    BOOL fallback = previous.phase == CompanionVNCDisplayHandoffPhaseCompleted
+        && previous.fallbackFromPreset && previous.targetPreset > 0
+        && previous.targetPreset == self.verifiedVirtualDesktopSizePreset;
+    if (!self.inputOnly && !previous.active && (self.restoredDesktopSizePreset == 0 || fallback)
         && ![self.session conformsToProtocol:@protocol(CompanionDesktopVideoSession)]) {
-        CompanionVNCDisplayHandoff *mirror = [CompanionVNCDisplayHandoff new];
-        mirror.monitorTarget = self.displayHandoff.monitorTarget;
-        mirror.resumingMirror = YES;
-        mirror.phase = CompanionVNCDisplayHandoffPhaseConnecting;
-        self.displayHandoff = mirror;
+        CompanionVNCDisplayHandoff *replacement = [CompanionVNCDisplayHandoff new];
+        replacement.previousPreset = self.restoredDesktopSizePreset;
+        replacement.resumingStandard = YES;
+        replacement.phase = CompanionVNCDisplayHandoffPhaseConnecting;
+        if (fallback) {
+            replacement.targetPreset = previous.targetPreset;
+            replacement.fallbackFromPreset = previous.fallbackFromPreset;
+            replacement.fallbackPixels = self.verifiedVirtualDesktopPixels;
+        } else replacement.monitorTarget = previous.monitorTarget;
+        self.displayHandoff = replacement;
     }
     // One replacement attempt. The Swift connection owner awaits retirement first.
     self.restoreViewportPending = YES; [self startResuming:YES];
@@ -1921,7 +1944,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     NSDictionary *display = nil;
     for (NSDictionary *candidate in self.displayViews) if ([candidate[@"id"] isEqual:self.resumeDisplayID]) { display = candidate; break; }
     BOOL missing = self.resumeDisplayID && !display;
-    if (self.displayHandoff.monitorTarget && !self.displayHandoff.active) {
+    if (self.displayHandoff.monitorTarget && (!self.displayHandoff.active || self.displayHandoff.resumingStandard)) {
         [self applyMonitorTarget];
         missing = self.resumeDisplayID && !self.selectedDisplay;
     } else [self selectDisplay:display];
@@ -4469,13 +4492,17 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self.displayHandoff finishWithOutcome:verified ? 2 : 1];
     self.desktopSizeRestored = YES;
 #if MACCOMPANION_HIGH_PERFORMANCE_DEVELOPMENT
-    if (target == 0 && self.displayHandoff.monitorTarget) {
+    if (target == 0 && self.displayHandoff.monitorTarget && !self.displayHandoff.resumingStandard) {
         if (self.protectedVideo) self.displayHandoff.monitorTarget = nil;
         else [self applyMonitorTarget];
     }
 #endif
     self.session.displayHandoffInputBlocked = NO; self.statusGeneration++;
-    if (verified && !self.displayHandoff.fallbackFromPreset && !self.displayHandoff.resumingMirror) [self retainDesktopSizePreset:target];
+    if (self.displayHandoff.resumingStandard) {
+        if (target == 0) [self restoreSavedDisplay];
+        return;
+    }
+    if (verified && !self.displayHandoff.fallbackFromPreset) [self retainDesktopSizePreset:target];
     else if (CompanionVNCDesktopUsesDeviceSize((int)target) || self.displayHandoff.fallbackFromPreset) {
         [self discardRequestedDesktopSize:target];
         self.restoredDesktopSizePreset = self.displayHandoff.previousPreset;
@@ -4595,7 +4622,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
     [self advanceRecoveryTo:CompanionVNCRecoveryPhaseReplacing];
     handoff.phase = CompanionVNCDisplayHandoffPhaseRetryScheduled; self.starting = YES;
     id<CompanionDesktopSession> owner = self.session; __weak CompanionVNCViewer *weak = self;
-    BOOL exhausted = handoff.automaticReturn || handoff.resumingMirror || handoff.recoveryAttempts >= 1;
+    BOOL exhausted = handoff.automaticReturn || handoff.resumingStandard || handoff.recoveryAttempts >= 1;
     dispatch_async(dispatch_get_main_queue(), ^{
         CompanionVNCViewer *strong = weak;
         if (!strong || strong.session != owner || strong.exited || strong.displayHandoff != handoff || !handoff.retryScheduled) return;
@@ -4688,6 +4715,7 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 }
 - (void)retainDesktopSizePreset:(NSInteger)preset {
     self.desktopSizeRestored = YES;
+    self.displayHandoff.fallbackFromPreset = 0;
     self.restoredDesktopSizePreset = preset;
     if (preset > 0) {
         self.preferredVirtualDesktopSizePreset = preset;
