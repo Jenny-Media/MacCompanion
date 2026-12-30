@@ -653,6 +653,12 @@
     "retainOneNumericFailureAcrossReconnect": true
   },
   "physicalCatalogueRecovery": {
+    "unrequestedMonitor": {
+      "report": "first",
+      "repeatCount": 2,
+      "timings": ["beforeCorrection", "afterCorrection", "partialImage", "afterPresentation"],
+      "corrections": ["zero", "nonzero", "classic"]
+    },
     "mirrorStartup": {
       "initialWidth": 2560,
       "initialHeight": 1600,

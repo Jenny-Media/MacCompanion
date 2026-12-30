@@ -374,7 +374,7 @@ index 9c6f5af..1761983 100644
                      localBySSRC[ssrc] = context
                      newlyBound.append((ssrc, context))
 diff --git a/Sources/RFBTransport/Session/TransportSession.swift b/Sources/RFBTransport/Session/TransportSession.swift
-index 7aa27d9..19fbb41 100644
+index 7aa27d9..332cf6c 100644
 --- a/Sources/RFBTransport/Session/TransportSession.swift
 +++ b/Sources/RFBTransport/Session/TransportSession.swift
 @@ -304,6 +304,13 @@ public enum SessionEvent: Sendable {
@@ -633,7 +633,7 @@ index 7aa27d9..19fbb41 100644
          self.requestedAppleMediaStream = configuredEncodings.contains(.appleH264)
          self.appleDCTRequested = shouldUseAppleDCT
          self.appleClassicAutoUpdateRequested = shouldUseAppleClassicAutoUpdate
-@@ -1233,7 +1342,184 @@ public actor TransportSession {
+@@ -1233,7 +1342,191 @@ public actor TransportSession {
          let receive: @Sendable (borrowing ProtectedVideoBatch) -> Void
          let retire: @Sendable () -> Void
      }
@@ -681,6 +681,13 @@ index 7aa27d9..19fbb41 100644
 +    // Single-display sessions are bound to the protected exchange, not
 +    // either macOS display ID. Neither value is stable across replacement.
 +    private var nativeIsHeadless: Bool?
++    // Only single native displays can repeat while a replacement is in
++    // flight. Do not use opaque monitor IDs to correlate the reports.
++    private struct NativeGeometry: Equatable {
++        let flags: UInt32
++        let pointsX, pointsY, width, height: UInt16
++    }
++    private var originalGeometry: NativeGeometry?
 +    private var hasNativeLayout: Bool { nativeIsHeadless != nil }
 +    private var hasVirtualLayout = false
 +    public struct AlternateSize: Sendable, Equatable {
@@ -818,7 +825,7 @@ index 7aa27d9..19fbb41 100644
      private var boundVideoOffer = false
 
      public func installProtectedVideo(
-@@ -1241,24 +1527,392 @@ public actor TransportSession {
+@@ -1241,24 +1534,402 @@ public actor TransportSession {
          receive: @escaping @Sendable (borrowing ProtectedVideoBatch) -> Void,
          retire: @escaping @Sendable () -> Void
      ) throws {
@@ -1037,6 +1044,15 @@ index 7aa27d9..19fbb41 100644
 +        let headless = count == 1 && (long(14) == 1 || long(14) == 5) && virtualScale == 1
 +        if physical || headless {
 +            guard nativeIsHeadless == nil || nativeIsHeadless == headless else { throw rejected(.changedOriginal) }
++            let single = count == 1 ? NativeGeometry(flags: long(14), pointsX: word(2), pointsY: word(4),
++                                                      width: word(6), height: word(8)) : nil
++            // A duplicate can follow the write before the requested 2x
++            // layout. It has no effect on readiness, timers or ownership.
++            if !mirroring, !repeatOnly, !virtualDisplayReleaseRequested, !registeredVideo,
++               !hasVirtualLayout, virtualGeneration == 2, appleDisplayReconfigurationGeneration == 2,
++               acceptedAnswer == 1, appleMediaGenerationTracker.generation == 1,
++               captureReport != nil, lastSentRemoteDisplaySize != nil,
++               let single, single == originalGeometry { return }
 +            guard appleMediaGenerationTracker.generation == 1, !sentAppleVirtualDisplay,
 +                  appleDisplayReconfigurationGeneration == nil, !hasVirtualLayout
 +            else { throw rejected(.originalState) }
@@ -1081,6 +1097,7 @@ index 7aa27d9..19fbb41 100644
 +                    alternateSize = AlternateSize(width: physicalExtent.width, height: physicalExtent.height)
 +                }
 +            }
++            originalGeometry = single
 +            nativeIsHeadless = headless
 +            return
 +        }
@@ -1213,7 +1230,7 @@ index 7aa27d9..19fbb41 100644
      private func acceptsMediaRoute(_ packet: Data, _ context: AppleSRTPContext, _ channel: PosixUDPChannel) -> Bool {
          guard requiresProtectedHighPerformance else { return true }
          guard protectedMediaReady, let header = parseAppleMediaRTPHeader(packet) else { return false }
-@@ -1267,8 +1921,26 @@ public actor TransportSession {
+@@ -1267,8 +1938,26 @@ public actor TransportSession {
              guard udpChannels[1] === channel, appleMediaFeedbackRoutes.count == 1,
                    appleMediaFeedbackRoutes[0].streamIndex == 1,
                    appleMediaFeedbackRoutes[0].receiveContext === context else { return false }
@@ -1242,7 +1259,7 @@ index 7aa27d9..19fbb41 100644
          case 101:
              return udpChannels[0] === channel && appleMediaAudioFeedbackRoute?.receiveContext === context
          default:
-@@ -1411,6 +2083,9 @@ public actor TransportSession {
+@@ -1411,6 +2100,9 @@ public actor TransportSession {
 
          // Perform handshake
          try await performHandshake()
@@ -1252,7 +1269,7 @@ index 7aa27d9..19fbb41 100644
          handshakeComplete = true
          milestones?.add("RFB handshake complete")
          connectionEstablishedNanos = DispatchTime.now().uptimeNanoseconds
-@@ -2315,15 +2990,165 @@ public actor TransportSession {
+@@ -2315,15 +3007,165 @@ public actor TransportSession {
      }
 
      /// Disconnect from the server.
@@ -1419,7 +1436,7 @@ index 7aa27d9..19fbb41 100644
          // A second disconnect must not leave the first one waiting.
          finishVirtualDisplayRelease(confirmed: false)
          isDisconnecting = true
-@@ -2693,7 +3518,13 @@ public actor TransportSession {
+@@ -2693,7 +3535,13 @@ public actor TransportSession {
      private func readServerInit() async throws {
          // Read the fixed-size portion: width(2) + height(2) + pixelFormat(16) + nameLength(4) = 24
          log.info("Reading ServerInit (\(ServerInit.minWireSize) bytes)...")
@@ -1434,7 +1451,7 @@ index 7aa27d9..19fbb41 100644
          milestones?.add("ServerInit header received")
          log.debug("ServerInit raw header: \(headerData.map { String(format: "%02x", $0) }.joined(separator: " "))")
          var reader = MessageReader(data: headerData)
-@@ -2737,6 +3568,10 @@ public actor TransportSession {
+@@ -2737,6 +3585,10 @@ public actor TransportSession {
              name: name
          )
 
@@ -1445,7 +1462,7 @@ index 7aa27d9..19fbb41 100644
          self.fbWidth = width
          self.fbHeight = height
          usesDeferredAppleDisplayLayout = width == 0 || height == 0
-@@ -2750,7 +3585,11 @@ public actor TransportSession {
+@@ -2750,7 +3602,11 @@ public actor TransportSession {
 
          // High Performance answers the Mac's session question after
          // an account login too. Unread, the question was taken for screen data.
@@ -1458,7 +1475,7 @@ index 7aa27d9..19fbb41 100644
          if appleSessionPreference == .separateSession, !announcesSessionChoice {
              log.info("Separate session wanted, but the Mac asks no session question; connecting to the screen")
          }
-@@ -2913,6 +3752,7 @@ public actor TransportSession {
+@@ -2913,6 +3769,7 @@ public actor TransportSession {
              do {
                  if acceptedAppleMediaStream, hasEncryptedAppleMediaControl {
                      try await drainAppleMediaControlRecord()
@@ -1466,7 +1483,7 @@ index 7aa27d9..19fbb41 100644
                      continue
                  }
 
-@@ -3110,7 +3950,11 @@ public actor TransportSession {
+@@ -3110,7 +3967,11 @@ public actor TransportSession {
          guard count >= 0 else {
              throw VNCProtocolError.protocolViolation("Negative read length")
          }
@@ -1479,7 +1496,7 @@ index 7aa27d9..19fbb41 100644
              throw VNCProtocolError.protocolViolation(
                  "Server demanded a \(count)-byte read; refusing "
                      + "(stream desynchronized or hostile)")
-@@ -3144,7 +3988,13 @@ public actor TransportSession {
+@@ -3144,7 +4005,13 @@ public actor TransportSession {
              try await fillDecryptedControlBuffer(channel: channel)
              return consumeControlBuffer(min(controlBufferedCount, maxCount))
          }
@@ -1494,7 +1511,7 @@ index 7aa27d9..19fbb41 100644
          noteControlChannelActivity(byteCount: data.count)
          return data
      }
-@@ -3169,20 +4019,20 @@ public actor TransportSession {
+@@ -3169,20 +4036,20 @@ public actor TransportSession {
      /// Framebuffer payloads scale with the negotiated screen, so the limit
      /// does too: twice the current full-screen raw size, floored generously
      /// for the pre-ServerInit window and mid-negotiation format changes, and
@@ -1519,7 +1536,7 @@ index 7aa27d9..19fbb41 100644
      }
 
      /// Cursors, cursor caches, and cut text are small auxiliary payloads.
-@@ -3203,7 +4053,8 @@ public actor TransportSession {
+@@ -3203,7 +4070,8 @@ public actor TransportSession {
      /// its turn comes: a stateful cipher's records must reach the wire in the
      /// order they were encrypted, even across actor reentrancy or a
      /// transport that suspends before writing.
@@ -1529,7 +1546,7 @@ index 7aa27d9..19fbb41 100644
          if controlSendInFlight {
              await withCheckedContinuation { controlSendWaiters.append($0) }
          }
-@@ -3217,6 +4068,9 @@ public actor TransportSession {
+@@ -3217,6 +4085,9 @@ public actor TransportSession {
          }
          if let encryptedWriteFailure { throw encryptedWriteFailure }
 
@@ -1539,7 +1556,7 @@ index 7aa27d9..19fbb41 100644
          var wire = try build()
          if let channel = standardStreamChannel {
              // The plaintext switch command leads the first encrypted write.
-@@ -3231,6 +4085,11 @@ public actor TransportSession {
+@@ -3231,6 +4102,11 @@ public actor TransportSession {
          guard !wire.isEmpty else { return }
          let chainsCipherState = standardStreamChannel != nil || appleMediaComCryptionChannel != nil
          do {
@@ -1551,7 +1568,7 @@ index 7aa27d9..19fbb41 100644
              try await tcp.send(wire)
          } catch {
              if chainsCipherState {
-@@ -3357,21 +4216,23 @@ public actor TransportSession {
+@@ -3357,21 +4233,23 @@ public actor TransportSession {
          let requestGeneration = displayRequestGeneration
          let transferStart = DispatchTime.now().uptimeNanoseconds
          readingFramebufferUpdate = true
@@ -1578,7 +1595,7 @@ index 7aa27d9..19fbb41 100644
              let rectData = try await readControlChannel(exactly: FramebufferRect.wireSize)
              var reader = MessageReader(data: rectData)
              let rect = try readFramebufferRect(from: &reader, requestGeneration: requestGeneration)
-@@ -3454,9 +4315,11 @@ public actor TransportSession {
+@@ -3454,9 +4332,11 @@ public actor TransportSession {
                  pixelData = try await readControlChannel(exactly: 4)
 
              case .desktopSize:
@@ -1590,7 +1607,7 @@ index 7aa27d9..19fbb41 100644
                  // ExtendedDesktopSize is not payload-free: one count byte and
                  // three padding bytes are followed by 16 bytes per screen.
                  // Consume it in full or the next RFB message begins mid-layout.
-@@ -4264,6 +5127,16 @@ public actor TransportSession {
+@@ -4264,6 +5144,16 @@ public actor TransportSession {
                      pending.append(ClientMessage.setEncodings(encodings).serialize())
                      noteAdvertisedEncodings(encodings)
                      log.debug("Queued SetEncodings (\(encodings.count) encodings)")
@@ -1607,7 +1624,7 @@ index 7aa27d9..19fbb41 100644
                      if !pending.isEmpty {
                          try await sendClientPayload(pending)
                          pending = Data()
-@@ -4532,7 +5405,8 @@ public actor TransportSession {
+@@ -4532,7 +5422,8 @@ public actor TransportSession {
                  "Apple AVC message 2 accepted offer lengths "
                      + "audio=\(lengths[0]) video=\(lengths[1]) video2=\(lengths[2])")
          }
@@ -1617,7 +1634,7 @@ index 7aa27d9..19fbb41 100644
          guard !sentAppleMediaPostAnswerViewerInfo else { return }
          let viewerInfo = appleMediaStreamConfiguration(localPort: appleMediaConfigurationUDPPort())
          try await sendAppleMediaControlPayload(viewerInfo)
-@@ -4541,17 +5415,24 @@ public actor TransportSession {
+@@ -4541,17 +5432,24 @@ public actor TransportSession {
 
      }
 
@@ -1647,7 +1664,7 @@ index 7aa27d9..19fbb41 100644
          do {
              log.info(
                  "Initial Apple video source live; applying coalesced staged virtual display "
-@@ -4559,9 +5440,7 @@ public actor TransportSession {
+@@ -4559,9 +5457,7 @@ public actor TransportSession {
                      + "\(pendingRemoteDisplaySize.pixelHeight)")
              try await sendAppleVirtualDisplaySize(pendingRemoteDisplaySize)
          } catch {
@@ -1658,7 +1675,7 @@ index 7aa27d9..19fbb41 100644
          }
      }
 
-@@ -4679,6 +5558,8 @@ public actor TransportSession {
+@@ -4679,6 +5575,8 @@ public actor TransportSession {
      }
 
      private func handleAppleMediaDisplayInfo2(_ payload: Data) async throws {
@@ -1667,7 +1684,7 @@ index 7aa27d9..19fbb41 100644
          emitAppleRemoteSessionState(
              from: payload,
              source: "High Performance 0x451")
-@@ -5404,6 +6285,7 @@ public actor TransportSession {
+@@ -5404,6 +6302,7 @@ public actor TransportSession {
      /// resend that same understood control message with the new dimensions;
      /// this keeps the existing media session and decoder timeline intact.
      private func acceptFramebufferResize(width: UInt16, height: UInt16) async throws {
@@ -1675,7 +1692,7 @@ index 7aa27d9..19fbb41 100644
          guard width > 0, height > 0 else { return }
          // Display selection and deferred Apple layouts can synthesize a
          // resize without passing through the wire rectangle parser.
-@@ -5700,6 +6582,8 @@ public actor TransportSession {
+@@ -5700,6 +6599,8 @@ public actor TransportSession {
          )?
          do {
              try await sendClientPayload { [self] in
@@ -1684,7 +1701,7 @@ index 7aa27d9..19fbb41 100644
                  // Called after earlier writes finish, before tcp.send can
                  // suspend. The Mac may reply before that send returns.
                  previous = (
-@@ -5785,7 +6669,7 @@ public actor TransportSession {
+@@ -5785,7 +6686,7 @@ public actor TransportSession {
      /// Get the Mac ready to remove this viewer's virtual display the moment
      /// the connection closes, with its display awake. A Mac that removes one
      /// while its display sleeps can fail to bring the physical display back.
@@ -1693,7 +1710,7 @@ index 7aa27d9..19fbb41 100644
          guard sentAppleVirtualDisplay, handshakeComplete,
                !isDisconnecting, !terminalDisconnectHandled,
                !virtualDisplayReleaseRequested else { return }
-@@ -5802,8 +6686,20 @@ public actor TransportSession {
+@@ -5802,8 +6703,20 @@ public actor TransportSession {
              // itself, and SetEncodings wakes its display.
              let encodings = ClientMessage.setEncodings(
                  appleMediaPostAcceptEncodings()).serialize()
@@ -1716,7 +1733,7 @@ index 7aa27d9..19fbb41 100644
              return
          }
 
-@@ -6088,13 +6984,14 @@ public actor TransportSession {
+@@ -6088,13 +7001,14 @@ public actor TransportSession {
      }
 
      private func sendAppleMediaControlPayload(
@@ -1733,7 +1750,7 @@ index 7aa27d9..19fbb41 100644
                  guard let epoch, epoch === appleMediaComCryptionChannel,
                        verifiedMediaControl, protectedEpoch.confirmed, protectedEpoch.cipher === epoch,
                        appleMediaClientPacketID < UInt32.max - 1 else { throw ProtectedControlEpoch.invalid }
-@@ -6178,33 +7075,200 @@ public actor TransportSession {
+@@ -6178,33 +7092,200 @@ public actor TransportSession {
          appleEncryptedControlChannel = try AESCBCChannel(sendKey: key, recvKey: key)
      }
 
@@ -1935,7 +1952,7 @@ index 7aa27d9..19fbb41 100644
              protectedEpoch.invalidate()
              revokeProtectedMedia()
              throw error
-@@ -6344,7 +7408,7 @@ public actor TransportSession {
+@@ -6344,7 +7425,7 @@ public actor TransportSession {
               AppleFileTransferProtocol.uploadRequestMessageType,
               AppleFileTransferProtocol.dragMessageType,
               AppleFileTransferProtocol.fileCopyMessageType:
@@ -1944,7 +1961,7 @@ index 7aa27d9..19fbb41 100644
          default:
              return
          }
-@@ -6541,8 +7605,10 @@ public actor TransportSession {
+@@ -6541,8 +7622,10 @@ public actor TransportSession {
              case .copyRect:
                  pixelDataLength = 4
              case .desktopSize:
@@ -1955,7 +1972,7 @@ index 7aa27d9..19fbb41 100644
                  guard offset + ExtendedDesktopSizePayload.headerWireSize
                          <= appleDecryptedRFBBuffer.endIndex else { return false }
                  pixelDataLength = ExtendedDesktopSizePayload.wireSize(
-@@ -6691,7 +7757,15 @@ public actor TransportSession {
+@@ -6691,7 +7774,15 @@ public actor TransportSession {
          if requiresProtectedHighPerformance {
              guard let session = appleSessionKey else { throw ProtectedControlEpoch.invalid }
              revokeProtectedMedia()
@@ -1972,7 +1989,7 @@ index 7aa27d9..19fbb41 100644
              boundVideoOffer = true
              appleInputEncryptionKey = inputKey
              appleMediaComCryptionChannel = protectedEpoch.cipher
-@@ -7569,6 +8643,15 @@ public actor TransportSession {
+@@ -7569,6 +8660,15 @@ public actor TransportSession {
              sentProtectedMediaKeys = true
          }
          sentAppleMediaServerConfiguration = true
@@ -1988,7 +2005,7 @@ index 7aa27d9..19fbb41 100644
          milestones?.add("Media configuration sent")
          log.debug("Sent Apple media server configuration message length=\(configuration.count)")
      }
-@@ -7741,6 +8824,8 @@ public actor TransportSession {
+@@ -7741,6 +8841,8 @@ public actor TransportSession {
          pixelWidth: Int,
          pixelHeight: Int
      ) -> Int {
@@ -1997,7 +2014,7 @@ index 7aa27d9..19fbb41 100644
          // A Mac encodes one picture in mode 5 whatever the offer asks for.
          if effectiveAppleMediaBandwidthProfile == .constrained {
              return 1
-@@ -7827,6 +8912,7 @@ public actor TransportSession {
+@@ -7827,6 +8929,7 @@ public actor TransportSession {
          let entersThroughMessageOne = !acceptedAppleMediaStream
          if requiresProtectedHighPerformance,
             entersThroughMessageOne || !verifiedMediaControl || !protectedEpoch.confirmed {
@@ -2005,7 +2022,7 @@ index 7aa27d9..19fbb41 100644
              milestones?.add("Media setup without protected offer")
              throw VNCProtocolError.protocolViolation("The Mac did not negotiate protected media control")
          }
-@@ -7870,6 +8956,9 @@ public actor TransportSession {
+@@ -7870,6 +8973,9 @@ public actor TransportSession {
          log.debug("Opening symmetric media sockets")
          if requiresProtectedHighPerformance {
              try await startAppleMediaStreamUDPIfNeeded(bindings: bindings)
@@ -2015,7 +2032,7 @@ index 7aa27d9..19fbb41 100644
          } else {
              await openAppleMediaUDPOrReportUnavailable(bindings: bindings)
          }
-@@ -8170,6 +9259,9 @@ public actor TransportSession {
+@@ -8170,6 +9276,9 @@ public actor TransportSession {
          }
          let channel: PosixUDPChannel
          if let datagramProvider {
@@ -2025,7 +2042,7 @@ index 7aa27d9..19fbb41 100644
              milestones?.add("Opening direct UDP")
              let fd = try await datagramProvider(
                  appleMediaRemoteHost,
-@@ -8221,7 +9313,7 @@ public actor TransportSession {
+@@ -8221,7 +9330,7 @@ public actor TransportSession {
                              datagrams,
                              from: channel)
                      } else {
@@ -2034,7 +2051,7 @@ index 7aa27d9..19fbb41 100644
                          await self?.handleAppleMediaDecryptedBatch(
                              decryptedBatch,
                              from: channel)
-@@ -8274,7 +9366,7 @@ public actor TransportSession {
+@@ -8274,7 +9383,7 @@ public actor TransportSession {
          _ datagrams: [PosixUDPDatagram],
          from channel: PosixUDPChannel
      ) {
@@ -2043,7 +2060,7 @@ index 7aa27d9..19fbb41 100644
          let processingStart = DispatchTime.now().uptimeNanoseconds
          for datagram in datagrams {
              handleAppleMediaUDPDatagram(
-@@ -8297,7 +9389,7 @@ public actor TransportSession {
+@@ -8297,7 +9406,7 @@ public actor TransportSession {
          _ batch: AppleMediaSRTPDecryptor.DecryptedBatch,
          from channel: PosixUDPChannel
      ) {
@@ -2052,7 +2069,7 @@ index 7aa27d9..19fbb41 100644
          let items = batch.items
          guard !items.isEmpty else { return }
          let generationMatches = batch.generation == appleMediaSRTPDecryptorGeneration
-@@ -8577,7 +9669,7 @@ public actor TransportSession {
+@@ -8577,7 +9686,7 @@ public actor TransportSession {
          }
          appleMediaSRTPDecryptorGeneration = appleMediaSRTPDecryptor.configure(
              contexts: appleMediaSRTPContexts,
@@ -2061,7 +2078,7 @@ index 7aa27d9..19fbb41 100644
          log.debug(
              "Configured \(appleMediaSRTPContexts.count) Apple media SRTP receive contexts, "
                  + "videoFeedbackRoutes=\(appleMediaFeedbackRoutes.count)")
-@@ -8732,7 +9824,20 @@ public actor TransportSession {
+@@ -8732,7 +9841,20 @@ public actor TransportSession {
      private func emitAppleMediaRTPBatch(_ packets: [(data: Data, displayIndex: Int?)]) {
          guard !packets.isEmpty else { return }
          if requiresProtectedHighPerformance {
@@ -2083,7 +2100,7 @@ index 7aa27d9..19fbb41 100644
              let video = packets.compactMap { packet -> Data? in
                  guard packet.displayIndex == 0, let header = parseAppleMediaRTPHeader(packet.data),
                        header.payloadType == 100, receiver.sources.contains(header.ssrc) else { return nil }
-@@ -8801,7 +9906,7 @@ public actor TransportSession {
+@@ -8801,7 +9923,7 @@ public actor TransportSession {
 
          if isAppleMediaRTCPPacket(datagram) {
              handleAppleMediaServerSenderReport(
@@ -2092,7 +2109,7 @@ index 7aa27d9..19fbb41 100644
                  arrivalNanos: arrivalNanos)
              if !requiresProtectedHighPerformance { continuation?.yield(.udpDatagram(datagram)) }
              return
-@@ -8829,7 +9934,9 @@ public actor TransportSession {
+@@ -8829,7 +9951,9 @@ public actor TransportSession {
          }
 
          // Fast path: SSRC already bound to a context.
@@ -2102,7 +2119,7 @@ index 7aa27d9..19fbb41 100644
             let packet = try? context.unprotect(datagram) {
              guard acceptsMediaRoute(packet, context, channel) else { return }
              bindAppleMediaFeedbackRouteIfAvailable(
-@@ -8844,8 +9951,9 @@ public actor TransportSession {
+@@ -8844,8 +9968,9 @@ public actor TransportSession {
          }
 
          // Otherwise find the context whose key authenticates this SSRC.
@@ -2114,7 +2131,7 @@ index 7aa27d9..19fbb41 100644
                  guard acceptsMediaRoute(packet, context, channel) else { return }
                  appleMediaSRTPContextBySSRC[ssrc] = context
                  bindAppleMediaFeedbackRouteIfAvailable(
-@@ -8857,7 +9965,17 @@ public actor TransportSession {
+@@ -8857,7 +9982,17 @@ public actor TransportSession {
                      arrivalNanos: arrivalNanos,
                      from: channel)
                  return
@@ -2133,7 +2150,7 @@ index 7aa27d9..19fbb41 100644
          }
 
          // SRTP is configured but no key authenticates this packet: it is
-@@ -8973,6 +10091,20 @@ public actor TransportSession {
+@@ -8973,6 +10108,20 @@ public actor TransportSession {
              if updateAppleMediaReceptionStats(
                  ssrc: header.ssrc,
                  sequence: header.sequenceNumber) {
@@ -2154,7 +2171,7 @@ index 7aa27d9..19fbb41 100644
                  appleRCTLAudioPacketsReceived &+= 1
                  appleRCTLTotalBytesReceived &+= UInt64(max(0, wireByteCount))
                  startAppleMediaAudioRTCPFeedbackLoop()
-@@ -9007,10 +10139,7 @@ public actor TransportSession {
+@@ -9007,10 +10156,7 @@ public actor TransportSession {
              * appleMediaDisplayCount
          if !completedInitialAppleMediaNegotiation,
             appleMediaVideoSSRCChannels.count >= requiredInitialSources {
@@ -2166,7 +2183,7 @@ index 7aa27d9..19fbb41 100644
          }
          if let awaitedGeneration = appleDisplayReconfigurationGeneration,
             appleMediaGenerationTracker.generation >= awaitedGeneration,
-@@ -9496,7 +10625,7 @@ public actor TransportSession {
+@@ -9496,7 +10642,7 @@ public actor TransportSession {
      /// Parse the server's SRTCP Sender Report to capture the LSR/DLSR round-trip
      /// timestamp the server needs to estimate RTT.
      private func handleAppleMediaServerSenderReport(
@@ -2175,7 +2192,7 @@ index 7aa27d9..19fbb41 100644
          arrivalNanos: UInt64
      ) {
          var decoded: Data?
-@@ -9504,7 +10633,10 @@ public actor TransportSession {
+@@ -9504,7 +10650,10 @@ public actor TransportSession {
          if let appleMediaAudioFeedbackRoute {
              routes.append(appleMediaAudioFeedbackRoute)
          }

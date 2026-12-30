@@ -819,6 +819,14 @@ matching 2× pixel dimensions and both full rectangles. Reject a lock or
 login screen, a partial record, ambiguity or a later change. A repeated
 identical report does not create an additional display or restart a timer.
 
+While awaiting the first requested virtual layout, an identical repeat
+of the validated single native display is an observation only. Require
+the original flags, point and pixel extents, both complete rectangles,
+the original media generation and its accepted answer. Ignore display IDs
+as above. This repeat cannot acknowledge a request, restart a deadline,
+release video, or change the target. Reject a changed original, a repeat
+after the replacement layout, or a report from a different generation.
+
 The restricted profile accepts one pending media negotiation at a time
 on the same verified control key and connected UDP port pair. Require
 one complete control rectangle for each negotiation message, a fresh

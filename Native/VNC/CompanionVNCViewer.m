@@ -419,6 +419,12 @@ typedef NS_ENUM(NSInteger, CompanionVNCDisplayConfirmationKind) {
 }
 - (void)setDisplayLayout:(NSDictionary *)displayLayout {
     if (self.awaitingReplacementLayout && (!displayLayout || [displayLayout[@"aspectRatio"] doubleValue] <= 0 || ![displayLayout[@"views"] count])) return;
+    // Re-arming delivery can repeat a catalogue. Re-selecting the same
+    // monitor would discard the user's current zoom and pan.
+    if (!self.awaitingReplacementLayout && self.selectedDisplay && [_displayLayout isEqual:displayLayout]) {
+        [self restoreSavedDisplay];
+        return;
+    }
     _displayLayout = [displayLayout copy];
     self.displayViews = displayLayout[@"views"] ?: @[];
     self.displayAspect = [displayLayout[@"aspectRatio"] doubleValue];

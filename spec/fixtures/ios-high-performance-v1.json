@@ -835,6 +835,11 @@
     "adaptiveDeviceSize": "attempt"
   },
   "singleDisplay": {
+    "nativeRepeat": {
+      "beforeReplacement": "ignore",
+      "repeatCount": 2,
+      "reject": ["changedGeometry", "changedFlags", "noAnswer", "wrongGeneration", "afterReplacement", "retiring"]
+    },
     "physical": [
       [
         4,

@@ -569,6 +569,15 @@ All Displays snapshot in the new generation before its first image, even
 when the server never repeats the layout. An unsolicited selected header
 cannot replace the full catalogue or invalidate its pending correction,
 even if the selected dimensions match the obsolete framebuffer.
+Classify a report before changing the active layout, coverage or presentation
+epoch. Once a full native catalogue is in effect, a native selected-stream
+report without a monitor selection is diagnostic only. This holds before
+and after a size correction, while the full image is arriving, after input
+opens and while preparing a Standard Virtual Display from that catalogue.
+It cannot restart a timer, move the viewport or retire partial pixels.
+Keep handling explicit monitor choices, full catalogue changes, invalid
+layouts and native/virtual transitions under their existing rules.
+Repeated identical layout callbacks must preserve a restored crop and zoom.
 An ordinary physical catalogue with header current ID zero also retains its
 monitor choices after a matching classic NewFBSize or independently accepted
 nonzero-screen-ID correction. It cannot authorize a screen ID zero resize.

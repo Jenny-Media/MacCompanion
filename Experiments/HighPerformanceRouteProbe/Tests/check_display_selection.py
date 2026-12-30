@@ -36,6 +36,12 @@ struct Rules: Decodable {
     struct Cases: Decodable {
         let physical, virtual: [[UInt32]]
         let invalid: [String]
+        struct NativeRepeat: Decodable {
+            let beforeReplacement: String
+            let repeatCount: Int
+            let reject: [String]
+        }
+        let nativeRepeat: NativeRepeat
     }
     let singleDisplay: Cases
     struct Exchange: Decodable {
@@ -278,6 +284,8 @@ for physical in rules.physical {
         try session.accept([8, 9], virtual: false)
         precondition(session.hasBaseline && !session.hasVirtualLayout)
         session.request()
+        try session.accept([12, 17], virtual: false)
+        precondition(!session.hasVirtualLayout && session.alternateSize == nil)
         try session.accept(virtual, virtual: true)
         try session.accept([77, 88], virtual: true)
         precondition(session.hasVirtualLayout && session.alternateSize == nil)
@@ -303,6 +311,38 @@ func nativeSession(_ mirror: Bool) -> Session {
     s.fbHeight = 1080
     return s
 }
+let repeatPolicy = rules.nativeRepeat
+precondition(repeatPolicy.beforeReplacement == "ignore" && repeatPolicy.repeatCount == 2 && repeatPolicy.reject.count == 6)
+for mutation in [""] + repeatPolicy.reject {
+    let s = nativeSession(false)
+    try s.readLayout(headless)
+    s.request()
+    var report = headless
+    // The Mac can change both opaque IDs between matching reports.
+    report[18+13] ^= 1
+    report[18+39] ^= 1
+    switch mutation {
+    case "":
+        for _ in 0..<repeatPolicy.repeatCount { try s.readLayout(report) }
+        precondition(!s.hasVirtualLayout && s.alternateSize == nil && s.firstRejection == nil)
+        precondition(s.acceptedAnswer == 1 && s.appleMediaGenerationTracker.generation == 1)
+        try s.accept(rules.virtual[0], virtual: true)
+        precondition(s.hasVirtualLayout)
+        continue
+    case "changedGeometry":
+        for offset in [3, 7, 47, 55] { report[18+offset] ^= 2 }
+    case "changedFlags": report[18+17] ^= 4
+    case "noAnswer": s.acceptedAnswer = 0
+    case "wrongGeneration": s.appleMediaGenerationTracker.generation = 2
+    case "afterReplacement": try s.accept(rules.virtual[0], virtual: true)
+    case "retiring": s.virtualDisplayReleaseRequested = true
+    default: fatalError(mutation)
+    }
+    do { try s.readLayout(report); fatalError(mutation) }
+    catch Session.ProtectedControlEpoch.invalid {}
+    precondition(s.firstRejection == .originalState)
+}
+print("Native repeats preserved the pending request and rejected all six conflicting cases.")
 for mirror in [false, true] {
     // A native layout can precede an unsolicited 2x report in either mode.
     // Only an actual request makes a failed transition a replacement.
@@ -360,7 +400,7 @@ for mirror in [false, true] {
         case "pointOrigin": p[18+41] = 1
         case "pixelOrigin": p[18+51] = 1
         case "extent": bad.fbWidth -= 2
-        case "late": try bad.readLayout(p); bad.request()
+        case "late": try bad.readLayout(p); bad.request(); bad.captureReport = nil
         case "stale": bad.appleMediaGenerationTracker.generation = 2
         case "changed": try bad.readLayout(p); p[18+17] = 0
         case "unrequested2x":
