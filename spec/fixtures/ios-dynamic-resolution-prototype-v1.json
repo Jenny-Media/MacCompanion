@@ -653,6 +653,12 @@
     "retainOneNumericFailureAcrossReconnect": true
   },
   "physicalCatalogueRecovery": {
+    "mirrorDuplicateNewFBSize": {
+      "repeatCount": 2,
+      "additionalAllocations": 0,
+      "additionalFullRefreshes": 0,
+      "additionalLayoutReports": 0
+    },
     "unrequestedMonitor": {
       "report": "first",
       "repeatCount": 2,

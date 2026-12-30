@@ -578,6 +578,13 @@ It cannot restart a timer, move the viewport or retire partial pixels.
 Keep handling explicit monitor choices, full catalogue changes, invalid
 layouts and native/virtual transitions under their existing rules.
 Repeated identical layout callbacks must preserve a restored crop and zoom.
+During an input-blocked Standard Mirror startup or reconnect, a classic
+NewFBSize that repeats both the framebuffer size and the validated native
+catalogue size is a no-op. Preserve the queued layout, partial image and
+verification deadline, including immediately after a real size correction.
+The repeat cannot verify a frame or open input. If the framebuffer must be
+reallocated, deliver the matching native layout in the new presentation
+generation before its first image.
 An ordinary physical catalogue with header current ID zero also retains its
 monitor choices after a matching classic NewFBSize or independently accepted
 nonzero-screen-ID correction. It cannot authorize a screen ID zero resize.

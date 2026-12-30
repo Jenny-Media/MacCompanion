@@ -365,12 +365,11 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
     return [self canQueueDesktopResizeLocked] && [self verifyingVirtualStartupSourceLocked]
         && !_awaitingResumeFrame && !_overflow && !_desktopResizeVirtualLayout;
 }
-- (BOOL)correctsMirrorStartupLockedWidth:(int)width height:(int)height {
+- (BOOL)matchesMirrorStartupLockedWidth:(int)width height:(int)height {
     size_t bytes;
     return _activeNativeCatalogue && _inputBlockedSinceStartup && !_prioritizeVirtualDisplayHandoff
         && _running && _established && _appleGestureServer && !_inputOnly && !_paused && !_stopping && !_overflow
         && !_desktopResizePending && !_desktopResizeAwaiting && _desktopResizeRequests == 0
-        && (width != _framebufferWidth || height != _framebufferHeight)
         && width == _coverageLayout.width && height == _coverageLayout.height
         && CompanionVNCFramebufferByteCount(width, height, &bytes);
 }
@@ -387,11 +386,12 @@ static rfbClientProtocolExtension layoutExtension = {.encodings = layoutEncoding
     BOOL matchesVirtualStartup = _appleGestureServer && !_inputOnly && [self verifyingVirtualStartupSourceLocked]
         && _coverageLayoutValid && _desktopResizeVirtualLayout && width == _coverageLayout.width && height == _coverageLayout.height
         && (!sameFramebuffer || (_coverageLayout.count == 1 && !_baselinePresented));
-    // Apple may use screen ID zero for the explicit size correction. A
-    // repeated catalogue alone still cannot resize a Mirror framebuffer.
-    BOOL correctsMirror = _nativeCatalogueAllowsZeroScreenID && [self correctsMirrorStartupLockedWidth:width height:height];
+    // A duplicate NewFBSize must not discard a queued Mirror layout or
+    // partial pixels. Only All Displays can authorize a change with ID zero.
+    BOOL matchesMirror = (sameFramebuffer || _nativeCatalogueAllowsZeroScreenID)
+        && [self matchesMirrorStartupLockedWidth:width height:height];
     [_lock unlock];
-    return probing || matchesVirtualStartup || repeatsObsoleteSize || correctsMirror;
+    return probing || matchesVirtualStartup || repeatsObsoleteSize || matchesMirror;
 }
 - (BOOL)desktopSizeAvailable {
     [_lock lock];
@@ -1863,7 +1863,7 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
 #endif
     [_lock lock];
     BOOL wasWaitingForCorrection = [self waitingForStartupSizeCorrectionLocked];
-    NSDictionary *correction = [self correctsMirrorStartupLockedWidth:client->width height:client->height]
+    NSDictionary *startupLayout = [self matchesMirrorStartupLockedWidth:client->width height:client->height]
         ? _activeNativeCatalogue : nil;
     _framebufferWidth = client->width; _framebufferHeight = client->height;
     BOOL waitingForCorrection = [self waitingForStartupSizeCorrectionLocked];
@@ -1881,8 +1881,8 @@ static void FrameCopy(rfbClient *client, int srcX, int srcY, int w, int h, int d
         free(pixels); return FALSE;
     }
     free(_pixels); _pixels = pixels; client->frameBuffer = pixels;
-    // The old epoch's layout may still be queued. The server owes no repeat.
-    if (correction) [self enqueueDisplayLayout:correction generation:generation epoch:epoch];
+    // Even a same-size allocation retires the queued layout with the old image.
+    if (startupLayout) [self enqueueDisplayLayout:startupLayout generation:generation epoch:epoch];
     protocolStage = 5;
     [_lock lock]; _handshakeStage = 5; _resizes++; [_lock unlock]; _dirty = NO;
     _cursorPositionKnown = NO; _cursorPositionDirty = NO; _cursorDirty = YES;
