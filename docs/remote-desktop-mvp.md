@@ -706,7 +706,7 @@ last completed results during a refresh. Only a completed scan updates saved
 Mac metadata; cancellation discards provisional results without changing trust,
 saved addresses or credentials.
 
-For a new address, Connection Options offers Save Without Connecting. This saves the validated name, addresses, ports, connection choice and applicable display preferences to My Macs without contacting the Mac or creating login or trust records. Device-specific display sizes still require verification during a session. The same saved-Mac limits apply. If the library write fails, the app keeps the draft open and prompts the user to check device storage and retry.
+For a new address, Connection Options offers Save Without Connecting. This saves the validated name, addresses, ports, connection choice and applicable display preferences to My Macs without contacting the Mac or creating login or trust records. Device-specific display sizes still require verification during a session. The same saved-Mac limits apply. If the library write fails, the app keeps the draft open and prompts the user to check device storage and retry. Cancelling discards the draft and its error together. My Macs retains any unrelated recovery notice.
 
 Enter hostnames and IP addresses without ports in both the primary and additional address fields. Quick Connect accepts unbracketed IPv6 addresses, including scoped addresses such as `fe80::1%en0`. For an address like `office.local:5901`, Quick Connect directs the user to enter the port separately under Service Ports in Connection Options.
 

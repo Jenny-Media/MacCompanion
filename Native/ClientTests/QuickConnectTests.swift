@@ -460,7 +460,7 @@ import LocalAuthentication
         let expected = DirectRecoveryNotice.make(.saveFailed).message
         XCTAssertTrue(expected.contains("storage"))
         XCTAssertEqual(library.saveWithoutConnecting(draft, pro: DirectProAccess()), .failed(expected))
-        XCTAssertEqual(library.failure, expected)
+        XCTAssertNil(library.recovery, "Only the open Quick Connect draft can retry this save")
         XCTAssertTrue(library.macs.isEmpty)
         XCTAssertEqual(VNCSessionPreferences.desktopSize(draft.id), 2)
         try FileManager.default.removeItem(at: directory)
@@ -468,6 +468,39 @@ import LocalAuthentication
         XCTAssertNil(library.failure)
         XCTAssertEqual(library.macs.map(\.id), [draft.id])
         XCTAssertEqual(VNCSessionPreferences.desktopSize(draft.id), 0)
+    }
+    func testFailedQuickSavesPreserveUnrelatedLibraryRecovery() throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = DirectMacLibraryV1(url: directory.appending(path: "macs.json"), removeLogin: { _ in })
+        let previous = DirectRecoveryNotice.make(.removeFailed)
+        library.recovery = previous
+        var draft = DirectQuickConnectDraft(); draft.host = "offline.invalid"
+        let mac = try XCTUnwrap(draft.record)
+        let pro = DirectProAccess()
+        try Data().write(to: directory)
+        XCTAssertEqual(library.saveWithoutConnecting(draft, pro: pro), .failed(DirectRecoveryNotice.make(.saveFailed).message))
+        XCTAssertEqual(library.recovery, previous)
+        XCTAssertFalse(library.saveQuickConnection(mac, connection: .terminal, pro: pro))
+        XCTAssertEqual(library.recovery, previous)
+        XCTAssertTrue(library.macs.isEmpty)
+    }
+    func testFailedSaveAfterConnectingDoesNotAdvertiseAClosedDraft() throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = DirectMacLibraryV1(url: directory.appending(path: "macs.json"), removeLogin: { _ in })
+        let mac = try DirectMacRecordV1.normalized(name: "Office", address: "office.invalid")
+        defer { VNCSessionPreferences.clear(mac.id) }
+        try Data().write(to: directory)
+        XCTAssertFalse(library.saveQuickConnection(mac, connection: .desktop, pro: DirectProAccess()))
+        XCTAssertNil(library.recovery, "The session owns the failure notice")
+        XCTAssertTrue(library.macs.isEmpty)
+
+        // The regular editor still needs storage guidance, even if it is later dismissed.
+        XCTAssertFalse(library.save(id: nil, name: mac.name, address: mac.address))
+        let message = try XCTUnwrap(library.failure)
+        XCTAssertTrue(message.contains("storage"))
+        XCTAssertFalse(message.contains("draft"))
     }
     func testQuickConnectionSaveRechecksCurrentLibraryAndExpiredTrial() async throws {
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)

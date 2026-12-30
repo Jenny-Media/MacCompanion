@@ -537,6 +537,17 @@ import XCTest
         XCTAssertTrue(app.navigationBars["Connection Options"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.textFields.matching(NSPredicate(format: "value == %@", "offline.invalid")).firstMatch.exists)
         XCTAssertTrue(save.isEnabled)
+        app.buttons["quick-connect-options-cancel"].tap()
+        XCTAssertTrue(app.navigationBars["Connection Options"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["macs-add-first"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["recovery-saveFailed"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["Retry"].exists)
+        capture("quick-connect-cancelled-after-write-failure", app)
+
+        app.buttons["macs-add"].tap()
+        let host = app.textFields["quick-connect-host"]
+        XCTAssertTrue(host.waitForExistence(timeout: 5))
+        assertEmptyInput(host, placeholder: "Hostname or IP address")
     }
     func testQuickConnectSavesAnUnreachableMacWithoutOpeningLogin() {
         let app = launch(["--empty-library", "--connect-flow"])
