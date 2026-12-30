@@ -301,13 +301,39 @@ enum DesktopCredentialStoreV1 {
               usesAutomaticName: Bool? = nil, preferredConnection: DirectMacConnection? = nil,
               swipeLeft: DirectMacSwipeAction? = nil, swipeRight: DirectMacSwipeAction? = nil,
               requiresExisting: Bool = false) -> Bool {
+        guard readable else { return false }
+        let old = macs.first { $0.id == id }
+        if requiresExisting, old == nil {
+            failure = "This Mac was removed. Close this editor and open the current Mac again."; return false
+        }
         do {
-            guard readable else { return false }
-            let old = macs.first { $0.id == id }
-            if requiresExisting, old == nil {
-                failure = "This Mac was removed. Close this editor and open the current Mac again."; return false
+            try persist(id: id ?? UUID(), name: name, addresses: addresses, port: port, sshPort: sshPort ?? old?.sshPort ?? 22,
+                        usesAutomaticName: usesAutomaticName, preferredConnection: preferredConnection,
+                        swipeLeft: swipeLeft, swipeRight: swipeRight, replacing: old)
+            return true
+        } catch {
+            failure = error.message
+            return false
+        }
+    }
+    private enum SaveFailure: Error {
+        case invalid, full, storage
+        var message: String {
+            switch self {
+            case .invalid: "Could not save this Mac. Use a name, unique local/VPN addresses and a port from 1 to 65535."
+            case .full: "You can save up to 64 Macs."
+            case .storage: "Check device storage, then try saving this Mac again."
             }
-            var record = try DirectMacRecordV1.normalized(id: id ?? UUID(), name: name, addresses: addresses, port: port, sshPort: sshPort ?? old?.sshPort ?? 22)
+        }
+    }
+    // The editor, Quick Connect and an active session each own their error presentation.
+    private func persist(id: UUID, name: String, addresses: [String], port: Int, sshPort: Int,
+                         usesAutomaticName: Bool?, preferredConnection: DirectMacConnection?,
+                         swipeLeft: DirectMacSwipeAction? = nil, swipeRight: DirectMacSwipeAction? = nil,
+                         replacing old: DirectMacRecordV1? = nil) throws(SaveFailure) {
+        var record: DirectMacRecordV1
+        do {
+            record = try DirectMacRecordV1.normalized(id: id, name: name, addresses: addresses, port: port, sshPort: sshPort)
             record.usesAutomaticName = usesAutomaticName ?? (old?.name == record.name ? old?.usesAutomaticName : false) ?? false
             record.preferredConnection = preferredConnection ?? old?.preferredConnection ?? .desktop
             record.swipeLeft = swipeLeft ?? old?.swipeLeft ?? .terminal
@@ -318,32 +344,61 @@ enum DesktopCredentialStoreV1 {
             if record.usesAutomaticName, let detected = record.detectedName { record.name = detected }
             if let identity = DirectMacDetectedIdentity.match(record, in: discovery.identities) { record = record.applying(identity) }
             _ = try record.validated()
-            if old == record {
-                failure = nil
-                if cloudChanges[record.id] != nil { localChange?(record.id) }
-                return true
-            }
-            var next = macs
-            if let index = next.firstIndex(where: { $0.id == record.id }) {
-                next[index] = record
-            } else { guard next.count < 64 else { failure = "You can save up to 64 Macs."; return false }; next.append(record) }
-            var changes = cloudChanges
-            changes[record.id] = .init(kind: old == nil ? .initial : .edit)
-            try write(next, changes: changes)
-            localChange?(record.id); return true
-        } catch { failure = "Could not save this Mac. Use a name, unique local/VPN addresses and a port from 1 to 65535."; return false }
+        } catch { throw .invalid }
+        if old == record {
+            failure = nil
+            if cloudChanges[record.id] != nil { localChange?(record.id) }
+            return
+        }
+        var next = macs
+        if let index = next.firstIndex(where: { $0.id == record.id }) {
+            next[index] = record
+        } else {
+            guard next.count < 64 else { throw .full }
+            next.append(record)
+        }
+        var changes = cloudChanges
+        changes[record.id] = .init(kind: old == nil ? .initial : .edit)
+        do { try write(next, changes: changes) }
+        catch { throw .storage }
+        localChange?(record.id)
     }
     #if os(iOS)
+    enum QuickSaveResult: Equatable {
+        case saved, requiresPro, failed(String)
+    }
+    func saveWithoutConnecting(_ draft: DirectQuickConnectDraft, pro: DirectProAccess) -> QuickSaveResult {
+        // Recheck the draft against the current library after any purchase lookup.
+        guard readable else { return .failed("Saved Macs are unavailable. Try again later.") }
+        guard let mac = draft.record else { return .failed(draft.addressIssue ?? "Check the Mac’s name, addresses and service ports.") }
+        guard !macs.contains(where: { $0.id == mac.id }), draft.matchingMacs(in: macs).isEmpty else {
+            return .failed("This address is already in My Macs. Open Mac Settings to edit the saved Mac.")
+        }
+        guard pro.canAddMac(count: macs.count) else { return .requiresPro }
+        do {
+            try persistQuickConnection(mac, connection: draft.connection)
+        } catch {
+            return .failed(error == .storage ? DirectRecoveryNotice.make(.saveFailed).message : error.message)
+        }
+        if draft.connection == .desktop, let display = draft.display, display.macID == nil {
+            VNCSessionPreferences.saveEditedDesktopSize(display.selection, virtualSize: display.virtualSize, mac: mac.id)
+        }
+        return .saved
+    }
     func saveQuickConnection(_ mac: DirectMacRecordV1, connection: DirectMacConnection, pro: DirectProAccess) -> Bool {
         if macs.contains(where: { $0.id == mac.id }) { return true }
         // Login/trust may have waited while cloud sync or trial expiry changed
         // the admission checked when Quick Connect first opened.
         guard readable, pro.canAddMac(count: macs.count) else { return false }
-        guard save(id: mac.id, name: mac.name, addresses: mac.addresses, port: mac.port, sshPort: mac.sshPort,
-                   usesAutomaticName: mac.usesAutomaticName, preferredConnection: connection) else { return false }
+        // The session reports a failed save itself. The Quick Connect draft has already closed.
+        do { try persistQuickConnection(mac, connection: connection); return true }
+        catch { return false }
+    }
+    private func persistQuickConnection(_ mac: DirectMacRecordV1, connection: DirectMacConnection) throws(SaveFailure) {
+        try persist(id: mac.id, name: mac.name, addresses: mac.addresses, port: mac.port, sshPort: mac.sshPort,
+                    usesAutomaticName: mac.usesAutomaticName, preferredConnection: connection)
         // Retain Quick Connect's chosen destination without making it a My Macs override.
         VNCSessionPreferences.setDisplayShortcuts(.init(usesAppDefaults: true), mac: mac.id)
-        return true
     }
     #endif
     func updateDetectedMetadata(_ identities: [DirectMacDetectedIdentity]) {
@@ -511,6 +566,7 @@ struct DirectMacLibraryRootV1: View {
         case edit(DirectMacRecordV1?)
         case open(DirectMacRecordV1, DirectMacConnection, Bool, displayMode: DirectDesktopLaunchMode? = nil, quickDesktopPreset: Int? = nil)
         case connect(DirectQuickConnectRequest)
+        case saveWithoutConnecting(DirectQuickConnectDraft)
     }
     private struct PendingAccess { let id = UUID(); let action: LibraryAction }
     @State private var pendingAccess: PendingAccess?
@@ -522,6 +578,7 @@ struct DirectMacLibraryRootV1: View {
 
     @State private var connectionPanel = DirectConnectionPanelHost()
     @State private var quickConnect = false
+    @State private var quickSaveError: String?
     @State private var files: DirectMacRecordV1?
     @State private var session: DirectMacSessionSelection?
     @State private var appLock = DirectAppLockV1.shared
@@ -725,10 +782,11 @@ struct DirectMacLibraryRootV1: View {
             Group {
                 if quickConnect && session == nil {
                     DirectConnectionPanelContent(host: connectionPanel, cancel: cancelQuickConnect) {
-                        DirectQuickConnectView(library: library, panel: connectionPanel,
+                        DirectQuickConnectView(library: library, saveError: $quickSaveError, panel: connectionPanel,
                             checkingPurchases: pendingAccess != nil, timedOut: accessTimedOut,
                             retry: { if let pendingAccess { request(pendingAccess.action); if !pro.ready { Task { await pro.refresh() } } } },
-                            cancel: cancelQuickConnect, connect: { request(.connect($0)) })
+                            cancel: cancelQuickConnect, saveWithoutConnecting: { request(.saveWithoutConnecting($0)) },
+                            connect: { request(.connect($0)) })
                     }
                 }
                 if let selection = session {
@@ -771,7 +829,7 @@ struct DirectMacLibraryRootV1: View {
         }
     }
     private func beginQuickConnect() { searchFocused = false; quickConnect = true }
-    private func cancelQuickConnect() { quickConnect = false; library.discovery.stop(); cancelAccess(); deferredRoute = nil }
+    private func cancelQuickConnect() { quickConnect = false; quickSaveError = nil; library.discovery.stop(); cancelAccess(); deferredRoute = nil }
     private func saveConnectedMac(_ selection: DirectMacSessionSelection) -> Bool {
         guard session?.id == selection.id else { return false }
         if library.macs.contains(where: { $0.id == selection.mac.id }) { return true }
@@ -817,7 +875,7 @@ struct DirectMacLibraryRootV1: View {
     private func admits(_ action: LibraryAction) -> Bool {
         guard !DirectLocalBackupStore.pendingRecovery else { return false }
         return switch action {
-        case .edit: appLock.canInteract
+        case .edit, .saveWithoutConnecting: appLock.canInteract
         case .open, .connect: appLock.canResumeRemoteSession
         }
     }
@@ -854,6 +912,20 @@ struct DirectMacLibraryRootV1: View {
             if pro.canAddMac(count: library.macs.count) { editor = EditorSelection(mac: nil); return true }
             guard pro.ready else { return false }
             paywall = true
+        case .saveWithoutConnecting(let draft):
+            guard quickConnect else { return true }
+            switch library.saveWithoutConnecting(draft, pro: pro) {
+            case .saved:
+                search = ""
+                cancelQuickConnect()
+                CompanionVNCPlayInterfaceFeedback("success")
+            case .requiresPro:
+                guard pro.ready else { return false }
+                connectionPanel.presentSecondary(UIHostingController(rootView: DirectProView().directAppearance()))
+            case .failed(let message):
+                quickSaveError = message
+                CompanionVNCPlayInterfaceFeedback("error")
+            }
         case .connect(let proposal):
             guard library.readable, session == nil else { return true }
             if let current = library.macs.first(where: { $0.id == proposal.mac.id }) {
