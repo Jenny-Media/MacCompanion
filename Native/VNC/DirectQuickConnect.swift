@@ -41,15 +41,18 @@ struct DirectQuickConnectDraft: Equatable {
         record.usesAutomaticName = usesAutomaticName
         return record
     }
-    /// Only an unambiguous endpoint match reuses a saved identity. A Bonjour
-    /// name is never enough to select credentials or bypass host verification.
-    func savedMac(in macs: [DirectMacRecordV1]) -> DirectMacRecordV1? {
-        guard let record else { return nil }
+    func matchingMacs(in macs: [DirectMacRecordV1]) -> [DirectMacRecordV1] {
+        guard let record else { return [] }
         let hosts = Set(record.addresses.map(DirectMacDetectedIdentity.endpointKey))
-        let matches = macs.filter { mac in
+        return macs.filter { mac in
             mac.addresses.contains { hosts.contains(DirectMacDetectedIdentity.endpointKey($0)) } &&
             (connection == .terminal ? mac.sshPort == record.sshPort : mac.port == record.port && mac.sshPort == record.sshPort)
         }
+    }
+    /// Only an unambiguous endpoint match reuses a saved identity. A Bonjour
+    /// name is never enough to select credentials or bypass host verification.
+    func savedMac(in macs: [DirectMacRecordV1]) -> DirectMacRecordV1? {
+        let matches = matchingMacs(in: macs)
         return matches.count == 1 ? matches[0] : nil
     }
     func request(in macs: [DirectMacRecordV1]) -> DirectQuickConnectRequest? {
@@ -67,11 +70,13 @@ struct DirectQuickConnectDraft: Equatable {
 
 struct DirectQuickConnectView: View {
     @Bindable var library: DirectMacLibraryV1
+    @Binding var saveError: String?
     let panel: DirectConnectionPanelHost
     let checkingPurchases: Bool
     let timedOut: Bool
     let retry: () -> Void
     let cancel: () -> Void
+    let saveWithoutConnecting: (DirectQuickConnectDraft) -> Void
     let connect: (DirectQuickConnectRequest) -> Void
     @State private var draft = DirectQuickConnectDraft()
     @State private var options: DirectQuickConnectDraft?
@@ -109,7 +114,7 @@ struct DirectQuickConnectView: View {
                 if checkingPurchases {
                     Section {
                         if timedOut {
-                            Text("Purchases couldn’t be checked. Your connection hasn’t started.")
+                            Text("Purchases couldn’t be checked. Try again when the App Store is available.")
 
                         } else { HStack { ProgressView(); Text("Checking purchases…") }.accessibilityIdentifier("mac-access-progress") }
 
@@ -118,7 +123,12 @@ struct DirectQuickConnectView: View {
                 if draft.savedMac(in: library.macs) == nil {
                     Section {
                         Toggle("Save to My Macs", isOn: $draft.saveMac).disabled(checkingPurchases).accessibilityIdentifier("quick-connect-save-mac")
-                    } footer: { Text(draft.saveMac ? "Saved after a successful connection." : "Connect without saving this Mac.") }
+                    } footer: {
+                        Text(draft.saveMac ? "Saved after a successful connection." : "Connect without saving this Mac.")
+                        if draft.record != nil && draft.matchingMacs(in: library.macs).isEmpty {
+                            Text("To save now, tap \(draft.connection.title) above and choose Save Without Connecting.")
+                        }
+                    }
                 } else {
                     Section { Label("Already in My Macs", systemImage: "checkmark.circle").foregroundStyle(.secondary) }
                 }
@@ -166,10 +176,14 @@ struct DirectQuickConnectView: View {
                 .navigationDestination(isPresented: Binding(get: { options != nil }, set: { if !$0 { if let options { draft = options }; options = nil } })) {
                     if options != nil {
                         DirectQuickConnectOptions(macs: library.macs, draft: Binding(get: { options ?? draft }, set: { options = $0 }), checkingPurchases: checkingPurchases, timedOut: timedOut, retry: retry, cancel: cancel,
+                            saveWithoutConnecting: { if let options, !checkingPurchases { saveWithoutConnecting(options) } },
                             connect: { if let options { submit(options) } })
                     }
                 }
         }.directAppearance()
+            .alert("Couldn’t save Mac", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(saveError ?? "") }
             .onAppear { library.discovery.start() }
             .onDisappear { library.discovery.stop() }
             .onChange(of: options?.id) { _, value in if value == nil { panel.compact() } }
@@ -187,6 +201,7 @@ private struct DirectQuickConnectOptions: View {
     let timedOut: Bool
     let retry: () -> Void
     let cancel: () -> Void
+    let saveWithoutConnecting: () -> Void
     let connect: () -> Void
     private enum Port: Hashable { case screenSharing, remoteLogin }
     @FocusState private var focusedPort: Port?
@@ -197,11 +212,12 @@ private struct DirectQuickConnectOptions: View {
         }, set: { draft.display = $0 })
     }
     var body: some View {
+        let matches = draft.matchingMacs(in: macs)
         ScrollViewReader { proxy in
         Form {
             if checkingPurchases {
                 Section {
-                    if timedOut { Text("Purchases couldn’t be checked. Your connection hasn’t started.") }
+                    if timedOut { Text("Purchases couldn’t be checked. Try again when the App Store is available.") }
                     else { HStack { ProgressView(); Text("Checking purchases…") } }
                 }
             }
@@ -228,8 +244,10 @@ private struct DirectQuickConnectOptions: View {
                 LabeledContent("Screen Sharing") { TextField("5900", text: $draft.port).keyboardType(.numbersAndPunctuation).submitLabel(.done).onSubmit { focusedPort = nil }.focused($focusedPort, equals: .screenSharing).multilineTextAlignment(.trailing).accessibilityIdentifier("quick-connect-vnc-port") }.id(Port.screenSharing)
                 LabeledContent("Remote Login") { TextField("22", text: $draft.sshPort).keyboardType(.numbersAndPunctuation).submitLabel(.done).onSubmit { focusedPort = nil }.focused($focusedPort, equals: .remoteLogin).multilineTextAlignment(.trailing).accessibilityIdentifier("quick-connect-ssh-port") }.id(Port.remoteLogin)
             }.disabled(checkingPurchases)
-            if draft.savedMac(in: macs) == nil {
-                Section { Toggle("Save to My Macs", isOn: $draft.saveMac).disabled(checkingPurchases) } footer: { Text("Added after you connect. Login saving is a separate choice.") }
+            if matches.count != 1 {
+                Section { Toggle("Save After Connecting", isOn: $draft.saveMac).disabled(checkingPurchases) } footer: {
+                    Text("This setting applies to Connect. You choose whether to save your login when you sign in.")
+                }
             } else { Section { Label("Already in My Macs", systemImage: "checkmark.circle").foregroundStyle(.secondary) } }
         }.accessibilityIdentifier("quick-connect-options-form").scrollDismissesKeyboard(.interactively)
             .onChange(of: focusedPort) { _, _ in revealFocusedPort(using: proxy) }
@@ -240,13 +258,20 @@ private struct DirectQuickConnectOptions: View {
                         Button(action: connect) { Text("Connect").font(.headline).frame(maxWidth: .infinity, minHeight: 32) }
                             .buttonStyle(.borderedProminent).controlSize(.large).disabled(draft.record == nil)
                             .accessibilityIdentifier("quick-connect-options-submit")
+                        if matches.isEmpty {
+                            Button(action: saveWithoutConnecting) {
+                                Text("Save Without Connecting").font(.headline).frame(maxWidth: .infinity, minHeight: 48)
+                                    .contentShape(Rectangle())
+                            }.disabled(draft.record == nil).accessibilityIdentifier("quick-connect-save-without-connecting")
+                        }
                     } else if timedOut {
                         Button("Retry", action: retry).buttonStyle(.borderedProminent).controlSize(.large)
                     }
-                    Button("Cancel", action: cancel).font(.headline).foregroundStyle(.blue).frame(maxWidth: .infinity, minHeight: 48).buttonStyle(.plain)
-                        .accessibilityIdentifier("quick-connect-options-cancel")
                 }
             }.navigationTitle("Connection Options").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .topBarTrailing) {
+                Button("Cancel", action: cancel).accessibilityIdentifier("quick-connect-options-cancel")
+            } }
         }
     }
     private func revealFocusedPort(using proxy: ScrollViewProxy) {

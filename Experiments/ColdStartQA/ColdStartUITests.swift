@@ -501,6 +501,53 @@ import XCTest
         app.buttons["qa-resolve-store"].tap()
         XCTAssertTrue(app.textFields["mac-login-username"].waitForExistence(timeout: 5))
     }
+    func testQuickConnectSavesAnUnreachableMacWithoutOpeningLogin() {
+        let app = launch(["--empty-library", "--connect-flow"])
+        defer { app.terminate() }
+        let add = app.buttons["macs-add"], host = app.textFields["quick-connect-host"]
+        let options = app.buttons["quick-connect-options"]
+        let save = app.buttons["quick-connect-save-without-connecting"]
+        let row = app.buttons["Connect to offline.invalid using Screen Sharing"]
+        let navigation = app.navigationBars["Connection Options"]
+        func openOptions() {
+            XCTAssertTrue(add.waitForExistence(timeout: 8)); add.tap()
+            XCTAssertTrue(host.waitForExistence(timeout: 5)); host.tap(); host.typeText("offline.invalid")
+            tapVisibleControl(options)
+            XCTAssertTrue(navigation.waitForExistence(timeout: 5))
+        }
+        openOptions()
+        XCTAssertFalse(row.exists)
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertEqual(save.label, "Save Without Connecting")
+        capture("quick-connect-save-offline", app)
+        save.tap()
+        XCTAssertTrue(navigation.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.textFields["mac-login-username"].exists)
+        XCTAssertFalse(app.buttons["mac-login-cancel"].exists)
+        openOptions()
+        XCTAssertFalse(save.exists, "An existing Mac cannot be added a second time")
+        XCTAssertTrue(app.buttons["quick-connect-options-submit"].isEnabled)
+        app.buttons["quick-connect-options-cancel"].tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+    }
+    func testQuickConnectCancellingPendingSaveDoesNotAddAnotherMac() {
+        let app = launch(["--connect-flow", "--fast-timeout"])
+        defer { app.terminate() }
+        let add = app.buttons["macs-add"], host = app.textFields["quick-connect-host"]
+        XCTAssertTrue(add.waitForExistence(timeout: 8)); add.tap()
+        XCTAssertTrue(host.waitForExistence(timeout: 5)); host.tap(); host.typeText("offline.invalid")
+        tapVisibleControl(app.buttons["quick-connect-options"])
+        let save = app.buttons["quick-connect-save-without-connecting"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5)); save.tap()
+        XCTAssertTrue(app.buttons["Retry"].waitForExistence(timeout: 6))
+        XCTAssertFalse(save.exists)
+        XCTAssertFalse(app.buttons["quick-connect-options-submit"].exists)
+        app.buttons["quick-connect-options-cancel"].tap()
+        XCTAssertTrue(app.buttons["Connect to Free Mac using Screen Sharing"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Connect to offline.invalid using Screen Sharing"].exists)
+        XCTAssertFalse(app.textFields["mac-login-username"].exists)
+    }
     func testQuickConnectDisplayChoicesStayInsideScreenSharingOptions() {
         let app = launch(["--empty-library", "--connect-flow"])
         defer { app.terminate() }

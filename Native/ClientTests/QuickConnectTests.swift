@@ -326,6 +326,94 @@ import LocalAuthentication
         XCTAssertNil(DesktopCredentialStoreV1.read(connected.mac.id), "Saving a Mac must not manufacture a login")
         XCTAssertEqual(library.macs.map(\.id), [draft.id])
     }
+    func testSaveWithoutConnectingPersistsUnreachableMacWithoutLoginOrTrust() throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appending(path: "macs.json")
+        let library = DirectMacLibraryV1(url: url, removeLogin: { _ in XCTFail("Unexpected login removal") })
+        let pro = DirectProAccess()
+        var draft = DirectQuickConnectDraft()
+        defer { VNCSessionPreferences.clear(draft.id) }
+        draft.host = " OFFLINE.invalid "; draft.name = "Office Mini"
+        draft.additionalAddresses = "backup.invalid\n192.0.2.12"
+        draft.port = "5902"; draft.sshPort = "2222"; draft.saveMac = false
+        draft.display = DirectDesktopDisplayDraft(macID: nil)
+        draft.display?.selection = 0; draft.display?.virtualSize = 4
+        XCTAssertFalse(try XCTUnwrap(draft.request(in: [])).saveMac)
+        XCTAssertEqual(library.saveWithoutConnecting(draft, pro: pro), .saved)
+        let reopened = DirectMacLibraryV1(url: url, removeLogin: { _ in })
+        XCTAssertEqual(reopened.macs, [try XCTUnwrap(draft.record)])
+        let mac = try XCTUnwrap(reopened.macs.first)
+        XCTAssertEqual(mac.addresses, ["offline.invalid", "backup.invalid", "192.0.2.12"])
+        XCTAssertFalse(mac.usesAutomaticName)
+        XCTAssertEqual(draft.savedMac(in: reopened.macs)?.id, mac.id)
+        XCTAssertNil(VNCSessionPreferences.customShortcuts(mac))
+        XCTAssertEqual(VNCSessionPreferences.desktopSize(mac.id), 0)
+        XCTAssertEqual(VNCSessionPreferences.requestedDeviceDesktopSize(mac.id), 4)
+        XCTAssertNotEqual(VNCSessionPreferences.virtualDesktopSize(mac.id), 4, "A device size still requires a successful session")
+        XCTAssertFalse(DirectMacConnections.shared.isActive(mac.id))
+        XCTAssertNil(try TerminalSecretStore.read(mac.id, kind: DirectMacAccessStore.kind))
+        XCTAssertNil(try TerminalSecretStore.hostKey(mac.id))
+    }
+    func testSaveWithoutConnectingKeepsAutomaticNameAndConnectionChoice() throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for connection in DirectMacConnection.allCases {
+            var draft = DirectQuickConnectDraft()
+            defer { VNCSessionPreferences.clear(draft.id) }
+            draft.host = "sleeping.invalid"; draft.connection = connection; draft.choseConnection = true
+            draft.display = DirectDesktopDisplayDraft(macID: nil)
+            draft.display?.selection = 3; draft.display?.virtualSize = 3
+            let url = directory.appending(path: draft.id.uuidString)
+            let library = DirectMacLibraryV1(url: url, removeLogin: { _ in })
+            XCTAssertEqual(library.saveWithoutConnecting(draft, pro: DirectProAccess()), .saved)
+            let saved = try XCTUnwrap(DirectMacLibraryV1(url: url, removeLogin: { _ in }).macs.first)
+            XCTAssertTrue(saved.usesAutomaticName)
+            XCTAssertEqual(saved.name, draft.host)
+            XCTAssertEqual(saved.preferredConnection, connection)
+            XCTAssertEqual(VNCSessionPreferences.desktopSize(saved.id), connection == .desktop ? 3 : 2)
+        }
+    }
+    func testSaveWithoutConnectingRechecksValidationAndNewlySyncedMacs() throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = DirectMacLibraryV1(url: directory.appending(path: "macs.json"), removeLogin: { _ in })
+        let pro = DirectProAccess()
+        var draft = DirectQuickConnectDraft()
+        defer { VNCSessionPreferences.clear(draft.id) }
+        draft.host = "offline.invalid"; draft.sshPort = "65536"
+        draft.display = DirectDesktopDisplayDraft(macID: nil); draft.display?.selection = 0
+        guard case .failed = library.saveWithoutConnecting(draft, pro: pro) else { return XCTFail("Invalid port accepted") }
+        XCTAssertTrue(library.macs.isEmpty)
+        draft.sshPort = "22"
+        let first = try DirectMacRecordV1.normalized(name: "First", addresses: ["other.invalid"])
+        try library.applyCloud([first])
+        XCTAssertEqual(library.saveWithoutConnecting(draft, pro: pro), .requiresPro)
+        draft.additionalAddresses = "OTHER.invalid."
+        let second = try DirectMacRecordV1.normalized(name: "Second", addresses: ["offline.invalid"])
+        for synced in [[first], [first, second]] {
+            try library.applyCloud(synced)
+            guard case .failed = library.saveWithoutConnecting(draft, pro: pro) else { return XCTFail("Duplicated a saved Mac") }
+            XCTAssertEqual(library.macs, synced)
+        }
+        XCTAssertEqual(VNCSessionPreferences.desktopSize(draft.id), 2)
+    }
+    func testSaveWithoutConnectingAllowsRetryAfterWriteFailure() throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = DirectMacLibraryV1(url: directory.appending(path: "macs.json"), removeLogin: { _ in })
+        var draft = DirectQuickConnectDraft(); draft.host = "offline.invalid"
+        defer { VNCSessionPreferences.clear(draft.id) }
+        draft.display = DirectDesktopDisplayDraft(macID: nil); draft.display?.selection = 0
+        try Data().write(to: directory)
+        guard case .failed = library.saveWithoutConnecting(draft, pro: DirectProAccess()) else { return XCTFail("Write should fail") }
+        XCTAssertTrue(library.macs.isEmpty)
+        XCTAssertEqual(VNCSessionPreferences.desktopSize(draft.id), 2)
+        try FileManager.default.removeItem(at: directory)
+        XCTAssertEqual(library.saveWithoutConnecting(draft, pro: DirectProAccess()), .saved)
+        XCTAssertEqual(library.macs.map(\.id), [draft.id])
+        XCTAssertEqual(VNCSessionPreferences.desktopSize(draft.id), 0)
+    }
     func testQuickConnectionSaveRechecksCurrentLibraryAndExpiredTrial() async throws {
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
