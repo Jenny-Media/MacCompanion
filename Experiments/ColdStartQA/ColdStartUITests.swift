@@ -501,17 +501,52 @@ import XCTest
         app.buttons["qa-resolve-store"].tap()
         XCTAssertTrue(app.textFields["mac-login-username"].waitForExistence(timeout: 5))
     }
+    private func enterQuickConnectAddress(_ address: String, in app: XCUIApplication) {
+        let add = app.buttons["macs-add"], host = app.textFields["quick-connect-host"]
+        XCTAssertTrue(add.waitForExistence(timeout: 8)); add.tap()
+        XCTAssertTrue(host.waitForExistence(timeout: 5)); host.tap(); host.typeText(address)
+    }
+    func testQuickConnectRejectsPastedPort() {
+        let app = launch(["--empty-library", "--connect-flow"])
+        defer { app.terminate() }
+        enterQuickConnectAddress("192.168.1.42:5901", in: app)
+        let guidance = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Service Ports in Connection Options")).firstMatch
+        XCTAssertTrue(guidance.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["quick-connect-submit"].isEnabled)
+        tapVisibleControl(app.buttons["quick-connect-options"])
+        XCTAssertTrue(app.navigationBars["Connection Options"].waitForExistence(timeout: 5))
+        let save = app.buttons["quick-connect-save-without-connecting"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertFalse(save.isEnabled)
+        XCTAssertFalse(app.buttons["quick-connect-options-submit"].isEnabled)
+        XCTAssertTrue(guidance.exists)
+        capture("quick-connect-port-guidance", app)
+    }
+    func testQuickConnectWriteFailureKeepsDraftAndShowsStorageGuidance() {
+        let app = launch(["--empty-library", "--connect-flow", "--block-mac-write"])
+        defer { app.terminate() }
+        enterQuickConnectAddress("offline.invalid", in: app)
+        tapVisibleControl(app.buttons["quick-connect-options"])
+        let save = app.buttons["quick-connect-save-without-connecting"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5)); save.tap()
+        let alert = app.alerts["Couldn’t save Mac"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.staticTexts["Your draft is kept. Check device storage, then retry."].exists)
+        capture("quick-connect-storage-guidance", app)
+        alert.buttons["OK"].tap()
+        XCTAssertTrue(app.navigationBars["Connection Options"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textFields.matching(NSPredicate(format: "value == %@", "offline.invalid")).firstMatch.exists)
+        XCTAssertTrue(save.isEnabled)
+    }
     func testQuickConnectSavesAnUnreachableMacWithoutOpeningLogin() {
         let app = launch(["--empty-library", "--connect-flow"])
         defer { app.terminate() }
-        let add = app.buttons["macs-add"], host = app.textFields["quick-connect-host"]
         let options = app.buttons["quick-connect-options"]
         let save = app.buttons["quick-connect-save-without-connecting"]
         let row = app.buttons["Connect to offline.invalid using Screen Sharing"]
         let navigation = app.navigationBars["Connection Options"]
         func openOptions() {
-            XCTAssertTrue(add.waitForExistence(timeout: 8)); add.tap()
-            XCTAssertTrue(host.waitForExistence(timeout: 5)); host.tap(); host.typeText("offline.invalid")
+            enterQuickConnectAddress("offline.invalid", in: app)
             tapVisibleControl(options)
             XCTAssertTrue(navigation.waitForExistence(timeout: 5))
         }
@@ -534,9 +569,7 @@ import XCTest
     func testQuickConnectCancellingPendingSaveDoesNotAddAnotherMac() {
         let app = launch(["--connect-flow", "--fast-timeout"])
         defer { app.terminate() }
-        let add = app.buttons["macs-add"], host = app.textFields["quick-connect-host"]
-        XCTAssertTrue(add.waitForExistence(timeout: 8)); add.tap()
-        XCTAssertTrue(host.waitForExistence(timeout: 5)); host.tap(); host.typeText("offline.invalid")
+        enterQuickConnectAddress("offline.invalid", in: app)
         tapVisibleControl(app.buttons["quick-connect-options"])
         let save = app.buttons["quick-connect-save-without-connecting"]
         XCTAssertTrue(save.waitForExistence(timeout: 5)); save.tap()

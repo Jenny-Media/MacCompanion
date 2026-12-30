@@ -92,7 +92,13 @@ final class ColdStartLibraryReadGate: @unchecked Sendable {
         let gate = libraryRead
         if !arguments.contains("--held-library") { gate.release() }
         library = DirectMacLibraryV1(url: url, loadInBackground: !arguments.contains("--progress-review"), readInitialFile: {
-            gate.wait(); return try DirectMacLibraryV1.readFile(at: $0)
+            gate.wait()
+            let snapshot = try DirectMacLibraryV1.readFile(at: $0)
+            if arguments.contains("--block-mac-write"), snapshot == nil {
+                // Obstruct only this launch's synthetic file after the initial read succeeds.
+                try FileManager.default.createDirectory(at: $0, withIntermediateDirectories: true)
+            }
+            return snapshot
         })
     }
     func begin() async {

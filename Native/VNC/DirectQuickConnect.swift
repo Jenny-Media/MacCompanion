@@ -1,4 +1,5 @@
 #if os(iOS) && MACCOMPANION_VNC_DEVELOPMENT
+import Darwin
 import SwiftUI
 import Observation
 
@@ -30,14 +31,31 @@ struct DirectQuickConnectDraft: Equatable {
         if let terminal = item.services.first(where: { $0.connection == .terminal }) { sshPort = String(terminal.port) }
         if !item.services.contains(where: { $0.connection == .desktop }) { connection = .terminal }
     }
+    private var addresses: [String] {
+        [host] + additionalAddresses.split(separator: "\n").map(String.init)
+    }
+    // Validate new input locally. A colon belongs only to a bare IPv6 literal,
+    // optionally followed by a scope such as %en0. Never guess which service a port is for.
+    var addressIssue: String? {
+        for address in addresses where address.contains(":") {
+            let parts = address.trimmingCharacters(in: .whitespacesAndNewlines)
+                .split(separator: "%", maxSplits: 1, omittingEmptySubsequences: false)
+            var ip = in6_addr()
+            guard inet_pton(AF_INET6, String(parts[0]), &ip) == 1,
+                  parts.count == 1 || (!parts[1].isEmpty && !parts[1].contains(":") && !parts[1].contains("%")) else {
+                return "Enter each hostname or IP address without a port. Set ports under Service Ports in Connection Options."
+            }
+        }
+        return nil
+    }
     var record: DirectMacRecordV1? {
-        guard let port = Int(port), let sshPort = Int(sshPort) else { return nil }
+        guard addressIssue == nil, let port = Int(port), let sshPort = Int(sshPort) else { return nil }
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayName = trimmedName.isEmpty ? host.trimmingCharacters(in: .whitespacesAndNewlines) : trimmedName
         // The full hostname remains an endpoint even when its automatic label is shorter.
         let label = usesAutomaticName ? String(displayName.prefix(80)) : displayName
         guard var record = try? DirectMacRecordV1.normalized(id: id, name: label,
-            addresses: [host] + additionalAddresses.split(separator: "\n").map(String.init), port: port, sshPort: sshPort) else { return nil }
+            addresses: addresses, port: port, sshPort: sshPort) else { return nil }
         record.usesAutomaticName = usesAutomaticName
         return record
     }
@@ -110,7 +128,9 @@ struct DirectQuickConnectView: View {
                             .accessibilityValue(draft.effectiveConnection(in: library.macs).title)
                             .disabled(checkingPurchases).accessibilityIdentifier("quick-connect-options")
                     }
-                } header: { Text("Quick Connect") }
+                } header: { Text("Quick Connect") } footer: {
+                    if let issue = draft.addressIssue { Text(issue) }
+                }
                 if checkingPurchases {
                     Section {
                         if timedOut {
@@ -221,10 +241,12 @@ private struct DirectQuickConnectOptions: View {
                     else { HStack { ProgressView(); Text("Checking purchases…") } }
                 }
             }
-            Section("Mac") {
+            Section {
                 TextField("Name (optional)", text: $draft.name)
                 TextField("Hostname or IP address", text: $draft.host).textInputAutocapitalization(.never).autocorrectionDisabled()
                 TextField("Additional addresses, one per line", text: $draft.additionalAddresses, axis: .vertical).textInputAutocapitalization(.never).autocorrectionDisabled()
+            } header: { Text("Mac") } footer: {
+                if let issue = draft.addressIssue { Text(issue) }
             }.disabled(checkingPurchases)
             Section("Open") {
                 Picker("Connection", selection: Binding(get: { draft.effectiveConnection(in: macs) }, set: {

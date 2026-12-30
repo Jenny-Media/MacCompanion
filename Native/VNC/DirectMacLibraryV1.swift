@@ -329,7 +329,12 @@ enum DesktopCredentialStoreV1 {
             } else { guard next.count < 64 else { failure = "You can save up to 64 Macs."; return false }; next.append(record) }
             var changes = cloudChanges
             changes[record.id] = .init(kind: old == nil ? .initial : .edit)
-            try write(next, changes: changes)
+            do {
+                try write(next, changes: changes)
+            } catch {
+                recovery = .make(.saveFailed)
+                return false
+            }
             localChange?(record.id); return true
         } catch { failure = "Could not save this Mac. Use a name, unique local/VPN addresses and a port from 1 to 65535."; return false }
     }
@@ -340,7 +345,7 @@ enum DesktopCredentialStoreV1 {
     func saveWithoutConnecting(_ draft: DirectQuickConnectDraft, pro: DirectProAccess) -> QuickSaveResult {
         // Recheck the draft against the current library after any purchase lookup.
         guard readable else { return .failed("Saved Macs are unavailable. Try again later.") }
-        guard let mac = draft.record else { return .failed("Check the Mac’s name, addresses and service ports.") }
+        guard let mac = draft.record else { return .failed(draft.addressIssue ?? "Check the Mac’s name, addresses and service ports.") }
         guard !macs.contains(where: { $0.id == mac.id }), draft.matchingMacs(in: macs).isEmpty else {
             return .failed("This address is already in My Macs. Open Mac Settings to edit the saved Mac.")
         }

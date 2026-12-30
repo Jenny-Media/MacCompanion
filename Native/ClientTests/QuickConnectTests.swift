@@ -398,6 +398,57 @@ import LocalAuthentication
         }
         XCTAssertEqual(VNCSessionPreferences.desktopSize(draft.id), 2)
     }
+    func testQuickConnectRejectsEmbeddedPortsInPrimaryAndAdditionalAddresses() throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appending(path: "macs.json")
+        let library = DirectMacLibraryV1(url: url, removeLogin: { _ in })
+        let pro = DirectProAccess()
+        var draft = DirectQuickConnectDraft()
+        defer { VNCSessionPreferences.clear(draft.id) }
+        for invalid in ["192.168.1.42:5901", "office.local:22", "[fd00::1]:5901", "fe80::1%en0:22", "fe80::1%"] {
+            for primary in [true, false] {
+                draft.host = primary ? invalid : "office.invalid"
+                draft.additionalAddresses = primary ? "" : "backup.invalid\n\(invalid)"
+                let issue = try XCTUnwrap(draft.addressIssue, invalid)
+                XCTAssertTrue(issue.contains("Service Ports"))
+                XCTAssertNil(draft.record)
+                XCTAssertNil(draft.request(in: []))
+                XCTAssertEqual(library.saveWithoutConnecting(draft, pro: pro), .failed(issue))
+                XCTAssertTrue(library.macs.isEmpty)
+            }
+        }
+        // A final numeric IPv6 component is part of the address, never an inferred port.
+        draft.host = " fd00::1:5901 "
+        draft.additionalAddresses = "fe80::a%en0\nfe80::b%3\n::ffff:192.0.2.1\n192.168.1.42\noffice.local"
+        draft.port = "5902"; draft.sshPort = "2222"
+        XCTAssertNil(draft.addressIssue)
+        XCTAssertEqual(library.saveWithoutConnecting(draft, pro: pro), .saved)
+        let saved = try XCTUnwrap(DirectMacLibraryV1.readFile(at: url)?.macs.first)
+        XCTAssertEqual(saved.addresses, ["fd00::1:5901", "fe80::a%en0", "fe80::b%3", "::ffff:192.0.2.1", "192.168.1.42", "office.local"])
+        XCTAssertEqual(saved.port, 5902)
+        XCTAssertEqual(saved.sshPort, 2222)
+    }
+    func testQuickConnectInputRulesDoNotPreventReadingAnExistingLibrary() throws {
+        let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let legacy = DirectMacRecordV1(id: UUID(), name: "Office", addresses: ["office.local:5901"])
+        let snapshot = DirectMacLibraryV1.Snapshot(macs: [legacy])
+        try JSONEncoder().encode(snapshot).write(to: url)
+        XCTAssertEqual(try DirectMacLibraryV1.readFile(at: url)?.macs, [legacy])
+    }
+    func testFieldErrorsAndLibraryLimitRemainDistinctFromWriteFailures() throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = DirectMacLibraryV1(url: directory.appending(path: "macs.json"), removeLogin: { _ in })
+        XCTAssertFalse(library.save(id: nil, name: "Office", addresses: ["office.invalid"], port: 65536))
+        XCTAssertTrue(try XCTUnwrap(library.failure).contains("1 to 65535"))
+        let full = try (0..<64).map { try DirectMacRecordV1.normalized(name: "Mac \($0)", address: "mac-\($0).invalid") }
+        try library.applyCloud(full)
+        XCTAssertFalse(library.save(id: nil, name: "Office", address: "office.invalid"))
+        XCTAssertEqual(library.failure, "You can save up to 64 Macs.")
+        XCTAssertEqual(library.macs, full)
+    }
     func testSaveWithoutConnectingAllowsRetryAfterWriteFailure() throws {
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -406,11 +457,15 @@ import LocalAuthentication
         defer { VNCSessionPreferences.clear(draft.id) }
         draft.display = DirectDesktopDisplayDraft(macID: nil); draft.display?.selection = 0
         try Data().write(to: directory)
-        guard case .failed = library.saveWithoutConnecting(draft, pro: DirectProAccess()) else { return XCTFail("Write should fail") }
+        let expected = DirectRecoveryNotice.make(.saveFailed).message
+        XCTAssertTrue(expected.contains("storage"))
+        XCTAssertEqual(library.saveWithoutConnecting(draft, pro: DirectProAccess()), .failed(expected))
+        XCTAssertEqual(library.failure, expected)
         XCTAssertTrue(library.macs.isEmpty)
         XCTAssertEqual(VNCSessionPreferences.desktopSize(draft.id), 2)
         try FileManager.default.removeItem(at: directory)
         XCTAssertEqual(library.saveWithoutConnecting(draft, pro: DirectProAccess()), .saved)
+        XCTAssertNil(library.failure)
         XCTAssertEqual(library.macs.map(\.id), [draft.id])
         XCTAssertEqual(VNCSessionPreferences.desktopSize(draft.id), 0)
     }
